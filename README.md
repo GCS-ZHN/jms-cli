@@ -3,6 +3,7 @@
 [![PyPI version](https://img.shields.io/pypi/v/jms-cli)](https://pypi.org/project/jms-cli/)
 [![PyPI - Python Version](https://img.shields.io/pypi/pyversions/jms-cli)](https://pypi.org/project/jms-cli/)
 [![CI](https://github.com/GCS-ZHN/jms-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/GCS-ZHN/jms-cli/actions/workflows/ci.yml)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
 
 A personal CLI tool and Python library for accessing assets behind a
 [JumpServer v4](https://docs.jumpserver.org/zh/v4/) bastion host: remote command
