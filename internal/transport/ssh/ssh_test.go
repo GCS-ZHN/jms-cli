@@ -159,6 +159,38 @@ func (ex *testExec) writeErr(s string) {
 	_, _ = io.WriteString(ex.ch.Stderr(), s)
 }
 
+// testShell is the server-side view of one interactive shell session.
+type testShell struct {
+	server *testServer
+	conn   *xssh.ServerConn
+	ch     xssh.Channel
+	connID int
+	term   string
+	cols   int
+	rows   int
+}
+
+func (sh *testShell) write(s string) {
+	_, _ = io.WriteString(sh.ch, s)
+}
+
+func (sh *testShell) recordInput(p []byte) {
+	sh.server.appendShellInput(p)
+}
+
+type ptyRecord struct {
+	connID int
+	term   string
+	cols   int
+	rows   int
+}
+
+type windowChangeRecord struct {
+	connID int
+	cols   int
+	rows   int
+}
+
 type authAttempt struct {
 	user     string
 	password string
@@ -169,11 +201,12 @@ type authAttempt struct {
 // JMS-{token} / password, rotates its host key per connection (ephemeral keys
 // like KoKo), answers exec channels and counts keepalive global requests.
 type testServer struct {
-	t          *testing.T
-	ln         net.Listener
-	hostKeys   []xssh.Signer
-	acceptAuth func(user, password string) bool
-	handler    func(*testExec)
+	t            *testing.T
+	ln           net.Listener
+	hostKeys     []xssh.Signer
+	acceptAuth   func(user, password string) bool
+	handler      func(*testExec)
+	shellHandler func(*testShell)
 
 	done      chan struct{}
 	closeOnce sync.Once
@@ -188,6 +221,13 @@ type testServer struct {
 	execCount      int
 	activeExecs    int
 	maxActiveExecs int
+	rejectPTY      bool
+	rejectShell    bool
+	ptyRequests    []ptyRecord
+	windowChanges  []windowChangeRecord
+	shellInput     []byte
+	shellCount     int
+	sessionCount   int
 }
 
 func newTestHostKey(t *testing.T) xssh.Signer {
@@ -213,6 +253,34 @@ func newTestServer(
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
+	return startTestServer(t, ln, acceptAuth, handler)
+}
+
+// newTestServerOn tries to bind the in-process KoKo stand-in to a specific
+// address (used to exercise exported Dial/Open over the real default port).
+// It returns the listen error instead of failing so callers can skip when the
+// fixed port is unavailable.
+func newTestServerOn(
+	t *testing.T,
+	addr string,
+	acceptAuth func(user, password string) bool,
+	handler func(*testExec),
+) (*testServer, error) {
+	t.Helper()
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	return startTestServer(t, ln, acceptAuth, handler), nil
+}
+
+func startTestServer(
+	t *testing.T,
+	ln net.Listener,
+	acceptAuth func(user, password string) bool,
+	handler func(*testExec),
+) *testServer {
+	t.Helper()
 	s := &testServer{
 		t:          t,
 		ln:         ln,
@@ -286,6 +354,74 @@ func (s *testServer) maxActive() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.maxActiveExecs
+}
+
+func (s *testServer) setShellHandler(handler func(*testShell)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.shellHandler = handler
+}
+
+func (s *testServer) setRejectPTY(reject bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rejectPTY = reject
+}
+
+func (s *testServer) setRejectShell(reject bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rejectShell = reject
+}
+
+func (s *testServer) appendShellInput(p []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.shellInput = append(s.shellInput, p...)
+}
+
+func (s *testServer) shellInputBytes() []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]byte(nil), s.shellInput...)
+}
+
+func (s *testServer) ptyRecordings() []ptyRecord {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]ptyRecord(nil), s.ptyRequests...)
+}
+
+func (s *testServer) windowChangeRecordings() []windowChangeRecord {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]windowChangeRecord(nil), s.windowChanges...)
+}
+
+func (s *testServer) shellCountValue() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.shellCount
+}
+
+func (s *testServer) sessionCountValue() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sessionCount
+}
+
+// closeConnections drops every authenticated connection from the server side,
+// simulating a peer/network failure while the client is idle or executing.
+func (s *testServer) closeConnections() {
+	s.mu.Lock()
+	conns := make([]*xssh.ServerConn, 0, len(s.conns))
+	for conn := range s.conns {
+		conns = append(conns, conn)
+	}
+	s.mu.Unlock()
+	for _, conn := range conns {
+		_ = conn.Close()
+	}
 }
 
 func (s *testServer) Close() {
@@ -412,58 +548,180 @@ func (s *testServer) serveSession(
 ) {
 	defer func() { _ = ch.Close() }()
 
+	s.mu.Lock()
+	s.sessionCount++
+	s.mu.Unlock()
+
+	var (
+		ptyTerm          string
+		ptyCols, ptyRows int
+	)
+
 	for req := range reqs {
-		if req.Type != "exec" {
+		switch req.Type {
+		case "pty-req":
+			var payload struct {
+				Term    string
+				Columns uint32
+				Rows    uint32
+				Width   uint32
+				Height  uint32
+				Modes   string
+			}
+			if err := xssh.Unmarshal(req.Payload, &payload); err != nil {
+				if req.WantReply {
+					_ = req.Reply(false, nil)
+				}
+				continue
+			}
+			ptyTerm = payload.Term
+			ptyCols = int(payload.Columns)
+			ptyRows = int(payload.Rows)
+			s.mu.Lock()
+			reject := s.rejectPTY
+			if !reject {
+				s.ptyRequests = append(s.ptyRequests, ptyRecord{
+					connID: connID,
+					term:   payload.Term,
+					cols:   ptyCols,
+					rows:   ptyRows,
+				})
+			}
+			s.mu.Unlock()
+			if reject {
+				if req.WantReply {
+					_ = req.Reply(false, nil)
+				}
+				continue
+			}
+			if req.WantReply {
+				_ = req.Reply(true, nil)
+			}
+
+		case "window-change":
+			var payload struct {
+				Columns uint32
+				Rows    uint32
+				Width   uint32
+				Height  uint32
+			}
+			if err := xssh.Unmarshal(req.Payload, &payload); err != nil {
+				if req.WantReply {
+					_ = req.Reply(false, nil)
+				}
+				continue
+			}
+			ptyCols = int(payload.Columns)
+			ptyRows = int(payload.Rows)
+			s.mu.Lock()
+			s.windowChanges = append(s.windowChanges, windowChangeRecord{
+				connID: connID,
+				cols:   ptyCols,
+				rows:   ptyRows,
+			})
+			s.mu.Unlock()
+			if req.WantReply {
+				_ = req.Reply(true, nil)
+			}
+
+		case "shell":
+			s.mu.Lock()
+			reject := s.rejectShell
+			handler := s.shellHandler
+			if !reject {
+				s.shellCount++
+			}
+			s.mu.Unlock()
+			if reject {
+				if req.WantReply {
+					_ = req.Reply(false, nil)
+				}
+				continue
+			}
+			if req.WantReply {
+				_ = req.Reply(true, nil)
+			}
+			if handler != nil {
+				sh := &testShell{
+					server: s,
+					conn:   conn,
+					ch:     ch,
+					connID: connID,
+					term:   ptyTerm,
+					cols:   ptyCols,
+					rows:   ptyRows,
+				}
+				s.wg.Add(1)
+				go func() {
+					defer s.wg.Done()
+					handler(sh)
+				}()
+			}
+			// Keep servicing channel requests (window-change) until the
+			// channel closes; the shell handler runs concurrently.
+
+		case "exec":
+			var payload struct{ Command string }
+			if err := xssh.Unmarshal(req.Payload, &payload); err != nil {
+				if req.WantReply {
+					_ = req.Reply(false, nil)
+				}
+				return
+			}
+			if req.WantReply {
+				_ = req.Reply(true, nil)
+			}
+			s.runExec(conn, ch, connID, payload.Command)
+			return
+
+		default:
 			if req.WantReply {
 				_ = req.Reply(false, nil)
 			}
-			continue
 		}
-		var payload struct{ Command string }
-		if err := xssh.Unmarshal(req.Payload, &payload); err != nil {
-			if req.WantReply {
-				_ = req.Reply(false, nil)
-			}
-			return
-		}
-		if req.WantReply {
-			_ = req.Reply(true, nil)
-		}
+	}
+}
 
-		ex := &testExec{
-			server:  s,
-			conn:    conn,
-			ch:      ch,
-			connID:  connID,
-			command: payload.Command,
-		}
+// runExec runs one exec command synchronously on its session channel and sends
+// the exit status afterwards.
+func (s *testServer) runExec(
+	conn *xssh.ServerConn,
+	ch xssh.Channel,
+	connID int,
+	command string,
+) {
+	ex := &testExec{
+		server:  s,
+		conn:    conn,
+		ch:      ch,
+		connID:  connID,
+		command: command,
+	}
 
-		s.mu.Lock()
-		s.execCount++
-		s.activeExecs++
-		if s.activeExecs > s.maxActiveExecs {
-			s.maxActiveExecs = s.activeExecs
-		}
-		handler := s.handler
-		s.mu.Unlock()
+	s.mu.Lock()
+	s.execCount++
+	s.activeExecs++
+	if s.activeExecs > s.maxActiveExecs {
+		s.maxActiveExecs = s.activeExecs
+	}
+	handler := s.handler
+	s.mu.Unlock()
 
-		if handler != nil {
-			handler(ex)
-		}
+	if handler != nil {
+		handler(ex)
+	}
 
-		s.mu.Lock()
-		s.activeExecs--
-		s.mu.Unlock()
+	s.mu.Lock()
+	s.activeExecs--
+	s.mu.Unlock()
 
-		if ex.dropConn {
-			_ = conn.Close()
-			return
-		}
-		if !ex.suppressExit {
-			exit := struct{ Status uint32 }{Status: uint32(ex.exitCode)}
-			_, _ = ch.SendRequest("exit-status", false, xssh.Marshal(&exit))
-		}
+	if ex.dropConn {
+		_ = conn.Close()
 		return
+	}
+	if !ex.suppressExit {
+		exit := struct{ Status uint32 }{Status: uint32(ex.exitCode)}
+		_, _ = ch.SendRequest("exit-status", false, xssh.Marshal(&exit))
 	}
 }
 
@@ -608,10 +866,14 @@ func TestDefaultOptionsAndHostParsing(t *testing.T) {
 	}
 	// Zero-valued options must fall back to the production defaults.
 	filled := openOptions{}.withDefaults()
-	if filled.kokoPort != 2222 || filled.connectTimeout != DefaultConnectTimeout ||
-		filled.keepaliveInterval != DefaultKeepaliveInterval ||
+	if filled.kokoPort != 2222 || filled.ConnectTimeout != DefaultConnectTimeout ||
+		filled.KeepaliveInterval != DefaultKeepaliveInterval ||
 		filled.abortGrace != defaultAbortGrace || filled.dial == nil || filled.hostKeyCallback == nil {
 		t.Errorf("openOptions{}.withDefaults() = %+v, want production defaults", filled)
+	}
+	if filled.Protocol != "ssh" || filled.ConnectMethod != "web_cli" {
+		t.Errorf("default token options = (%q, %q), want (ssh, web_cli)",
+			filled.Protocol, filled.ConnectMethod)
 	}
 
 	hostCases := []struct {
@@ -1350,7 +1612,7 @@ func TestOpenContextDeadlineDuringHandshake(t *testing.T) {
 
 	opts := defaultOpenOptions()
 	opts.dial = stall.dialer()
-	opts.connectTimeout = 5 * time.Second
+	opts.ConnectTimeout = 5 * time.Second
 
 	start := time.Now()
 	_, err := open(ctx, sess, testAsset, opts)
@@ -1379,7 +1641,7 @@ func TestOpenConnectTimeoutRetriesThenFails(t *testing.T) {
 
 	opts := defaultOpenOptions()
 	opts.dial = stall.dialer()
-	opts.connectTimeout = 100 * time.Millisecond
+	opts.ConnectTimeout = 100 * time.Millisecond
 
 	start := time.Now()
 	_, err := open(context.Background(), sess, testAsset, opts)
@@ -1622,7 +1884,7 @@ func TestKeepaliveSentAndStopsOnClose(t *testing.T) {
 	sess := newFakeSession("https://jump.example.com")
 	opts := defaultOpenOptions()
 	opts.dial = srv.dialer()
-	opts.keepaliveInterval = 10 * time.Millisecond
+	opts.KeepaliveInterval = 10 * time.Millisecond
 
 	term, err := open(context.Background(), sess, testAsset, opts)
 	if err != nil {

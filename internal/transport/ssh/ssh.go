@@ -1,6 +1,8 @@
-// Package ssh implements the terminal backend that runs commands on a
-// JumpServer asset through KoKo's SSH service (port 2222) using a one-use
-// connection token.
+// Package ssh implements the terminal backend that runs commands and
+// interactive shells on a JumpServer asset through KoKo's SSH service (port
+// 2222) using one-use connection tokens. Dial exposes the raw authenticated
+// connection for SFTP and ssh-pipe users that share the same token, keepalive
+// and close lifecycle.
 package ssh
 
 import (
@@ -39,11 +41,11 @@ const (
 
 	// backendName is the stable transport backend identifier.
 	backendName = "ssh"
-	// tokenProtocol and tokenConnectMethod are the values KoKo expects for an
-	// exec/terminal connection token. SFTP uses different values and must not
-	// reuse this token.
-	tokenProtocol      = "ssh"
-	tokenConnectMethod = "web_cli"
+	// defaultProtocol and defaultConnectMethod are the connection-token values
+	// for an exec/interactive terminal. SFTP callers override ConnectMethod
+	// while keeping Protocol "ssh".
+	defaultProtocol      = "ssh"
+	defaultConnectMethod = "web_cli"
 	// keepaliveRequest is the OpenSSH keepalive global request name.
 	keepaliveRequest = "keepalive@openssh.com"
 	// defaultAbortGrace is how long Execute waits for a graceful channel close
@@ -54,16 +56,17 @@ const (
 	hardAbortGrace = 2 * time.Second
 )
 
-// Sentinel errors. Errors returned by Open and Execute wrap one of these so
-// callers can classify failures without matching message text. Timeouts and
-// cancellations also wrap the relevant context error and/or ErrTimeout.
+// Sentinel errors. Errors returned by Dial, Open and Execute wrap one of these
+// so callers can classify failures without matching message text. Timeouts
+// and cancellations also wrap the relevant context error and/or ErrTimeout.
 var (
 	// ErrToken reports failure to create a KoKo connection token.
 	ErrToken = errors.New("ssh: connection token failed")
 	// ErrConnect reports a TCP dial, SSH handshake or authentication failure.
 	ErrConnect = errors.New("ssh: connect failed")
-	// ErrExec reports failure to open a session channel, start the command,
-	// wait for it, or loss of the connection while it was running.
+	// ErrExec reports failure to open a session channel, start the command or
+	// interactive shell, wait for it, or loss of the connection while it was
+	// running.
 	ErrExec = errors.New("ssh: command execution failed")
 	// ErrClosed reports use of a terminal after Close was called.
 	ErrClosed = errors.New("ssh: terminal closed")
@@ -71,43 +74,136 @@ var (
 	ErrTimeout = errors.New("ssh: command timed out")
 )
 
-// openOptions carries the tunables of Open. Production code always uses
-// defaultOpenOptions; tests use the unexported open entry point to inject a
-// dialer, shorter timeouts and a local KoKo stand-in without touching package
-// globals.
-type openOptions struct {
-	kokoPort          int
-	connectTimeout    time.Duration
+func init() {
+	// Register once at package initialization. Registration can only fail on a
+	// duplicate "ssh" entry (or an impossible internal programming error), so
+	// panicking is the right response to a corrupted process-wide registry.
+	if err := transport.RegisterBackend(
+		backendName,
+		Open,
+		transport.CapabilityExec,
+		transport.CapabilityInteractive,
+	); err != nil {
+		panic(fmt.Sprintf("ssh: register backend %q: %v", backendName, err))
+	}
+}
+
+// DialOptions controls how Dial establishes a KoKo SSH connection.
+type DialOptions struct {
+	// Protocol is the JumpServer protocol for the connection token. Empty
+	// defaults to "ssh".
+	Protocol string
+	// ConnectMethod is the token connect_method. Empty defaults to "web_cli"
+	// for exec/interactive terminals; SFTP callers pass Protocol "ssh" and
+	// ConnectMethod "web_sftp".
+	ConnectMethod string
+	// ConnectTimeout bounds one token-create + dial + handshake attempt. Zero
+	// defaults to DefaultConnectTimeout (15s).
+	ConnectTimeout time.Duration
+	// KeepaliveInterval is the transport keepalive period. Zero defaults to
+	// DefaultKeepaliveInterval (30s).
+	KeepaliveInterval time.Duration
+}
+
+// withDefaults fills zero-valued options with the production defaults.
+func (o DialOptions) withDefaults() DialOptions {
+	if o.Protocol == "" {
+		o.Protocol = defaultProtocol
+	}
+	if o.ConnectMethod == "" {
+		o.ConnectMethod = defaultConnectMethod
+	}
+	if o.ConnectTimeout <= 0 {
+		o.ConnectTimeout = DefaultConnectTimeout
+	}
+	if o.KeepaliveInterval <= 0 {
+		o.KeepaliveInterval = DefaultKeepaliveInterval
+	}
+	return o
+}
+
+// Conn is one authenticated SSH connection to KoKo opened with a one-use
+// connection token. The authenticated x/crypto/ssh client is exposed for
+// callers that open their own channels or subsystems (SFTP, ssh-pipe); the
+// connection's keepalive and close state stay owned by Conn.
+//
+// Callers must not close Client directly: call Close so keepalive goroutines
+// stop and the transport is released. Close is idempotent and safe for
+// concurrent use. Channel operations on Client are safe for concurrent use as
+// provided by x/crypto/ssh, but callers must stop using Client once Close
+// begins.
+type Conn struct {
+	// Client is the authenticated SSH client. It is valid until Close and must
+	// not be closed directly by callers.
+	Client *xssh.Client
+
+	done              chan struct{} // closed by Close; aborts keepalive
+	connClosed        chan struct{} // closed when the transport ends for any reason
+	closed            atomic.Bool
+	closeOnce         sync.Once
+	closeErr          error
+	keepaliveWG       sync.WaitGroup
 	keepaliveInterval time.Duration
-	abortGrace        time.Duration
-	dial              func(ctx context.Context, network, address string) (net.Conn, error)
-	hostKeyCallback   xssh.HostKeyCallback
+}
+
+// Dial connects to asset through KoKo's SSH service and returns a raw,
+// keepalive-maintained SSH connection for callers that manage their own
+// channels or subsystems (SFTP, ssh-pipe).
+//
+// Dial creates a fresh short-lived connection token with opts.Protocol and
+// opts.ConnectMethod, dials the JumpServer host on port 2222, and
+// authenticates as "JMS-{token.ID}" with token.Value as the password. Tokens
+// are never cached and every attempt uses a new one.
+//
+// If token creation, the TCP dial or the SSH handshake fails, Dial repeats the
+// complete flow once with a fresh token, matching the legacy Python client's
+// single retry. It does not retry when the caller's context has ended. Dial
+// never retries a later command, channel or subsystem operation; callers are
+// responsible for their own operation semantics. Context cancellation and
+// deadlines are honored during token creation, dialing and the handshake.
+//
+// The returned connection owns a transport keepalive that stops on Close or
+// when the peer closes the transport. The caller must Close it.
+func Dial(ctx context.Context, session jumpserver.Session, asset jumpserver.Asset, opts DialOptions) (*Conn, error) {
+	o := defaultOpenOptions()
+	o.DialOptions = opts
+	return dialConn(ctx, session, asset, o)
+}
+
+// openOptions carries the exported DialOptions plus internal tuning and test
+// seams (port, dialer, host-key callback, abort grace) used by Open and Dial.
+type openOptions struct {
+	DialOptions
+	kokoPort        int
+	abortGrace      time.Duration
+	dial            func(ctx context.Context, network, address string) (net.Conn, error)
+	hostKeyCallback xssh.HostKeyCallback
 }
 
 func defaultOpenOptions() openOptions {
 	dialer := &net.Dialer{}
 	return openOptions{
-		kokoPort:          KokoSSHPort,
-		connectTimeout:    DefaultConnectTimeout,
-		keepaliveInterval: DefaultKeepaliveInterval,
-		abortGrace:        defaultAbortGrace,
-		dial:              dialer.DialContext,
-		hostKeyCallback:   trustAnyHostKey,
+		DialOptions: DialOptions{
+			Protocol:          defaultProtocol,
+			ConnectMethod:     defaultConnectMethod,
+			ConnectTimeout:    DefaultConnectTimeout,
+			KeepaliveInterval: DefaultKeepaliveInterval,
+		},
+		kokoPort:        KokoSSHPort,
+		abortGrace:      defaultAbortGrace,
+		dial:            dialer.DialContext,
+		hostKeyCallback: trustAnyHostKey,
 	}
 }
 
-// withDefaults fills zero-valued fields so callers that construct openOptions
-// directly still get the production behavior for anything they did not set.
+// withDefaults fills zero-valued exported options and internal tunables so
+// callers that construct openOptions directly still get production behavior
+// for anything they did not set.
 func (o openOptions) withDefaults() openOptions {
 	d := defaultOpenOptions()
+	o.DialOptions = o.DialOptions.withDefaults()
 	if o.kokoPort == 0 {
 		o.kokoPort = d.kokoPort
-	}
-	if o.connectTimeout <= 0 {
-		o.connectTimeout = d.connectTimeout
-	}
-	if o.keepaliveInterval <= 0 {
-		o.keepaliveInterval = d.keepaliveInterval
 	}
 	if o.abortGrace <= 0 {
 		o.abortGrace = d.abortGrace
@@ -125,10 +221,10 @@ func (o openOptions) withDefaults() openOptions {
 //
 // KoKo may present an ephemeral or per-node host key, and the legacy Python
 // client opens a Paramiko Transport without pinning or verifying a host key.
-// P0 preserves that trust model deliberately through this explicit callback
+// P0/P1 preserve that trust model deliberately through this explicit callback
 // (x/crypto/ssh rejects a nil HostKeyCallback rather than defaulting to trust).
-// Known-hosts pinning or TOFU is intentionally out of scope for P0; this
-// backend is not a general-purpose SSH client.
+// Known-hosts pinning or TOFU is intentionally out of scope; this backend is
+// not a general-purpose SSH client.
 func trustAnyHostKey(_ string, _ net.Addr, _ xssh.PublicKey) error {
 	return nil
 }
@@ -136,16 +232,11 @@ func trustAnyHostKey(_ string, _ net.Addr, _ xssh.PublicKey) error {
 // Open connects to asset through KoKo's SSH service and returns a terminal
 // that owns the resulting SSH connection until Close.
 //
-// Open creates a fresh short-lived connection token through session with
-// protocol "ssh" and connect_method "web_cli", dials the JumpServer host on
-// port 2222, and authenticates as "JMS-{token.ID}" with token.Value as the
-// password. Tokens are never cached and every attempt uses a new one.
-//
-// If token creation, the TCP dial or the SSH handshake fails, Open repeats the
-// complete flow once with a fresh token, matching the legacy Python client's
-// single retry. It does not retry when the caller's context has ended, and it
-// never reconnects after a command has been sent. Context cancellation and
-// deadlines are honored during token creation, dialing and the handshake.
+// Open uses Dial's default SSH terminal token (protocol "ssh", connect_method
+// "web_cli", KoKo port 2222, 15s connect timeout, 30s keepalive) and the same
+// single fresh-token retry. The returned terminal implements
+// transport.InteractiveTerminal: Execute runs commands over exec channels and
+// Interactive relays an interactive shell on the local terminal.
 //
 // The returned terminal must be closed by the caller.
 func Open(ctx context.Context, session jumpserver.Session, asset jumpserver.Asset) (transport.Terminal, error) {
@@ -154,6 +245,15 @@ func Open(ctx context.Context, session jumpserver.Session, asset jumpserver.Asse
 
 // open is Open with test-injectable options.
 func open(ctx context.Context, session jumpserver.Session, asset jumpserver.Asset, opts openOptions) (*terminal, error) {
+	conn, err := dialConn(ctx, session, asset, opts)
+	if err != nil {
+		return nil, err
+	}
+	return newTerminal(conn, opts.withDefaults().abortGrace), nil
+}
+
+// dialConn implements Dial/Open's shared token-create + dial + handshake flow.
+func dialConn(ctx context.Context, session jumpserver.Session, asset jumpserver.Asset, opts openOptions) (*Conn, error) {
 	opts = opts.withDefaults()
 
 	host, err := jumpServerHost(session.BaseURL())
@@ -173,7 +273,7 @@ func open(ctx context.Context, session jumpserver.Session, asset jumpserver.Asse
 
 		client, err := connectOnce(ctx, session, asset, address, opts)
 		if err == nil {
-			return newTerminal(client, opts), nil
+			return newConn(client, opts.KeepaliveInterval), nil
 		}
 		lastErr = err
 
@@ -204,7 +304,7 @@ func connectOnce(
 	opts openOptions,
 ) (*xssh.Client, error) {
 	// KoKo connection tokens are single-use, so every attempt creates its own.
-	token, err := session.CreateConnectionToken(ctx, asset, tokenProtocol, tokenConnectMethod)
+	token, err := session.CreateConnectionToken(ctx, asset, opts.Protocol, opts.ConnectMethod)
 	if err != nil {
 		return nil, wrapContextErr(ErrToken, ctx, err)
 	}
@@ -215,7 +315,7 @@ func connectOnce(
 
 	// Bound the complete dial + handshake attempt, while letting a shorter
 	// caller deadline win.
-	attemptDeadline := time.Now().Add(opts.connectTimeout)
+	attemptDeadline := time.Now().Add(opts.ConnectTimeout)
 	if deadline, ok := ctx.Deadline(); ok && deadline.Before(attemptDeadline) {
 		attemptDeadline = deadline
 	}
@@ -260,7 +360,7 @@ func connectOnce(
 	}
 	if err := ctxEndedErr(ctx); err != nil {
 		// The watcher may have closed the socket concurrently with a
-		// successful handshake; never return a dead terminal as success.
+		// successful handshake; never return a dead connection as success.
 		_ = sshConn.Close()
 		return nil, wrapConnectErr(ctx, err)
 	}
@@ -272,11 +372,91 @@ func connectOnce(
 	return xssh.NewClient(sshConn, chans, reqs), nil
 }
 
+// newConn wraps an authenticated client and starts its transport keepalive and
+// connection watcher.
+func newConn(client *xssh.Client, keepaliveInterval time.Duration) *Conn {
+	c := &Conn{
+		Client:            client,
+		done:              make(chan struct{}),
+		connClosed:        make(chan struct{}),
+		keepaliveInterval: keepaliveInterval,
+	}
+	c.keepaliveWG.Add(2)
+	go c.watchConnection()
+	go c.keepaliveLoop()
+	return c
+}
+
+// watchConnection observes transport shutdown (local Close or remote drop) so
+// keepalive stops even when the caller has not called Close yet.
+func (c *Conn) watchConnection() {
+	defer c.keepaliveWG.Done()
+	_ = c.Client.Wait()
+	close(c.connClosed)
+}
+
+// keepaliveLoop sends transport-level keepalives until the connection or its
+// owner closes.
+func (c *Conn) keepaliveLoop() {
+	defer c.keepaliveWG.Done()
+	ticker := time.NewTicker(c.keepaliveInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-c.done:
+			return
+		case <-c.connClosed:
+			return
+		case <-ticker.C:
+			// wantReply=false: KoKo may not answer an unknown global request,
+			// and a missing reply must not stall this goroutine. The connection
+			// watcher detects actual transport closure independently.
+			if _, _, err := c.Client.SendRequest(keepaliveRequest, false, nil); err != nil {
+				// Never close the connection from here: a keepalive error can
+				// race with a normal Close, and callers report real transport
+				// failures through their channel operations.
+				select {
+				case <-c.done:
+					return
+				case <-c.connClosed:
+					return
+				default:
+				}
+				slog.Debug("ssh: keepalive request failed", "error", err)
+			}
+		}
+	}
+}
+
+// Close closes the SSH connection and stops the keepalive goroutines. It is
+// safe to call more than once and from multiple goroutines; repeated calls
+// return the same result. Callers must not use Client after Close begins.
+func (c *Conn) Close() error {
+	c.closeOnce.Do(func() {
+		c.closed.Store(true)
+		close(c.done)
+
+		err := c.Client.Close()
+		// The transport may already have been closed by the peer or by an
+		// Execute abort; closing an already closed transport is not an error.
+		if errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) {
+			err = nil
+		}
+		c.closeErr = err
+
+		// Wait for the connection watcher and keepalive goroutine to exit so
+		// Close does not leak goroutines.
+		c.keepaliveWG.Wait()
+	})
+	return c.closeErr
+}
+
 // ctxEndedErr reports why ctx has ended, or nil while it is still live.
 //
 // A socket deadline derived from the context can fire just before the context
 // timer goroutine records DeadlineExceeded. Treating a passed deadline as
-// ended here closes that window so Open never starts a retry (and never
+// ended here closes that window so Dial never starts a retry (and never
 // consumes a fresh token) for an attempt that already hit the caller's
 // deadline.
 func ctxEndedErr(ctx context.Context) error {
@@ -325,75 +505,26 @@ func jumpServerHost(baseURL string) (string, error) {
 	return host, nil
 }
 
-// terminal is the SSH implementation of transport.Terminal. It owns one SSH
-// connection (and therefore one consumed KoKo token).
+// terminal is the SSH implementation of transport.InteractiveTerminal. It owns
+// one Conn (and therefore one consumed KoKo token) and serializes Execute and
+// Interactive calls through a single operation mutex.
 type terminal struct {
-	client            *xssh.Client
-	done              chan struct{} // closed by Close; aborts Execute and keepalive
-	connClosed        chan struct{} // closed when the SSH transport ends for any reason
-	closed            atomic.Bool
-	closeOnce         sync.Once
-	closeErr          error
-	execMu            sync.Mutex // serializes Execute; Close waits for it after closing the client
-	keepaliveWG       sync.WaitGroup
-	keepaliveInterval time.Duration
-	abortGrace        time.Duration
+	conn       *Conn
+	closed     atomic.Bool
+	closeOnce  sync.Once
+	closeErr   error
+	opMu       sync.Mutex // serializes Execute/Interactive; Close waits for it after closing conn
+	abortGrace time.Duration
 }
 
-func newTerminal(client *xssh.Client, opts openOptions) *terminal {
-	t := &terminal{
-		client:            client,
-		done:              make(chan struct{}),
-		connClosed:        make(chan struct{}),
-		keepaliveInterval: opts.keepaliveInterval,
-		abortGrace:        opts.abortGrace,
-	}
-	t.keepaliveWG.Add(2)
-	go t.watchConnection()
-	go t.keepaliveLoop()
-	return t
-}
+var (
+	_ transport.Terminal            = (*terminal)(nil)
+	_ transport.InteractiveTerminal = (*terminal)(nil)
+	_ transport.OpenFunc            = Open
+)
 
-// watchConnection observes transport shutdown (local Close or remote drop) so
-// keepalive stops even when the caller has not called Close yet.
-func (t *terminal) watchConnection() {
-	defer t.keepaliveWG.Done()
-	_ = t.client.Wait()
-	close(t.connClosed)
-}
-
-// keepaliveLoop sends transport-level keepalives until the terminal or the
-// transport is closed.
-func (t *terminal) keepaliveLoop() {
-	defer t.keepaliveWG.Done()
-	ticker := time.NewTicker(t.keepaliveInterval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-t.done:
-			return
-		case <-t.connClosed:
-			return
-		case <-ticker.C:
-			// wantReply=false: KoKo may not answer an unknown global request,
-			// and a missing reply must not stall this goroutine. The connection
-			// watcher detects actual transport closure independently.
-			if _, _, err := t.client.SendRequest(keepaliveRequest, false, nil); err != nil {
-				// Never close the connection from here: a keepalive error can
-				// race with a normal Close, and Execute is responsible for
-				// surfacing real transport failures.
-				select {
-				case <-t.done:
-					return
-				case <-t.connClosed:
-					return
-				default:
-				}
-				slog.Debug("ssh: keepalive request failed", "error", err)
-			}
-		}
-	}
+func newTerminal(conn *Conn, abortGrace time.Duration) *terminal {
+	return &terminal{conn: conn, abortGrace: abortGrace}
 }
 
 // BackendName returns "ssh".
@@ -401,29 +532,18 @@ func (t *terminal) BackendName() string {
 	return backendName
 }
 
-// Close closes the SSH connection, stops the keepalive goroutine and waits for
-// any in-flight Execute to return. It is safe to call more than once and from
-// multiple goroutines; repeated calls return the same result.
+// Close closes the SSH connection, stops keepalive, and waits for any
+// in-flight Execute or Interactive call to return. It is safe to call more
+// than once and from multiple goroutines; repeated calls return the same
+// result. Closing the terminal unblocks an active Interactive relay or Execute.
 func (t *terminal) Close() error {
 	t.closeOnce.Do(func() {
 		t.closed.Store(true)
-		close(t.done)
-
-		err := t.client.Close()
-		// The transport may already have been closed by the peer or by an
-		// Execute abort; closing an already closed transport is not an error.
-		if errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) {
-			err = nil
-		}
-		t.closeErr = err
-
-		// Wait for the connection watcher and keepalive goroutine to exit so
-		// Close does not leak goroutines.
-		t.keepaliveWG.Wait()
-		// Wait for an in-flight Execute to observe the closed connection; the
-		// client close above unblocks its channel reads and Session.Wait.
-		t.execMu.Lock()
-		t.execMu.Unlock()
+		// Closing the connection first unblocks any active Execute/Interactive
+		// operation, so waiting for the operation mutex below cannot deadlock.
+		t.closeErr = t.conn.Close()
+		t.opMu.Lock()
+		t.opMu.Unlock()
 	})
 	return t.closeErr
 }
@@ -436,8 +556,8 @@ type commandOutcome struct {
 	waitErr  error
 }
 
-// Execute runs command on a fresh SSH exec channel. Calls are serialized per
-// terminal.
+// Execute runs command on a fresh SSH exec channel. Execute and Interactive
+// are serialized per terminal.
 //
 // The overall timeout is ExecOptions.Timeout, defaulting to
 // DefaultCommandTimeout; a shorter context deadline wins. A non-zero remote
@@ -452,8 +572,8 @@ func (t *terminal) Execute(
 	command string,
 	opts transport.ExecOptions,
 ) (transport.ExecResult, error) {
-	t.execMu.Lock()
-	defer t.execMu.Unlock()
+	t.opMu.Lock()
+	defer t.opMu.Unlock()
 
 	if t.closed.Load() {
 		return transport.ExecResult{}, ErrClosed
@@ -470,7 +590,7 @@ func (t *terminal) Execute(
 	execCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	session, err := t.client.NewSession()
+	session, err := t.conn.Client.NewSession()
 	if err != nil {
 		if t.closed.Load() {
 			return transport.ExecResult{}, fmt.Errorf("%w: %w", ErrClosed, err)
@@ -491,7 +611,7 @@ func (t *terminal) Execute(
 
 	// Start and Wait run in their own goroutine so a hung exec request or a
 	// hung command cannot block Execute past its deadline. Session.Close and
-	// (as a last resort) closing the client unblock both.
+	// (as a last resort) closing the connection unblock both.
 	runCh := make(chan commandOutcome, 1)
 	go func() {
 		if err := session.Start(command); err != nil {
@@ -509,7 +629,7 @@ func (t *terminal) Execute(
 	case <-execCtx.Done():
 		abortErr = t.abortError(execCtx)
 		outcome = t.abortRun(session, runCh)
-	case <-t.done:
+	case <-t.conn.done:
 		abortErr = fmt.Errorf("%w: terminal closed while command was running", ErrClosed)
 		outcome = t.abortRun(session, runCh)
 	}
@@ -575,16 +695,16 @@ func (t *terminal) abortRun(session *xssh.Session, runCh <-chan commandOutcome) 
 	select {
 	case outcome := <-runCh:
 		return outcome
-	case <-t.done:
+	case <-t.conn.done:
 		// Close is tearing down the transport; Wait should return promptly.
 		return waitOutcome(runCh, hardAbortGrace)
-	case <-t.connClosed:
+	case <-t.conn.connClosed:
 		return waitOutcome(runCh, hardAbortGrace)
 	case <-grace.C:
 		// The channel close was not acknowledged in time. Dropping the
 		// transport guarantees blocked channel reads and Wait unblock; the
 		// terminal is unusable afterwards and Execute reports the timeout.
-		_ = t.client.Close()
+		_ = t.conn.Close()
 		return waitOutcome(runCh, hardAbortGrace)
 	}
 }
