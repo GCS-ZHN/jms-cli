@@ -57,13 +57,14 @@ type tunnelStart struct {
 	Interactive bool
 }
 
-// tunnelManager returns the production manager for this build. The daemon
-// re-executes the current binary and writes only non-secret diagnostics to
-// stderr.
+// tunnelManager returns the production manager for this build. The daemon is
+// detached from the caller's standard streams: inheriting the CLI's stderr
+// pipe would keep a caller that captures output waiting until the daemon
+// exits. The daemon therefore owns no parent stderr writer and never writes
+// credentials to diagnostics.
 func tunnelManager(deps Deps) *runtime.Manager {
 	return &runtime.Manager{
-		BuildInfo:    buildinfo.Current(buildVersion()),
-		DaemonStderr: deps.Stderr,
+		BuildInfo: buildinfo.Current(buildVersion()),
 	}
 }
 
@@ -535,6 +536,18 @@ func formatUptime(d time.Duration) string {
 func formatDuration(d time.Duration) string {
 	if d <= 0 {
 		return "0s"
+	}
+	if d%time.Minute == 0 {
+		hours := int64(d / time.Hour)
+		minutes := int64((d % time.Hour) / time.Minute)
+		switch {
+		case hours > 0 && minutes == 0:
+			return fmt.Sprintf("%dh", hours)
+		case hours > 0:
+			return fmt.Sprintf("%dh %dm", hours, minutes)
+		default:
+			return fmt.Sprintf("%dm", minutes)
+		}
 	}
 	return formatUptime(d)
 }
