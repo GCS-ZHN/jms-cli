@@ -346,6 +346,15 @@ func (s *testSSHServer) addr() string { return s.ln.Addr().String() }
 // missing remote command.
 func (s *testSSHServer) binDir(t *testing.T, names ...string) string {
 	t.Helper()
+	return writeCommandShims(t, names...)
+}
+
+// writeCommandShims creates a directory of shell shims named after the given
+// helper commands (host GNU tools when available, otherwise this test binary
+// acting as the JMS_TRANSFER_HELPER). It is shared by the SSH test server and
+// the local shell runner used to exercise transport seams.
+func writeCommandShims(t *testing.T, names ...string) string {
+	t.Helper()
 	dir := t.TempDir()
 	for _, name := range names {
 		var script string

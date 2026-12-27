@@ -2,7 +2,7 @@
 // (local <-> one remote) transfers via Direct and remote-to-remote stream
 // relays via Relay, built on shared machinery for transfer-spec parsing,
 // cp-style destination resolution, recursive file listing, chunk planning,
-// parallel workers over shared SSH connections, inline spot checks,
+// parallel workers over shared endpoint transports, inline spot checks,
 // post-transfer MD5 verification with chunk-level retry, and SPLIT_FILES part
 // merging.
 //
@@ -26,7 +26,11 @@
 //     assumes KoKo permits exec channels on a connection opened with a
 //     web_sftp token; that assumption needs live JumpServer validation (QA).
 //     If KoKo rejects it, a follow-up should add an optional separate exec
-//     connector.
+//     connector. A tunnel adapter can also bypass the SSH path entirely through
+//     Options.TransportConnector: RemoteTransport.NewSFTPClient creates each
+//     SFTP client (for example with sftp.NewClientPipe over a tunnel stdio
+//     stream) and RemoteTransport.CommandRunner runs remote commands through
+//     the tunnel's exec RPC. The default SSH behavior is unchanged.
 //   - File metadata (mode, owner, timestamps) is not copied, matching Python.
 //   - The library never writes to stdout or stderr; progress and status are
 //     delivered through callbacks (progress calls are serialized by Execute).

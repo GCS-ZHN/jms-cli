@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/pkg/sftp"
 	xssh "golang.org/x/crypto/ssh"
 
 	"github.com/GCS-ZHN/jms-cli/internal/jumpserver"
@@ -117,6 +116,12 @@ type Options struct {
 	Status StatusFunc
 	// Connector overrides the SSH connection factory; nil uses SSHConnector{}.
 	Connector Connector
+	// TransportConnector overrides Connector with a transport-level endpoint
+	// factory (for example a tunnel adapter that creates SFTP clients with
+	// sftp.NewClientPipe over a tunnel stream and runs commands through tunnel
+	// RPC). When non-nil it takes precedence over Connector and is used for
+	// both Direct and Relay; nil keeps the SSH connection path unchanged.
+	TransportConnector TransportConnector
 
 	// corrupt is a test-only fault injector; see corruptionFunc.
 	corrupt corruptionFunc
@@ -247,26 +252,43 @@ func RunDirect(ctx context.Context, session jumpserver.Session, asset jumpserver
 	return Direct(ctx, session, asset, *parsed.Direct, opts)
 }
 
-// dial opens the single SSH connection for a direct transfer and arranges for
-// it to be closed promptly when ctx ends (unblocking in-flight SFTP/exec I/O).
-func dial(ctx context.Context, session jumpserver.Session, asset jumpserver.Asset, opts Options) (Connection, func(), error) {
-	connector := opts.Connector
-	if connector == nil {
-		connector = SSHConnector{}
+// dial opens the single remote endpoint transport for a direct transfer and
+// arranges for it to be closed promptly when ctx ends (unblocking in-flight
+// SFTP/exec or tunnel I/O). Options.TransportConnector takes precedence over
+// the SSH Connector path; a nil Connector selects the production SSHConnector.
+func dial(ctx context.Context, session jumpserver.Session, asset jumpserver.Asset, opts Options) (RemoteTransport, func(), error) {
+	var (
+		transport RemoteTransport
+		err       error
+	)
+	if opts.TransportConnector != nil {
+		transport, err = opts.TransportConnector.DialTransport(ctx, session, asset)
+		if err != nil {
+			return nil, nil, wrapSSHError(wrapWithContext(ctx, err))
+		}
+		if transport == nil {
+			return nil, nil, fmt.Errorf("%w: transport connector returned no transport", ErrSSH)
+		}
+	} else {
+		connector := opts.Connector
+		if connector == nil {
+			connector = SSHConnector{}
+		}
+		conn, dialErr := connector.Dial(ctx, session, asset)
+		if dialErr != nil {
+			return nil, nil, wrapSSHError(wrapWithContext(ctx, dialErr))
+		}
+		if conn == nil {
+			return nil, nil, fmt.Errorf("%w: connector returned no connection", ErrSSH)
+		}
+		transport = &sshTransport{conn: conn}
 	}
-	conn, err := connector.Dial(ctx, session, asset)
-	if err != nil {
-		return nil, nil, wrapSSHError(wrapWithContext(ctx, err))
-	}
-	if conn == nil {
-		return nil, nil, fmt.Errorf("%w: connector returned no connection", ErrSSH)
-	}
-	stopWatcher := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	stopWatcher := context.AfterFunc(ctx, func() { _ = transport.Close() })
 	cleanup := func() {
 		stopWatcher()
-		_ = conn.Close()
+		_ = transport.Close()
 	}
-	return conn, cleanup, nil
+	return transport, cleanup, nil
 }
 
 func upload(ctx context.Context, session jumpserver.Session, asset jumpserver.Asset, spec TransferSpec, opts Options) (Summary, error) {
@@ -307,13 +329,13 @@ func upload(ctx context.Context, session jumpserver.Session, asset jumpserver.As
 		return Summary{Direction: "upload", Files: 0, Tasks: 0, Workers: ro.Workers}, nil
 	}
 
-	conn, cleanup, err := dial(ctx, session, asset, opts)
+	transport, cleanup, err := dial(ctx, session, asset, opts)
 	if err != nil {
 		return Summary{}, err
 	}
 	defer cleanup()
 
-	baseClient, err := sftp.NewClient(conn.Client())
+	baseClient, err := transport.NewSFTPClient(ctx)
 	if err != nil {
 		return Summary{}, wrapWithContext(ctx, wrapSFTPError("open subsystem", "", err))
 	}
@@ -325,8 +347,8 @@ func upload(ctx context.Context, session jumpserver.Session, asset jumpserver.As
 	}
 
 	srcFactory := LocalFactory{}
-	dstFactory := newSFTPFactory(conn.Client(), func() { _ = conn.Close() })
-	runner := NewSSHCommandRunner(conn.Client())
+	dstFactory := newSFTPFactoryFromTransport(transport)
+	runner := transport.CommandRunner()
 	var srcHasher, dstHasher Hasher
 	if !opts.NoVerify {
 		srcHasher = LocalHasher{}
@@ -340,13 +362,13 @@ func upload(ctx context.Context, session jumpserver.Session, asset jumpserver.As
 }
 
 func download(ctx context.Context, session jumpserver.Session, asset jumpserver.Asset, spec TransferSpec, opts Options) (Summary, error) {
-	conn, cleanup, err := dial(ctx, session, asset, opts)
+	transport, cleanup, err := dial(ctx, session, asset, opts)
 	if err != nil {
 		return Summary{}, err
 	}
 	defer cleanup()
 
-	baseClient, err := sftp.NewClient(conn.Client())
+	baseClient, err := transport.NewSFTPClient(ctx)
 	if err != nil {
 		return Summary{}, wrapWithContext(ctx, wrapSFTPError("open subsystem", "", err))
 	}
@@ -397,9 +419,9 @@ func download(ctx context.Context, session jumpserver.Session, asset jumpserver.
 		return Summary{Direction: "download", Files: 0, Tasks: 0, Workers: ro.Workers}, nil
 	}
 
-	srcFactory := newSFTPFactory(conn.Client(), func() { _ = conn.Close() })
+	srcFactory := newSFTPFactoryFromTransport(transport)
 	dstFactory := LocalFactory{}
-	runner := NewSSHCommandRunner(conn.Client())
+	runner := transport.CommandRunner()
 	if !opts.NoVerify {
 		ro.SrcHasher = NewRemoteHasher(runner, opts.Chroot)
 		ro.DstHasher = LocalHasher{}
