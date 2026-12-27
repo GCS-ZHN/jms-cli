@@ -164,8 +164,15 @@ credentials, unique test service):
 - `Resolve` returns the dummy credentials from the real keyring.
 - `Migrate(BackendAES)` -> fresh opaque ID, `enc:v1:` ciphertext, `0600`,
   **old keyring accounts removed** (asserted via exact owned accounts).
-- `Remove` -> metadata removed; plus a second `Add(BackendKeyring)` +
-  `Remove` to exercise keyring deletion of exact `<id>:password`/`<id>:otp`.
+- `Migrate(BackendKeyring)` (AES -> keyring, Task-7) -> fresh opaque ID,
+  YAML is metadata-only again (no password/otp fields, no `enc:v1:`), `0600`;
+  `Resolve` **from the real test keyring** returns the original dummy
+  password/OTP; the new generated ID's exact `<id>:password`/`<id>:otp`
+  accounts are tracked and confirmed readable on the unique test service.
+- `Remove` (now keyring-backed) -> metadata removed and the new generated
+  exact keyring accounts are gone (asserted via exact owned accounts); plus a
+  separate second `Add(BackendKeyring)` + `Remove` to exercise direct keyring
+  deletion.
 
 Cleanup: `t.Cleanup` deletes only the exact accounts this test created
 (best-effort); no `DeleteAll`, no service-wide enumeration, no alias/host
@@ -178,9 +185,12 @@ go test ./internal/config -run '^TestSystemKeyringIntegration$' -v -count=1
 CI=1 go test ./internal/config -run '^TestSystemKeyringIntegration$' -v -count=1
 ```
 
-Result on 2026-12-27 (macOS desktop): **PASS** in 0.49s; 5 exact test accounts
-tracked (preflight + two servers' `password`/`otp`), no cleanup errors;
-`CI=1` run skipped before touching the keychain.
+Result on 2026-12-27 (macOS desktop, extended Task-7 run): **PASS** in 0.73s;
+7 exact test accounts tracked (preflight + original keyring server's
+`password`/`otp` + AES->keyring new ID's `password`/`otp` + second server's
+`password`/`otp`), no cleanup errors; `CI=1` run skipped before touching the
+keychain. Both real Store migration directions (keyring->AES and
+AES->keyring) now pass against the real OS keyring.
 
 #### 3b. CLI-level real keychain live test (conditional live; real HOME; temp config; unique alias)
 
@@ -489,8 +499,9 @@ As of 2026-12-27:
 - Real keyring (Task-6 follow-up):
   - Package integration test `TestSystemKeyringIntegration` **PASS** on this
     macOS desktop (real OS keyring, unique service `jms-cli-test-<pid>-<ns>`,
-    real HOME, temp config, 5 exact accounts tracked, no cleanup errors);
-    `CI=1` run skipped before any keychain access.
+    real HOME, temp config, **both migration directions** keyring->AES and
+    AES->keyring, 7 exact accounts tracked in the Task-7 extended run, no
+    cleanup errors); `CI=1` run skipped before any keychain access.
   - CLI live keychain test `TestLiveConfigAddInteractiveKeyring` **implemented
     but not run by the verifier** (no `JMS_TEST_*`); it skips at the
     missing-variable gate and under `CI=1` at the CI gate before any keychain
@@ -500,6 +511,10 @@ As of 2026-12-27:
   - Lead **manual normal-HOME CLI acceptance PASSED**: keyring-backed
     `config add`, keychain `password`+`otp` entries present, `config list`/`ls`/
     SSH exec via keyring, `config remove -y` removing both entries.
+  - **CLI-level real migration is still not separately run:** the CLI live
+    keychain test covers add/list/ls/exec/remove only; CLI `jms config migrate`
+    against the real keyring was not run. The Store-level AES->keyring
+    migration is covered by the real package integration test above.
   - Linux Secret Service remains **NOT RUN / blocked** (no Linux desktop
     keyring here; package/CLI tests skip cleanly).
 - Real v1 config copy items: **NOT RUN / human action** (the harness never

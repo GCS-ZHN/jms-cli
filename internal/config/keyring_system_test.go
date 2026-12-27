@@ -32,6 +32,14 @@ import (
 //
 // Credentials are obvious non-real dummy values; they are only ever stored
 // under the unique test service.
+//
+// Workflow covered: Add(BackendKeyring) -> Resolve from real keyring ->
+// Migrate(BackendAES) [old keyring accounts removed] -> Resolve from AES ->
+// Migrate(BackendKeyring) [fresh opaque ID, YAML metadata-only again, real
+// keyring Resolve returns the original dummy credentials, new exact accounts
+// tracked] -> Remove [new keyring accounts deleted] -> separate keyring-backed
+// Add + Remove. Both migration directions are exercised against the real OS
+// keyring.
 func TestSystemKeyringIntegration(t *testing.T) {
 	if name, ok := ciMarkerEnv(); ok {
 		t.Skipf("real OS keyring integration skipped under CI/CD (%s is set); no keychain access attempted", name)
@@ -198,7 +206,72 @@ func TestSystemKeyringIntegration(t *testing.T) {
 		t.Errorf("AES-migrated server does not resolve to the original dummy credentials")
 	}
 
-	// 4) Remove the migrated server.
+	// 4) Migrate AES -> keyring: the AES record resolved above is moved back to
+	// the real test keyring. Assert the YAML is metadata-only again, the opaque
+	// ID is fresh, and Resolve reads the original dummy credentials from the
+	// real keyring. Track the new generated ID's exact accounts for cleanup.
+	report, err = store.Migrate(alias, BackendKeyring)
+	if err != nil {
+		t.Fatalf("Store.Migrate(keyring, AES->keyring): %v", err)
+	}
+	if got := report.Backends[alias]; got != BackendKeyring {
+		t.Errorf("AES->keyring Migrate report backend = %q, want %q", got, BackendKeyring)
+	}
+	if got := filePerm(t, cfgPath); got != 0o600 {
+		t.Errorf("config mode after AES->keyring Migrate = %o, want 0600", got)
+	}
+	rawAfterRoundTrip := readDiskForTest(t, cfgPath)
+	roundTripped := rawAfterRoundTrip.Servers[alias]
+	if roundTripped == nil {
+		t.Fatalf("server %q missing from config after AES->keyring Migrate", alias)
+	}
+	if roundTripped.CredentialBackend != BackendKeyring {
+		t.Errorf("credential_backend after AES->keyring Migrate = %q, want keyring", roundTripped.CredentialBackend)
+	}
+	if roundTripped.ID == "" || roundTripped.ID == migrated.ID || roundTripped.ID == serverID {
+		t.Errorf("AES->keyring Migrate did not issue a fresh opaque id (original=%q aes=%q new=%q)", serverID, migrated.ID, roundTripped.ID)
+	}
+	if roundTripped.Password != "" || roundTripped.OTPSecret != "" {
+		t.Errorf("AES->keyring migrated disk record still carries inline secrets (password set=%v otp set=%v)",
+			roundTripped.Password != "", roundTripped.OTPSecret != "")
+	}
+	rawText = readText(t, cfgPath)
+	for _, secret := range []string{dummyPassword, dummyOTP} {
+		if strings.Contains(rawText, secret) {
+			t.Errorf("AES->keyring migrated YAML contains a plaintext secret")
+		}
+	}
+	if strings.Contains(rawText, "password:") || strings.Contains(rawText, "otp_secret:") {
+		t.Errorf("AES->keyring migrated YAML unexpectedly contains a secret field:\n%s", rawText)
+	}
+	if strings.Contains(rawText, "enc:v1:") {
+		t.Errorf("AES->keyring migrated YAML still contains AES ciphertext")
+	}
+	roundTripPasswordAccount := secretAccount(roundTripped.ID, "password")
+	roundTripOTPAccount := secretAccount(roundTripped.ID, "otp")
+	own(roundTripPasswordAccount)
+	own(roundTripOTPAccount)
+	// Real keyring Resolve must return the original dummy credentials.
+	resolvedRoundTrip, err := store.Resolve(alias)
+	if err != nil {
+		t.Fatalf("Store.Resolve(real keyring after AES->keyring Migrate): %v", err)
+	}
+	if resolvedRoundTrip.Backend != BackendKeyring || resolvedRoundTrip.ID != roundTripped.ID ||
+		resolvedRoundTrip.Password != dummyPassword || resolvedRoundTrip.OTPSecret != dummyOTP ||
+		!resolvedRoundTrip.HasOTPSecret || resolvedRoundTrip.Host != server.Host || resolvedRoundTrip.Username != server.Username {
+		t.Errorf("AES->keyring migrated server does not resolve from the real test keyring to the original dummy credentials")
+	}
+	// Confirm the freshly generated ID's exact accounts exist in the unique
+	// test service.
+	if value, err := keyring.Get(roundTripPasswordAccount); err != nil || value != dummyPassword {
+		t.Errorf("new generated password account is not readable from the unique test service after AES->keyring Migrate (err=%v)", err)
+	}
+	if value, err := keyring.Get(roundTripOTPAccount); err != nil || value != dummyOTP {
+		t.Errorf("new generated OTP account is not readable from the unique test service after AES->keyring Migrate (err=%v)", err)
+	}
+
+	// 5) Remove the now keyring-backed server (migrated back from AES):
+	// metadata is removed and the newly generated exact accounts are deleted.
 	report, err = store.Remove(alias)
 	if err != nil {
 		t.Fatalf("Store.Remove(%s): %v", alias, err)
@@ -212,8 +285,13 @@ func TestSystemKeyringIntegration(t *testing.T) {
 	if got := filePerm(t, cfgPath); got != 0o600 {
 		t.Errorf("config mode after Remove = %o, want 0600", got)
 	}
+	for _, account := range []string{roundTripPasswordAccount, roundTripOTPAccount} {
+		if value, err := keyring.Get(account); !errors.Is(err, ErrSecretNotFound) {
+			t.Errorf("new keyring account %q (AES->keyring migrated) was not removed by Remove (value length %d, err=%v)", account, len(value), err)
+		}
+	}
 
-	// 5) Also exercise Remove on a keyring-backed server so the real keyring
+	// 6) Also exercise Remove on a keyring-backed server so the real keyring
 	// deletion path (exact <id>:password and <id>:otp) is covered.
 	alias2 := "keyring-remove-it"
 	dummyPassword2 := "dummy-keyring-remove-password-" + testHex(t, 8)

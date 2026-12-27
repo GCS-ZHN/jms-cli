@@ -91,8 +91,9 @@ macOS 的系统钥匙串属于真实登录用户。测试或命令若把 `HOME` 
   降级等），不作为钥匙串验收。
 - `internal/config` 的 `TestSystemKeyringIntegration` 是真实集成测试：桌面环境
   默认运行，使用唯一测试服务 `jms-cli-test-<pid>-<nanos>`、真实 HOME 和临时
-  配置，覆盖 Add→Resolve→Migrate(AES)→Remove。遇到 CI/CD 标记、Linux 无会话
-  D-Bus、不支持的 OS 或唯一测试服务预检失败时，在接触钥匙串之前 `Skip`。
+  配置，覆盖 Add→Resolve→Migrate(AES)→Migrate(Keyring)→Remove 的双向迁移。
+  遇到 CI/CD 标记、Linux 无会话 D-Bus、不支持的 OS 或唯一测试服务预检失败时，
+  在接触钥匙串之前 `Skip`。
 - `e2e` 的 `TestLiveConfigAddInteractiveKeyring` 是真实 CLI 验收：仅在非
   CI、提供实时 `JMS_TEST_*`（含 OTP）且唯一测试服务预检成功时运行。它保留
   真实 HOME，只用临时 `--config` 和唯一随机别名；清理先走
@@ -144,6 +145,13 @@ keyring` 验证登录并只写元数据，`config list`、`ls` 和 SSH exec 使�
 `config remove -y` 后密码和 OTP 条目均被删除。该验收使用真实 HOME、临时
 `--config` 和临时别名，未改动用户原有配置。包级真实钥匙串集成测试和带
 条件门控的 CLI 真实钥匙串测试均已通过；后者由负责人用授权测试账号运行一次。
+包级测试还验证了真实钥匙串上的 AES→钥匙串迁移（生成新 ID、配置只留元数据、
+从真实钥匙串恢复原密码和 OTP，并在删除后清理新账户）。
+
+尚未单独实测的项目：Linux Secret Service（本机无对应桌面会话，测试按条件
+跳过）；通过 CLI 执行的 AES→钥匙串真实迁移（Store 层真实验证已覆盖，CLI 的
+迁移参数与调用另有离线测试）；真实服务器上的 `-l debug` 重跑。上述项目已记录
+在验收清单中，不把条件跳过当成通过。
 
 离线回归和单元测试另覆盖了 stdin 非终端回退、权限、损坏配置、失败回滚、
 迁移失败清理、AES/Python 兼容夹具和并发安全。详细记录以
