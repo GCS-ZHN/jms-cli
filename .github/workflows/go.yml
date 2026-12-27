@@ -1,4 +1,4 @@
-name: Go CI
+name: CI
 
 on:
   push:
@@ -10,6 +10,7 @@ permissions:
 
 jobs:
   test:
+    name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -17,16 +18,20 @@ jobs:
         os: [ubuntu-latest, macos-latest]
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out repository
+        uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - name: Set up Go
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
 
       - name: Check formatting
         run: |
-          files=$(find . -name '*.go' -type f -not -path './.git/*')
+          files=$(find . -name '*.go' -type f \
+            -not -path './.git/*' -not -path './.venv/*' \
+            -not -path './bin/*' -not -path './dist/*')
           if [ -n "$files" ] && [ -n "$(gofmt -l $files)" ]; then
             gofmt -l $files
             exit 1
@@ -35,8 +40,19 @@ jobs:
       - name: Vet
         run: go vet ./...
 
-      - name: Test
+      # CI=1 keeps the real OS-keyring integration test skipped; the e2e
+      # package is inert without JMS_E2E=1. No server credentials are
+      # configured in CI.
+      - name: Test (race)
         run: go test -race ./...
+        env:
+          CI: "1"
 
       - name: Build
         run: go build -o bin/jms ./cmd/jms
+
+      - name: Smoke test version and help
+        run: |
+          ./bin/jms --version
+          ./bin/jms --help >/dev/null
+          ./bin/jms mcp --help >/dev/null

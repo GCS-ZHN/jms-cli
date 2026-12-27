@@ -1,0 +1,57 @@
+# GoReleaser configuration for jms-cli.
+#
+# Release artifacts are GitHub Releases only: one tar.gz per supported
+# platform plus a SHA256 checksums file. Linux and macOS on amd64/arm64 are the
+# only supported targets; Windows is explicitly out of scope.
+version: 2
+
+project_name: jms-cli
+
+builds:
+  - id: jms
+    main: ./cmd/jms
+    binary: jms
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    # The public root package variable jms.Version backs both `jms --version`
+    # and the MCP server implementation version.
+    ldflags:
+      - "-s -w -X github.com/GCS-ZHN/jms-cli.Version={{ .Version }}"
+
+archives:
+  - id: jms
+    formats:
+      - tar.gz
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-next"
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^Merge "
+      - "^docs:"
+      - "^test:"
+      - "^ci:"
+      - "^chore:"
+
+release:
+  draft: false
+  prerelease: auto

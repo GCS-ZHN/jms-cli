@@ -1,7 +1,8 @@
-# P0/P1 black-box acceptance harness (`e2e/`)
+# P0/P1/P2 black-box acceptance harness (`e2e/`)
 
-Independent verification for the Go rewrite CLI (P0 commands plus P1 terminal/
-backend: `exec -b ws`, `login -b ssh|ws`). The harness builds and
+Independent verification for the Go rewrite CLI (P0 commands, P1 terminal/
+backend + transfer: `exec -b ws`, `login -b ssh|ws`, `sftp`, `ssh-pipe`, and
+P2 stdio MCP: `jms mcp`). The harness builds and
 invokes the **real CLI binary** as an external process; it never imports
 production packages and never reads the user's installed `jumpserver` CLI
 config, secret files, or production keychain entries.
@@ -19,6 +20,7 @@ blocked item, never a pass.
 | **Live server (real acceptance, conditional)** | `TestLive*` | P0 works against the real JumpServer named by `JMS_TEST_*` when those env vars are supplied. | Anything if `JMS_TEST_*` is absent: those tests **SKIP**; a skip is a blocked item, not a pass. |
 | **P1 terminal/backend live (real acceptance, conditional)** | `TestLiveExecWS`, `TestLiveLoginSSH`, `TestLiveLoginWS` | Real `exec -b ws` against the real JumpServer/KoKo WS terminal, and real interactive `login -b ssh|ws` under a real local PTY (shell marker, clean exit, Ctrl+] exit, bounded timeouts). | Anything when `JMS_E2E=1` + `JMS_TEST_*` (including OTP and asset) are absent: these **SKIP**. No fake WS backend exists; local fake tests are regression only. |
 | **P1 transfer live (real acceptance, conditional)** | `TestLiveSFTPDirectRoundTrip`, `TestLiveSFTPRecursiveSkipHidden`, `TestLiveSFTPRelay`, `TestLiveSSHPipeRsyncUpload` | Real SFTP upload/download with md5, recursive `--skip-hidden`, same-asset relay (when CLI supports it), and real local rsync upload via `jms ssh-pipe`. Remote cleanup only exact generated `jms-p1-xfer-*` paths. | Anything when `JMS_E2E=1` + `JMS_TEST_*` (including OTP and asset) are absent, or when local rsync/`ssh-pipe`/CLI relay is unavailable (clean skip = BLOCKED). Cross-server relay and rsync download are out of scope. |
+| **P2 MCP live (real acceptance, conditional)** | `TestLiveMCP` | Real `jms mcp --config <temp>` child over stdio driven by the official MCP Go SDK client: initialize, exactly 7 tools/schemas, no resources/prompts, and real calls to config list, ls, resolve asset, exec, SFTP upload/download and same-asset relay. | Anything when `JMS_E2E=1` + `JMS_TEST_*` (including OTP and asset) are absent: skips before starting the child/network. In-memory MCP tests are regression only. |
 | **Real OS keyring (real integration, conditional)** | `internal/config TestSystemKeyringIntegration`; `TestLiveConfigAddInteractiveKeyring` | Real OS keyring Store workflow (unique test service) and real CLI keychain flow (real HOME, temp config, unique alias). | Anything when running under CI/CD or without a usable desktop keyring: these **SKIP** before touching the keychain. |
 
 The fake accepts only the documented protocol and records protocol deviations
@@ -134,6 +136,24 @@ paths via the CLI SSH exec channel in `t.Cleanup` (`rm -f -- '<file>'` /
 `rm -rf -- '<dir>'`). Cross-server relay is blocked (one authorized asset);
 rsync download (>4KB half-close limitation) is excluded. Relay CLI wiring is
 complete; the lead's real same-asset relay test passed. See P1_CHECKLIST.
+
+P2 live stdio MCP acceptance (real `jms mcp` process + official MCP Go SDK
+client; requires `JMS_TEST_OTP` and `JMS_TEST_ASSET`; not run by the verifier):
+
+```bash
+JMS_E2E=1 JMS_TEST_HOST=... JMS_TEST_USERNAME=... JMS_TEST_PASSWORD=... \
+JMS_TEST_OTP=... JMS_TEST_ASSET=home_server \
+go test ./e2e -run '^TestLiveMCP$' -v -count=1
+```
+
+`TestLiveMCP` asserts exactly the seven MCP tools, their required/optional
+schemas and absence of resources/prompts, then calls all seven tools against
+the real JumpServer: config list, ls (list + keyword), resolve asset, exec
+marker, timeout-0 ERROR text + server-health, SFTP upload/download roundtrip,
+and same-asset SFTP relay. Remote files use unique `jms-p1-xfer-mcp-*` names
+and exact CLI-exec cleanup. MCP transfer tools use the engine default chroot
+`/` (relative HOME paths are used); the live run must confirm path behavior.
+See `testdata/acceptance/P2_CHECKLIST.md`.
 
 The command above runs the main live suite only. `TestLiveConfigAddInteractiveKeyring`
 (real OS keychain, §3b) is deliberately separate and gated — it skips cleanly
@@ -470,6 +490,17 @@ verbatim in CLI stdout/stderr.
   the real CLI exec channel (`rm -f -- '<file>'`, `rm -rf -- '<dir>'`). No
   wildcards, no scanning, no pre-existing files. Cleanup is registered with
   `t.Cleanup`; failures are reported, never silently swallowed.
+- **P2 MCP stdio:** `TestLiveMCP` starts the real `jms mcp --config <temp>`
+  child with the official MCP Go SDK client (`CommandTransport` over stdio)
+  and asserts: serverInfo name `jms`; exactly the 7 tools (`jms_config_list`,
+  `jms_ls`, `jms_resolve_asset`, `jms_exec`, `jms_sftp_upload`,
+  `jms_sftp_download`, `jms_sftp_relay`) with exact required arguments and the
+  expected optional arguments (`config_path`, `server`, `keyword`, `timeout`),
+  and no resources/prompts. It then calls all seven tools against the real
+  JumpServer. Tool failures are `ERROR: ...` text, not protocol errors; a
+  timeout-0 `jms_exec` verifies clean error text and that the server stays
+  healthy. Child stdout is MCP-only; stderr is captured/scanned for secrets.
+  Remote files are unique `jms-p1-xfer-mcp-*` names cleaned up exactly.
 - **Secrets:** configured password, OTP secret, TOTP codes, Bearer token,
   session cookie, CSRF cookie, connection-token IDs/values, and `enc:v1:`
   ciphertext must never appear in stdout or stderr, including at `-l debug`.
@@ -567,6 +598,10 @@ verbatim in CLI stdout/stderr.
 - `live_transfer_test.go` — P1 live transfer acceptance: direct SFTP roundtrip,
   recursive `--skip-hidden`, same-asset relay, and local rsync upload through
   `jms ssh-pipe`; exact generated remote-path cleanup via CLI exec.
+- `live_mcp_test.go` — P2 live stdio MCP acceptance via the official Go SDK
+  client (`TestLiveMCP`): 7-tool/schema check, real config/ls/resolve/exec,
+  exec error-path health, SFTP roundtrip and same-asset relay, exact remote
+  cleanup, stderr/secret scanning and bounded MCP child shutdown.
 - `crypto_config_test.go` — independent Python-compatible v1 AES implementation
   + YAML reader used to verify CLI-written configs.
 - `make-fixtures.mjs` — regenerates `testdata/acceptance/*.yaml`.
@@ -575,6 +610,9 @@ verbatim in CLI stdout/stderr.
 - `../testdata/acceptance/P1_CHECKLIST.md` — P1 terminal/backend acceptance
   checklist plus P1 transfer (SFTP/ssh-pipe) acceptance, skip conditions and
   results tables (lead updates after real run).
+- `../testdata/acceptance/P2_CHECKLIST.md` — P2 real stdio MCP acceptance
+  checklist, gates, commands, expected evidence, cleanup/safety rules,
+  placement for release/version checks and results table (lead updates).
 
 ## Current status
 
@@ -594,11 +632,11 @@ As of 2026-12-27:
   tests; the lead runs them and records results in
   `testdata/acceptance/P1_CHECKLIST.md`.
   CLI/WS/login code landed and backend registration is wired via
-  `internal/cli/backends.go`; `cmd/jms` builds and its unit tests pass. One
-  out-of-scope finding: `go test ./internal/transport/ws` currently fails with
-  a `TestHeartbeatContinuesDuringLongExecute` panic (`close of closed channel`
-  at `ws_test.go:925`), so WS package unit tests need a fix/rerun (see
-  P1_CHECKLIST). The `cmd/jms` binary builds and the e2e harness is unaffected.
+  `internal/cli/backends.go`; `cmd/jms` builds and its unit tests pass. An
+  earlier `TestHeartbeatContinuesDuringLongExecute` panic in
+  `internal/transport/ws` was fixed by the backend owner before the lead's
+  real run; WS package unit tests pass. The `cmd/jms` binary builds and the
+  e2e harness is unaffected.
 - **P1 transfer harness added (Task-16; live NOT RUN by verifier):** new
   `live_transfer_test.go` with `TestLiveSFTPDirectRoundTrip`,
   `TestLiveSFTPRecursiveSkipHidden`, `TestLiveSFTPRelay` and
@@ -610,11 +648,23 @@ As of 2026-12-27:
   0 FAIL (~3.7s)** (the 4 transfer tests skip at missing `JMS_TEST_*`; dummy
   env confirmed OTP-gate skip before network/rsync). Lead runs the transfer
   tests with real `JMS_TEST_*` and local rsync.
+- **P2 MCP harness added (Task-21; live NOT RUN by verifier):** new
+  `TestLiveMCP` in `live_mcp_test.go` starts the real `jms mcp` child with the
+  official MCP Go SDK client; checks exactly 7 tools/schemas and calls all
+  seven tools against the real JumpServer (config list, ls, resolve, exec,
+  timeout-0 clean error + health, SFTP upload/download, same-asset relay).
+  CLI `jms mcp` landed; `mcp --help`, `--version` (`jms version dev`), and
+  `go test ./internal/mcp` checked offline. No live/keychain tests were run
+  by the verifier; dummy env without OTP confirmed `TestLiveMCP` skips before
+  starting the child. Offline full no-credential e2e: **54 PASS, 13 SKIP,
+  0 FAIL (~3.7s)**. MCP transfer default chroot `/` (vs CLI sftp `./`) uses
+  relative HOME paths; live run must confirm md5/path behavior; MCP relay
+  calls `transfer.Relay` directly. See `testdata/acceptance/P2_CHECKLIST.md`.
 - Local fake protocol/regression checks (NOT acceptance evidence): **PASS** —
   `JMS_E2E=1 go test ./e2e -run '^TestFake' -v -count=1` → 54 PASS, 0 FAIL,
   ~3.6s; full no-credential run `JMS_E2E=1 go test ./e2e -v -count=1` →
-  54 PASS, 12 SKIP (4 P0 live + CLI keyring + 3 P1 terminal/backend + 4 P1
-  transfer), 0 FAIL, ~3.7s.
+  54 PASS, 13 SKIP (4 P0 live + CLI keyring + 3 P1 terminal/backend + 4 P1
+  transfer + P2 MCP), 0 FAIL, ~3.7s.
 - Live suite: **RUN BY LEAD with transient credentials** — `TestLiveLS`,
   `TestLiveMFAWithOTP`, `TestLiveConfigAddInteractiveAES` and `TestLiveExecSSH`
   passed. A later lead live rerun found that immediate

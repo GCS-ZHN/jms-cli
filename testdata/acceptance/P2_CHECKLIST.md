@@ -157,16 +157,16 @@ in-memory/fake test results here.
 | P2-M7 | MCP SFTP upload/download roundtrip | **PASS** | Real MCP upload then download of 8 KiB random bytes matched; exact `OK:` texts; default md5 verification; exact remote cleanup (~4.82s). Relative-HOME paths work with MCP default chroot. |
 | P2-M8 | MCP same-asset SFTP relay | **PASS** | Upload via MCP, relay via MCP same asset (src→dst), download via MCP; bytes matched; exact `OK: relayed ...`; both remote files cleaned (~8.81s). Cross-server relay still untested (one authorized asset). |
 | P2-M9 | Secrets/config/cleanup cross-cutting | **PASS (asserted in run)** | Harness scanned all tool outputs and captured child stderr; temp config unchanged/0600; remote cleanup succeeded; no failures reported. `TestLiveMCP` total ~16.85s. |
-| P2-R | Release/version checks (placeholder; not part of live MCP run) | **NOT RUN** | See release/version placeholder below. |
+| P2-R | Release/version checks (offline release validation; not part of live MCP run) | **PASS (release validation, 2026-12-27)** | See release/version evidence below; no tag/push/release was performed. |
 
-### Release/version placeholder (to be verified by release owner; not part of MCP live acceptance)
+### Release/version evidence (offline; not part of live MCP acceptance)
 
 | ID | Check | Expected | Status |
 | --- | --- | --- | --- |
-| P2-R1 | `jms --version` output format | Prints `jms version <value>` (current default `dev`), exit 0, no server/keyring | NOT RUN in release build |
-| P2-R2 | Version injection | `-ldflags "-X github.com/GCS-ZHN/jms-cli.Version=x.y.z"` reflected in `jms --version` and MCP serverInfo version | NOT RUN |
-| P2-R3 | `jms --help` / `jms mcp --help` | Help lists `mcp`, `--version`, MCP stdin/stdout + `JMS_CONFIG`; `--help` does not start the server | Partially checked offline (help content matches); release binary NOT RUN |
-| P2-R4 | `jms mcp` only honors `JMS_CONFIG` | Other commands ignore `JMS_CONFIG`; mcp precedence `--config` > `JMS_CONFIG` > default | Covered by `internal/cli` tests (regression); real live run not required |
+| P2-R1 | `jms --version` output format | Prints `jms version <value>` (source default `dev`), exit 0, no server/keyring | **PASS** — source build prints `jms version dev`; GoReleaser snapshot binary prints `jms version 0.2.1-next`; no config/keyring access. |
+| P2-R2 | Version injection | `-ldflags "-X github.com/GCS-ZHN/jms-cli.Version=x.y.z"` reflected in `jms --version` and MCP serverInfo version | **PASS for CLI injection** — GoReleaser snapshot (`0.2.1-next`) and manual `Version=v9.9.9` both reflected by `--version`; MCP receives the same `buildVersion()` code path (subsequently live TestLiveMCP asserted non-empty serverInfo version). No Go tag/release created, so no final published-version MCP serverInfo capture. |
+| P2-R3 | `jms --help` / `jms mcp --help` | Help lists `mcp`, `--version`, MCP stdin/stdout + `JMS_CONFIG`; `--help` does not start the server | **PASS** — offline CLI smoke and cmd tests; snapshot binary help/version verified. |
+| P2-R4 | `jms mcp` only honors `JMS_CONFIG` | Other commands ignore `JMS_CONFIG`; mcp precedence `--config` > `JMS_CONFIG` > default | **PASS** — covered by internal/cli tests and offline binary smoke (temp env/config); not required for live MCP acceptance. |
 
 ## Implementation inspection / mismatch log
 
@@ -212,3 +212,14 @@ exit codes, and any `ERROR:` texts (redacted).
   roundtrip 4.82s, relay 8.81s. This confirms MCP's default-chroot transfer
   behavior for relative HOME paths. Release/version checks remain under
   P2-R.
+- **2026-12-27 — release/version validation (release owner, offline; no
+  tag/push/publish):** GoReleaser v2.20.7 `check` passed; snapshot
+  `release --snapshot --clean --skip=publish` built four
+  linux/darwin × amd64/arm64 tar.gz archives plus `checksums.txt` (all four
+  SHA256 checks OK) containing `jms`, `LICENSE`, `README.md`. Snapshot binary
+  reports `jms version 0.2.1-next`; manual ldflags injection reports
+  `v9.9.9`. `CI=1 go test ./...` and `CI=1 go test -race ./...` pass, `go vet`
+  and gofmt checks clean; README library examples compile against the root
+  module. No Go tag has been created and nothing was published to GitHub
+  Releases/PyPI. Final cutover cleanup/documentation is recorded in the lead's
+  finalization step.

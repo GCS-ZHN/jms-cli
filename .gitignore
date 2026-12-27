@@ -19,8 +19,14 @@ config.yaml
 # Tooling
 .codegraph
 
-# Go build and test artifacts
+# Go build, test and release artifacts
 /bin/
+/dist/
 /jms
 *.test
+*.prof
 coverage.out
+coverage.html
+
+# OS/editor noise
+.DS_Store

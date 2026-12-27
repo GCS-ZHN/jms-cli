@@ -2,80 +2,155 @@
 
 ## 项目定位
 
-个人开发的 `jms` CLI + 库（`jms` = JumpServer 缩写；项目名 `jms-cli`，规避 JumpServer 官方名称/商标），用于访问 [JumpServer v4](https://docs.jumpserver.org/zh/v4/) 堡垒机资产：远程执行命令、交互式终端、SFTP 文件传输、rsync 增量同步。这是**客户端自动化工具，不是 JumpServer 服务器本身**。
+个人开发的 `jms` CLI + Go 库 + 本地 MCP server（`jms` = JumpServer 缩写；项目名
+`jms-cli`，规避 JumpServer 官方名称/商标），用于访问
+[JumpServer v4](https://docs.jumpserver.org/zh/v4/) 堡垒机资产：远程执行命令、交互式
+终端、SFTP 文件传输、rsync 上传桥、MCP 工具。
 
-SSH 风格目标语法：`<asset>[@server]`，省略 `@server` 时用默认服务器。
+这是**客户端自动化工具，不是 JumpServer 服务器/管理平台/常驻 daemon**，不实现管理 API。
+目标语法：`<asset>[@<server>]`，省略 `@server` 用默认服务器。
+
+支持平台：**Linux、macOS**（发布 amd64/arm64）；**Windows 不支持**，不要承诺 Windows
+行为。交互登录只支持真实 TTY。
 
 ## 当前状态
 
-- 代码已基本落地（auth/http/assets/backend/transfer/verify/ssh_pipe/cli），按本文件与 DEVELOP.md 继续迭代。
-- 项目背景与原型参考（本机路径、迁移清单、禁止项）见 memory，不在此文件、不进 git。
+- 分支 `rewrite/go`：Go 版 P0/P1/P2 已落地（配置/认证/SSH/WS/PTY/SFTP/中继/ssh-pipe/
+  公开库/MCP/发布配置与文档）。**尚未打 Go 的 `v*` tag**，首个 Go Release 未发布。
+- Python v0.2.0 的 `src/`、`tests/`、`pyproject.toml`、`uv.lock`、`skills/` 等仍暂存，
+  由负责人做主线切换时移除；不要在普通任务里顺手删 Python 文件。
+- 迁移记录：`docs/go-p0.md`、`docs/go-p1.md`；验收记录：`testdata/acceptance/CHECKLIST.md`、
+  `P1_CHECKLIST.md`、`P2_CHECKLIST.md`；验收 harness 用法：`e2e/README.md`。
+- 架构与开发规则详见 **DEVELOP.md**（中文）；对外 README 为英文。
 
-## 技术栈
+## 技术栈与命令
 
-- Python >= 3.10，`uv` 管理依赖（pyproject 内置清华镜像 index）。
-- 依赖：click、requests、websocket-client、paramiko>=4、cryptography、pyotp、rich、PyYAML、platformdirs。
-- 配置存储：**YAML**（PyYAML，只用 `yaml.safe_load`/`safe_dump`，勿用 `yaml.load`）+ **platformdirs** 解析路径；`config.py` 按下方 schema 重写（不再用 JSON）。
-- src-layout，包名 `jms`（pyproject `[project] name = "jms-cli"`），console script `jms = jms.cli:main`；`ssh-pipe` 是标准 click 命令（`-l`/UNPROCESSED 参数透传 rsync 远端命令），解析在 cli 层、桥逻辑是库函数 `ssh_pipe.run_bridge()`。
-- 测试 pytest；lint flake8（`max-line-length=99`，ignore E203/W503）。
-- 架构与开发规则见 **DEVELOP.md**（README 是英文上线面）。
-
-## 命令一览
+- Go **1.27.5+**（`go.mod`）；模块 `github.com/GCS-ZHN/jms-cli`；根包 `jms` 是公开库门面。
+- 依赖：Cobra、x/crypto/ssh、x/term、gorilla/websocket、pkg/sftp、pquerna/otp、
+  zalando/go-keyring、go.yaml.in/yaml/v3、官方 MCP Go SDK、x/sys。
+- 若环境把 Go 工具链放在非常规位置（如 `/tmp/.../go/bin`），先
+  `export PATH=<toolchain>/go/bin:$PATH GOTOOLCHAIN=local`。
+- 测试离线；lint 即 `gofmt` + `go vet`；竞态用 `go test -race`。
 
 ```bash
-uv sync
-uv run jms config add <alias>          # 交互式，会先验证凭据
-uv run jms ls [@server] [-q keyword]
-uv run jms exec <asset>[@server] <cmd...>    # -b ssh|ws|auto(默认)
-uv run jms login <asset>[@server]            # 交互 PTY，Ctrl+] 退出
-uv run jms sftp <src> <dst>                  # 方向自动检测，-j N 并发
-uv run jms ssh-pipe ...                      # rsync/scp 的 -e 桥
-uv run jms -l DEBUG|ERROR ...                # 全局日志级别（默认 INFO）
-uv run pytest tests/ -v
-uv run flake8 src/ tests/
-uv build
+go build -o bin/jms ./cmd/jms
+CI=1 go test ./...          # 普通单测；跳过真实钥匙串；e2e 惰性
+CI=1 go test -race ./...
+go vet ./...
+gofmt -l .                  # 或 make fmt-check
+JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是验收证据
+# Makefile 便捷入口：make build|fmt|fmt-check|vet|test|test-race|e2e-fake|snapshot|check
 ```
 
-## JumpServer 协议要点（逆向所得，最易踩坑）
+## 架构速查
 
-1. **双重认证，缺一不可**（`auth.py`）：`POST /api/v1/authentication/auth/` 拿 Bearer token（REST 用）+ `POST /core/auth/login/`（先 GET 拿 csrf）拿 `jms_sessionid` cookie（KoKo WebSocket 用）。仅 API 登录会被 KoKo 拒绝。
-2. **MFA**：判定同时查 `data.code == "mfa_required"` 和 `data.error == "mfa_required"`（不同 JumpServer 版本字段不同）；有 `otp_secret` 用 pyotp 自动算，否则 `click.prompt` 交互输入。challenge 走 `/api/v1/authentication/mfa/challenge/`。
-3. **连接 token**：REST 创建连接令牌（`protocol="ssh"`, `connect_method="web_cli"`），KoKo SSH 端口 **2222**，SSH 用户 `JMS-{token_id}`、密码 `token_value`。SFTP 与 SSH 终端共用这套机制，token 认证绕过 MFA。
-4. **WebSocket 终端**：`/koko/ws/token/` 在某些版本 404，必须用 `/koko/ws/terminal/`（带 session cookie）。终端输出是**二进制帧**（opcode 2），命令输入是文本帧 JSON `{"type":"TERMINAL_DATA","data":"cmd\r"}`。账号选择用 **alias**（`@USER`）不是显示名。
-5. **WS 执行标记**：命令 marker 出现两次（一次回显一次 echo），等 count >= 2；每次 execute 后清空残余 WS 数据。WS 协议 scheme 随 HTTP 升降（https→wss）。
-6. **keepalive**：KoKo 有四层超时。WS 用**应用层 PING 文本帧每 30s**（Nginx WS 反代是透明 TCP 隧道，WS opcode 0x9 无效，不要用）；SSH 用 `transport.set_keepalive(30)`。
-7. **并行 SFTP**（`transfer.py`）：共享一个 `paramiko.Transport`（token 只消耗一个），每 worker 线程 `SFTPClient.from_transport()` 拿独立 channel；大文件（>256MB）分块，先预分配目标文件再按 offset seek 写 `r+b`。`IOOpener` 抽象统一 本地/远程/中继 三种 I/O。跨服务器中继 = 内存流式，不经本地磁盘。
-8. **校验**（`verify.py`）：传输后远程 md5 与本地 md5 比对（RemoteHasher 走 SSH exec）。
-9. **HTTP 重试**：requests.Session 挂 urllib3 Retry(total=3, backoff 0.5, status_forcelist 502/503/504, 所有方法)。WS/SSH 握手失败自动重建 token 重试一次。
+- `cmd/jms/`：入口，只做 `cli.Run` → `os.Exit`。
+- 根包 `jms`（`jms.go`/`config.go`/`auth.go`/`terminal.go`/`transfer.go`/`errors.go`）：
+  公开门面；不读 stdin、不提示、不打印、不装信号、不改 slog。导出签名不得暴露 internal 类型。
+- `internal/cli/`：Cobra 命令、flag、隐藏 `--config`、交互提示、输出、退出码；不含协议知识。
+- `internal/config/`：路径、YAML v1/v2、AES、钥匙串、迁移、原子写 `0600`。
+- `internal/jumpserver/`：双重登录、MFA、资产、连接 token、HTTP 重试、脱敏。
+- `internal/transport/`：`Terminal`/`InteractiveTerminal` 契约、后端注册表、`auto` 序列；
+  `ssh/` 与 `ws/` 在 `init` 自注册（CLI 与根包需空白 import）；`internal/console/` 共享
+  raw mode/Ctrl+]/SIGWINCH/终端恢复。
+- `internal/transfer/`：并行分块 SFTP 引擎、md5 校验/坏块重试、split-files 合并、chroot、
+  远程中继；`internal/bridge/`：ssh-pipe 单通道 stdio 桥。
+- `internal/mcp/`：7 个无状态工具，每次调用重新加载配置/登录/解析资产；stdout 只走 MCP 协议，
+  日志走 stderr；
+- `e2e/`：黑盒测试真实 CLI 进程，`JMS_E2E=1` 门控；`testdata/acceptance/`：夹具与验收记录。
 
-## 凭据与配置
+## CLI 契约要点
 
-- 只存 `config.yaml`（**无 .env**）：路径由 `platformdirs.user_config_dir("jms")` 解析——macOS `~/Library/Application Support/jms/`，Linux `~/.config/jms/`（即 XDG 规范）。不自动发现 `./config.yaml`；各命令另有隐藏的 `--config <path>` 选项可显式指定。
-- 密码/OTP secret 沿用 AES-256-GCM，PBKDF2 从 `host+username` 派生密钥（`crypto.py`，密文带 `enc:v1:` 前缀）；保存后 `chmod 0600`。
-- 多服务器，首个添加的自动成为 default；`config add` 会先连服务器验证凭据。
+- 命令：`config add|list|remove|set-default|migrate`、`ls`、`exec`、`login`、`sftp`、
+  `ssh-pipe`、`mcp`；全局 `-l/--log-level`、`-v/--version`、隐藏 `--config PATH`。
+- 退出码：0 成功；1 运行/配置/认证/连接错误；2 用法错误；`exec` 与 `ssh-pipe` 透传远端
+  退出码 N。`login` 正常结束/shell 关闭/Ctrl+] 为 0，非 TTY 为 1。
+- 后端：`-b auto|ssh|ws`（`websocket` 是 `ws` 别名），`auto` 只在连接建立阶段 SSH→WS
+  回退；命令发出后绝不重试/切换/重发。WS 输出是合并流（无独立 stderr），会清理 ANSI/换行。
+- `exec` flag 只在目标前解析；目标后的全部 token（包括 `-` 开头和 `--`）原样作为远端命令。
+- `sftp` 默认 `-j 4`、`--policy full`、`--split-policy seek`、`--chroot ./`、md5 校验开启；
+  方向自动识别（上传/下载/远程中继）；状态写 stderr，成功一行摘要写 stdout。
+- `ssh-pipe`：jms 选项只在第一个位置参数前解析；`-l` 是资产 flag（全局日志级别放在
+  `ssh-pipe` 之前或用 `--log-level`）；stdout 只承载 rsync 协议字节；不注入 MFA 提示回调。
+- `mcp`：无位置参数；`JMS_CONFIG` 只被 `mcp` 读取，优先级 `--config` > `JMS_CONFIG` > 平台默认；
+  `--help` 不启动 server；正常 EOF/取消退出 0。
+- `--version` 输出 `jms version <value>`，值来自根包 `jms.Version`（默认 `dev`）。
 
-### config.yaml schema（v1.0）
+## JumpServer 协议要点（Go 实现）
 
-```yaml
-version: 1.0                # schema 版本，向后兼容用
-default: prod               # 默认服务器 alias；首个添加的自动成为 default
-servers:
-  prod:                     # alias → 单服务器配置映射
-    host: jump.example.com  # IP/域名，或完整 http(s):// URL
-    username: alice         # 登录账号
-    password: enc:v1:...    # AES-GCM 密文；明文也接受（is_encrypted() 判定）
-    otp_secret: enc:v1:...  # 可选；TOTP secret，缺省空串、MFA 时交互输入
-```
+1. **双重认证**：`POST /api/v1/authentication/auth/` 取 Bearer；`GET`+`POST /core/auth/login/`
+   取 `jms_sessionid` cookie（缺 cookie 即失败）。
+2. **MFA**：同时检查 `code == "mfa_required"` 与 `error == "mfa_required"`；有 OTP secret 自动
+   TOTP，否则注入 `MFAProvider`；challenge 走 `/api/v1/authentication/mfa/challenge/`；无
+   secret 且无 provider 返回 `ErrMFARequired`，库/MCP 绝不读 stdin。
+3. **连接 token**：KoKo SSH 端口 2222，`JMS-{token.ID}` / `token.Value`；SSH 终端/SFTP 用
+   `protocol="ssh"` + `connect_method="web_cli"`，SFTP 用 `web_sftp`；token 一次性且每次新建。
+4. **WS 终端**：`/koko/ws/terminal/`（不是 `/koko/ws/token/`），带 session cookie；输出为二进制
+   帧、输入文本帧；marker 协议提取输出与远端退出码；应用层 JSON PING 保活（不用 WS opcode
+   0x9）；失步/超时/取消后关闭终端；合并 stdout/stderr。
+5. **SSH keepalive 30s**；**HTTP 重试**覆盖连接失败/超时与 502/503/504（total=3、backoff
+   0.5s），401→`ErrAuth`，其他非 2xx→`*APIError`。
+6. **快速退出竞态**：立即非零退出的远端命令可能丢失 stdout/stderr（KoKo 上游转发尽力而为），
+   退出码可靠；不要把它伪装成实现 bug，也不要靠 fake 结果宣称已解决。
 
-约束：`servers` 必须为非空映射，`host`/`username`/`password` 必填（缺失报 `ConfigError`），`otp_secret` 可选；`base_url` 由 `host` 派生（带协议则原样，否则补 `https://`）。YAML 是 JSON 超集，字段结构与原型一致，仅文件扩展名与 load/save 函数改为 YAML 实现。
+## 凭据与安全红线
 
-## 风格
+- 只存 `config.yaml`；路径：`$XDG_CONFIG_HOME/jms/config.yaml`（设置时，macOS 也优先），
+  否则 macOS `~/Library/Application Support/jms/config.yaml`、Linux
+  `~/.config/jms/config.yaml`。不自动发现 `./config.yaml`，不支持 `.env`；`--config PATH`
+  显式指定；写入原子且 `0600`。
+- schema v2（`version: 2.0`）：每服务器随机持久 `id`、`host`、`username`、
+  `credential_backend: keyring|aes`；keyring 模式 YAML 不写密钥；AES 模式写 `enc:v1:` 密文。
+  v1 可读，`config migrate` 显式升级。**v2 keyring 配置 Python v0.2.0 读不了**，迁移不可随意回退。
+- 默认 `--credential-backend auto`：钥匙串优先，失败回退 AES 并给非敏感 warning；`keyring`
+  强制失败；`aes` 强制文件加密。读取按记录的 backend，不自动降级。`Load`/`config list`/
+  `jms_config_list` 只读元数据，不碰钥匙串。
+- 钥匙串：服务 `jms-cli`，账户 `<id>:password`、`<id>:otp`，`id` 随机且与 alias/host 无关。
+  更新时先写新 ID，原子提交 YAML 后再删旧 ID；清理失败只 warning。
+- **删除只精确按当前记录的 ID 删这两个账户**；禁止 `DeleteAll`、按服务枚举、按 alias/host
+  匹配、批量删除。没有批量删除命令；`config remove` 一次一个 alias，默认确认（`-y` 跳过）。
+- AES 是 PBKDF2(host|username)+AES-256-GCM 的文件保护，只是随意泄露防护，不等同钥匙串。
+- **真实钥匙串红线**：绝不在临时 `HOME` 下调用真实系统钥匙串（macOS 会弹钥匙串对话框）；
+  真实测试保留真实 HOME、用临时 `--config` + 唯一测试服务/alias，只清理自己记录过的精确账户；
+  CI/无桌面会话时 Skip 且在接触钥匙串前跳过；fake keyring 只测错误分支，不作验收。
+- 凭据只通过 `JMS_TEST_*` 环境变量或临时配置进入测试；**绝不写入仓库、提交、argv、日志、
+  输出或 shell 历史**；错误和工具结果必须脱敏。测试用非真实占位凭据。
 
-- 所有函数/变量类型注解；公开方法 Google 风格 docstring；配置对象用 `frozen=True` dataclass。
-- 测试不要碰交互式终端（需真实 PTY）；传输测试用 mock/临时文件。
+## 测试与验收规则
 
-## Git 工作流
+- 真实证据优先：验收必须用真实授权的 JumpServer/KoKo、真实本地 PTY、真实本地文件/rsync、
+  桌面真实钥匙串（隔离）。“本地假服务/内存传输/注入 fake”只用于协议回归，**不得作为验收
+  证据**；不得伪造通过。
+- **SKIP 不是 PASS**：缺凭据/无钥匙串/无桌面会话导致的跳过记为 BLOCKED/NOT RUN；真实失败记
+  FAIL 并保留脱敏错误；不要用 fake 结果替代。
+- 条件门控：`e2e` 整包由 `JMS_E2E=1` 启用（否则惰性）；真实测试需 `JMS_E2E=1` +
+  `JMS_TEST_HOST/USERNAME/PASSWORD/OTP/ASSET`；`TestSystemKeyringIntegration` 在桌面默认运行，
+  CI/CD、Linux 无 D-Bus 或预检失败时跳过；`TestLiveConfigAddInteractiveKeyring` 需非 CI +
+  实时凭据，只由负责人在真实 HOME 桌面按需运行；`TestLiveMCP` 需同上实时环境。
+- CI 不配置服务器凭据，`CI=1` 让钥匙串测试跳过；e2e 惰性。普通单测不得依赖网络/真实账号/
+  真实钥匙串/用户配置。
+- 传输/交互测试：只清理本次生成的精确唯一远端路径；PTY/子进程必须有超时上限并能在失败时
+  被杀死；失败/取消路径必须恢复本地终端；不得触碰既有数据或用户生产配置。
+- 记录到对应的 `testdata/acceptance/*CHECKLIST.md`，并同步 `e2e/README.md`（如命令/门控有变）。
 
-- 一个 feature/修复一个 commit，不批量混改；commit 信息带模块名（如 `terminal: add heartbeat keepalive`）。
-- 发布用 `vX.Y.Z` annotated tag；`scripts/pre-push` hook 在 push tag 时自动 `uv build` 并校验版本与 `pyproject.toml` 一致，不一致 abort push。
-- hook 安装：`cp scripts/pre-commit .git/hooks/pre-commit && chmod +x ...`（pre-push 同理）。
+## 代码风格
+
+- `gofmt` 必须干净；`go vet ./...`；`go test -race ./...`。代码/注释/文档注释用英文，README
+  英文，DEVELOP/AGENTS 中文。
+- 公开符号必须有文档注释；错误用 `%w` 包装并保留哨兵；不泄露凭据；context-first。
+- 不引入全局可变状态；不提前抽象；不新增无必要依赖；不修改 `go.mod`/`go.sum`，除非任务明确
+  需要且已协调。不无理由改动公开 API / MCP 工具契约 / CLI 退出码。
+
+## Git 与发布
+
+- 一个 feature/修复一个 commit，信息带模块名（如 `cli: add ...`、`transfer: ...`、
+  `docs: ...`）；不批量混改。不要改写历史、不要动 `.git` 元数据。
+- 未经明确授权**不要 tag、push、release**。发布由负责人打 annotated `vX.Y.Z` tag；
+  `.github/workflows/release.yml` 在 `v*` tag 上跑单测并执行 GoReleaser `release --clean`
+  （`GITHUB_TOKEN`、`contents: write`），只发 GitHub Releases，不接 PyPI/Homebrew 等。
+- 版本通过 `-ldflags "-X github.com/GCS-ZHN/jms-cli.Version=<v>"` 注入，`jms --version` 与
+  MCP serverInfo 共用；源码构建默认 `dev`。GoReleaser 配置见 `.goreleaser.yaml`；本地验证用
+  `goreleaser check` 与 `goreleaser release --snapshot --clean --skip=publish`（不发布）。
+- 旧的 `scripts/pre-commit`、`scripts/pre-push`、`.flake8`、`.opencode/opencode.jsonc` 为
+  Python 时代遗留，Go 发布不依赖它们；主线切换时由负责人清理/更新。
+- 不要提交 `bin/`、`dist/`、覆盖率产物、`config.yaml`、`.env` 或任何真实凭据。
