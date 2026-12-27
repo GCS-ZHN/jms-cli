@@ -18,6 +18,7 @@ blocked item, never a pass.
 | **Local fake (regression/protocol only, NOT acceptance evidence)** | `TestFake*` | The CLI binary implements the documented P0 contract against a local fake JumpServer + fake KoKo SSH server: commands/flags, dual auth, MFA/TOTP, asset selection, token request, SSH exec channel, stdout/stderr, exit codes, config v1 read/v2 write, AES round-trip, 0600, secret hygiene, safe failures. | Real JumpServer/KoKo behavior, network paths, real OS keyring, real server latency/timeouts. |
 | **Live server (real acceptance, conditional)** | `TestLive*` | P0 works against the real JumpServer named by `JMS_TEST_*` when those env vars are supplied. | Anything if `JMS_TEST_*` is absent: those tests **SKIP**; a skip is a blocked item, not a pass. |
 | **P1 terminal/backend live (real acceptance, conditional)** | `TestLiveExecWS`, `TestLiveLoginSSH`, `TestLiveLoginWS` | Real `exec -b ws` against the real JumpServer/KoKo WS terminal, and real interactive `login -b ssh|ws` under a real local PTY (shell marker, clean exit, Ctrl+] exit, bounded timeouts). | Anything when `JMS_E2E=1` + `JMS_TEST_*` (including OTP and asset) are absent: these **SKIP**. No fake WS backend exists; local fake tests are regression only. |
+| **P1 transfer live (real acceptance, conditional)** | `TestLiveSFTPDirectRoundTrip`, `TestLiveSFTPRecursiveSkipHidden`, `TestLiveSFTPRelay`, `TestLiveSSHPipeRsyncUpload` | Real SFTP upload/download with md5, recursive `--skip-hidden`, same-asset relay (when CLI supports it), and real local rsync upload via `jms ssh-pipe`. Remote cleanup only exact generated `jms-p1-xfer-*` paths. | Anything when `JMS_E2E=1` + `JMS_TEST_*` (including OTP and asset) are absent, or when local rsync/`ssh-pipe`/CLI relay is unavailable (clean skip = BLOCKED). Cross-server relay and rsync download are out of scope. |
 | **Real OS keyring (real integration, conditional)** | `internal/config TestSystemKeyringIntegration`; `TestLiveConfigAddInteractiveKeyring` | Real OS keyring Store workflow (unique test service) and real CLI keychain flow (real HOME, temp config, unique alias). | Anything when running under CI/CD or without a usable desktop keyring: these **SKIP** before touching the keychain. |
 
 The fake accepts only the documented protocol and records protocol deviations
@@ -116,6 +117,23 @@ go test ./e2e -run '^TestLive(ExecWS|LoginSSH|LoginWS)$' -v -count=1
 There is no fake WebSocket server or fake login terminal in this harness:
 `TestLiveExecWS` / `TestLiveLogin*` always exercise the real service and skip
 cleanly when P1 prerequisites are missing. See `testdata/acceptance/P1_CHECKLIST.md`.
+
+P1 transfer live acceptance (real SFTP + real local rsync via ssh-pipe;
+requires `JMS_TEST_OTP` and `JMS_TEST_ASSET`; not run by the verifier):
+
+```bash
+JMS_E2E=1 JMS_TEST_HOST=... JMS_TEST_USERNAME=... JMS_TEST_PASSWORD=... \
+JMS_TEST_OTP=... JMS_TEST_ASSET=home_server \
+go test ./e2e -run '^TestLive(SFTPDirectRoundTrip|SFTPRecursiveSkipHidden|SFTPRelay|SSHPipeRsyncUpload)$' -v -count=1
+```
+
+Transfer tests generate unique top-level remote names
+`jms-p1-xfer-<kind>-<randomhex>` in the asset HOME and remove only those exact
+paths via the CLI SSH exec channel in `t.Cleanup` (`rm -f -- '<file>'` /
+`rm -rf -- '<dir>'`). Cross-server relay is blocked (one authorized asset);
+rsync download (>4KB half-close limitation) is excluded. Current CLI `sftp`
+explicitly reports remote-to-remote relay not implemented; `TestLiveSFTPRelay`
+skips early as BLOCKED until relay is wired.
 
 The command above runs the main live suite only. `TestLiveConfigAddInteractiveKeyring`
 (real OS keychain, §3b) is deliberately separate and gated — it skips cleanly
@@ -422,6 +440,37 @@ verbatim in CLI stdout/stderr.
   (clean remote close) and Ctrl+] (0x1d) must make the CLI exit 0 within
   bounded timeouts. Marker timeout 45s, exit timeout 15s; on failure the child
   is killed and the redacted output recorded (never faked, never hung).
+- **P1 SFTP direct transfer:** `jms sftp [flags] <src> <dst>` with hidden
+  `--config`, `--account`, `-j/--parallel` (default 4), `-p/--policy`,
+  `--split-policy` (default seek), `--chroot` (default `./`), `--no-verify`,
+  `-R/--recursive`, `--skip-hidden`; remote spec `<asset>[@server]:<path>`,
+  relative paths in HOME. Live acceptance covers a random-binary direct
+  upload/download roundtrip with default md5 verification and a recursive
+  `-R --skip-hidden` upload verified by downloading the remote tree back
+  **without** `--skip-hidden` (hidden paths must be absent). Both CLI exits
+  must be 0, bytes must match, no secret/credential patterns, temp config
+  unchanged/0600.
+- **P1 same-asset relay:** `jms sftp home_server@live:<src>
+  home_server@live:<dst>` (both remote specs) must copy the file; bytes are
+  compared after download and both exact generated remote paths are cleaned.
+  If the current CLI reports relay not supported/not implemented, the test
+  skips early as **BLOCKED/NOT RUN** with the exact redacted text; it is never
+  treated as a pass. Cross-server relay is blocked (only one authorized asset).
+- **P1 ssh-pipe rsync upload:** local classic rsync (`/opt/homebrew/bin/rsync`
+  3.4.4) is invoked with `-e "<jms> ssh-pipe --config <temp>"` targeting
+  `<asset>@live:<unique-remote-dir>/`; rsync invokes the bridge in the classic
+  `-l <asset> <server> <remote cmd...>` form. The test requires rsync exit 0,
+  checks its stdout for CLI log pollution (`level=INFO`/`msg=`), checks stderr
+  for a CLI `Error:` line, verifies uploaded files by `jms sftp` downloads, and
+  removes only the exact generated remote directory. Skips cleanly as BLOCKED
+  if local rsync or the `ssh-pipe` command is unavailable/unsupported. rsync
+  download is **not** tested (known upstream half-close limitation).
+- **P1 remote-path cleanup:** transfer tests generate top-level relative names
+  `jms-p1-xfer-<kind>-<randomhex>` in the asset HOME and validate them
+  (`jms-p1-xfer-` prefix, `[a-z0-9-]` only, no slash/`..`) before cleanup via
+  the real CLI exec channel (`rm -f -- '<file>'`, `rm -rf -- '<dir>'`). No
+  wildcards, no scanning, no pre-existing files. Cleanup is registered with
+  `t.Cleanup`; failures are reported, never silently swallowed.
 - **Secrets:** configured password, OTP secret, TOTP codes, Bearer token,
   session cookie, CSRF cookie, connection-token IDs/values, and `enc:v1:`
   ciphertext must never appear in stdout or stderr, including at `-l debug`.
@@ -476,6 +525,15 @@ verbatim in CLI stdout/stderr.
   `exit` → CLI exit 0, Ctrl+] → CLI exit 0, bounded timeouts). These require
   `JMS_E2E=1` + `JMS_TEST_*` including OTP and asset; **not run by the
   verifier** — commands and pending results are in `testdata/acceptance/P1_CHECKLIST.md`.
+- P1 transfer live: `TestLiveSFTPDirectRoundTrip` (random-binary upload/download
+  with default md5), `TestLiveSFTPRecursiveSkipHidden` (`-R --skip-hidden`,
+  verified by downloading without `--skip-hidden`), `TestLiveSFTPRelay`
+  (same-asset; currently skips early as BLOCKED because the CLI's `sftp`
+  explicitly reports relay not implemented), and `TestLiveSSHPipeRsyncUpload`
+  (local rsync 3.4.4 via `jms ssh-pipe --config <temp>`, verified by SFTP
+  download, exact remote dir cleanup). Requires OTP+asset; local rsync for the
+  upload test; **not run by the verifier** — see P1_CHECKLIST. Cross-server
+  relay is blocked and rsync download is out of scope.
 - Real keychain: the gated CLI live test `TestLiveConfigAddInteractiveKeyring`
   (real HOME, temp config, unique alias, cleanup via `config remove -y`; see
   §3b) and the default-on package integration test
@@ -506,13 +564,18 @@ verbatim in CLI stdout/stderr.
   the shared P1 live prerequisite gate (`requireLiveP1`).
 - `live_login_test.go` — P1 live `login -b ssh|ws` real-PTY driver (shell
   marker, clean exit and Ctrl+] exit, bounded timeouts, kill-on-failure).
+- `live_transfer_test.go` — P1 live transfer acceptance: direct SFTP roundtrip,
+  recursive `--skip-hidden`, same-asset relay (skips as BLOCKED if CLI relay is
+  not implemented), and local rsync upload through `jms ssh-pipe`; exact
+  generated remote-path cleanup via CLI exec.
 - `crypto_config_test.go` — independent Python-compatible v1 AES implementation
   + YAML reader used to verify CLI-written configs.
 - `make-fixtures.mjs` — regenerates `testdata/acceptance/*.yaml`.
 - `../testdata/acceptance/CHECKLIST.md` — human/agent acceptance checklist,
   fixture data table, results and blockers.
 - `../testdata/acceptance/P1_CHECKLIST.md` — P1 terminal/backend acceptance
-  checklist, skip conditions, live results table (lead updates after real run).
+  checklist plus P1 transfer (SFTP/ssh-pipe) acceptance, skip conditions and
+  results tables (lead updates after real run).
 
 ## Current status
 
@@ -537,10 +600,22 @@ As of 2026-12-27:
   a `TestHeartbeatContinuesDuringLongExecute` panic (`close of closed channel`
   at `ws_test.go:925`), so WS package unit tests need a fix/rerun (see
   P1_CHECKLIST). The `cmd/jms` binary builds and the e2e harness is unaffected.
+- **P1 transfer harness added (Task-16; live NOT RUN by verifier):** new
+  `live_transfer_test.go` with `TestLiveSFTPDirectRoundTrip`,
+  `TestLiveSFTPRecursiveSkipHidden`, `TestLiveSFTPRelay` and
+  `TestLiveSSHPipeRsyncUpload`; CLI `sftp`/`ssh-pipe` landed and help/options
+  match the harness. The current `sftp` explicitly rejects remote-to-remote
+  relay (not implemented), so `TestLiveSFTPRelay` skips early as
+  BLOCKED/NOT RUN. No live, rsync-upload or keychain tests were run by the
+  verifier; offline checks: full no-credential e2e **54 PASS, 12 SKIP,
+  0 FAIL (~3.7s)** (the 4 transfer tests skip at missing `JMS_TEST_*`; dummy
+  env confirmed OTP-gate skip before network/rsync). Lead runs the transfer
+  tests with real `JMS_TEST_*` and local rsync.
 - Local fake protocol/regression checks (NOT acceptance evidence): **PASS** —
   `JMS_E2E=1 go test ./e2e -run '^TestFake' -v -count=1` → 54 PASS, 0 FAIL,
   ~3.6s; full no-credential run `JMS_E2E=1 go test ./e2e -v -count=1` →
-  54 PASS, 8 SKIP (4 P0 live + CLI keyring + 3 P1 live), 0 FAIL, ~3.6s.
+  54 PASS, 12 SKIP (4 P0 live + CLI keyring + 3 P1 terminal/backend + 4 P1
+  transfer), 0 FAIL, ~3.7s.
 - Live suite: **RUN BY LEAD with transient credentials** — `TestLiveLS`,
   `TestLiveMFAWithOTP`, `TestLiveConfigAddInteractiveAES` and `TestLiveExecSSH`
   passed. A later lead live rerun found that immediate
