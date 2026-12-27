@@ -295,6 +295,13 @@ type relayTransferCall struct {
 	opts       transfer.Options
 }
 
+// mcpCall records one injected RunMCP invocation.
+type mcpCall struct {
+	configPath string
+	version    string
+	ctxErr     error
+}
+
 // dialCall records one injected ssh-pipe Dial invocation.
 type dialCall struct {
 	session jumpserver.Session
@@ -347,6 +354,8 @@ type testHarness struct {
 	sessionByServer map[string]*fakeSession
 	// loginErrByServer makes Login fail for specific server aliases.
 	loginErrByServer map[string]error
+	// mcp injection.
+	runMCP func(ctx context.Context, configPath, version string) error
 	// ssh-pipe injection.
 	dialFn  func(ctx context.Context, session jumpserver.Session, asset jumpserver.Asset, opts transportssh.DialOptions) (SSHConn, error)
 	dialErr error
@@ -368,6 +377,7 @@ type testHarness struct {
 	signalStops          int
 	directCalls          []directCall
 	relayTransferCalls   []relayTransferCall
+	mcpCalls             []mcpCall
 	dialCalls            []dialCall
 	relayCalls           []relayCall
 }
@@ -514,6 +524,17 @@ func (h *testHarness) deps() Deps {
 				return h.relayFn(ctx, client, remoteCommand, stdin, stdout, stderr)
 			}
 			return 0, nil
+		},
+		RunMCP: func(ctx context.Context, configPath, version string) error {
+			h.mcpCalls = append(h.mcpCalls, mcpCall{
+				configPath: configPath,
+				version:    version,
+				ctxErr:     ctx.Err(),
+			})
+			if h.runMCP != nil {
+				return h.runMCP(ctx, configPath, version)
+			}
+			return nil
 		},
 	}
 }

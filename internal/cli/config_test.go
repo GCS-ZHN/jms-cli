@@ -878,7 +878,10 @@ func TestHelpAndUsage(t *testing.T) {
 		h := newHarness(t)
 		code := h.run("--help")
 		h.requireExit(code, 0)
-		for _, want := range []string{"config", "ls", "exec", "login", "sftp", "ssh-pipe", "Usage:", "config add"} {
+		for _, want := range []string{
+			"config", "ls", "exec", "login", "sftp", "ssh-pipe", "mcp",
+			"--version", "Usage:", "config add",
+		} {
 			requireContains(t, "help", h.out(), want)
 		}
 		requireNotContains(t, "help", h.out(), "--config")

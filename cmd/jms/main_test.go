@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	jms "github.com/GCS-ZHN/jms-cli"
 	"github.com/GCS-ZHN/jms-cli/internal/cli"
 	"github.com/GCS-ZHN/jms-cli/internal/config"
 	"github.com/GCS-ZHN/jms-cli/internal/jumpserver"
@@ -324,6 +325,51 @@ func TestProductionSftpAndSSHPipeWiring(t *testing.T) {
 		}
 		if session.tokenCalls == 0 {
 			t.Error("ssh-pipe never attempted to create a connection token")
+		}
+	})
+}
+
+// TestDefaultDepsVersionAndMCPHelp checks the production DefaultDeps wiring
+// for the P2 command additions without starting a real MCP server or touching
+// any config/keyring: --version comes from the public jms.Version variable and
+// `mcp --help` prints usage without invoking RunMCP.
+func TestDefaultDepsVersionAndMCPHelp(t *testing.T) {
+	if cli.DefaultDeps().RunMCP == nil {
+		t.Fatal("DefaultDeps().RunMCP is nil")
+	}
+
+	run := func(args ...string) (code int, stdout, stderr string) {
+		var outBuf, errBuf bytes.Buffer
+		deps := cli.DefaultDeps()
+		deps.Stdin = strings.NewReader("")
+		deps.StdinFile = nil
+		deps.Stdout = &outBuf
+		deps.Stderr = &errBuf
+		code = cli.Run(context.Background(), args, deps)
+		return code, outBuf.String(), errBuf.String()
+	}
+
+	t.Run("version_uses_public_jms_version", func(t *testing.T) {
+		code, stdout, stderr := run("--version")
+		want := "jms version " + jms.Version + "\n"
+		if code != cli.ExitOK || stdout != want || stderr != "" {
+			t.Errorf("--version = exit %d stdout %q stderr %q, want exit 0 stdout %q and empty stderr",
+				code, stdout, stderr, want)
+		}
+	})
+
+	t.Run("mcp_help_does_not_start_server", func(t *testing.T) {
+		code, stdout, stderr := run("mcp", "--help")
+		if code != cli.ExitOK {
+			t.Fatalf("mcp --help exit code = %d, want 0 (stderr=%q)", code, stderr)
+		}
+		for _, want := range []string{"Model Context Protocol", "stdin/stdout", "JMS_CONFIG", "Usage:"} {
+			if !strings.Contains(stdout, want) {
+				t.Errorf("mcp --help stdout missing %q:\n%s", want, stdout)
+			}
+		}
+		if stderr != "" {
+			t.Errorf("mcp --help wrote to stderr: %q", stderr)
 		}
 	})
 }
