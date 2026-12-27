@@ -223,3 +223,22 @@ exit codes, and any `ERROR:` texts (redacted).
   module. No Go tag has been created and nothing was published to GitHub
   Releases/PyPI. Final cutover cleanup/documentation is recorded in the lead's
   finalization step.
+- **2026-12-27 — post-cutover final validation (lead, macOS; no Docker):**
+  installed Go 1.27.5 with Homebrew (`/opt/homebrew/bin/go`) and re-ran the
+  authorized real-server suite from the macOS client against the JumpServer
+  deployed on `home_server`:
+  `CI=1 JMS_E2E=1 go test ./e2e -run '^TestLive(LS|MFAWithOTP|ConfigAddInteractiveAES|ExecSSH|ExecWS|LoginSSH|LoginWS|SFTPDirectRoundTrip|SFTPRecursiveSkipHidden|SFTPRelay|SSHPipeRsyncUpload|MCP)$' -v -count=1`.
+  **12 tests PASS, 0 FAIL, 0 SKIP** in 61.125s: asset list/search, MFA/TOTP,
+  AES interactive config add, SSH exec (stdout/stderr/exit code/timeout/unknown
+  asset), SSH and WS interactive PTY (clean exit and Ctrl+]), WS exec,
+  direct/recursive/relay SFTP, rsync upload, and real stdio MCP. Remote names
+  were unique `jms-p1-xfer-*` paths cleaned by the harness. The real keyring
+  test `TestLiveConfigAddInteractiveKeyring` was deliberately excluded; no
+  real keyring was touched. With the installed Go, `gofmt` and `go vet` are
+  clean, and `CI=1 go test ./...` and `CI=1 go test -race ./...` both pass.
+  On the SSH host `home_server` (the Linux machine hosting JumpServer), Go
+  1.27.5 amd64 was installed from the official tarball after SHA256
+  verification at `/usr/local/go` with `/usr/local/bin/go` and `gofmt`
+  symlinks; `ssh home_server 'go version'` reports `go1.27.5 linux/amd64`.
+  Only the Go toolchain was installed there; no CLI source was deployed and no
+  JumpServer service was modified.
