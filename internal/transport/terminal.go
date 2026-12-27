@@ -33,3 +33,12 @@ type Terminal interface {
 	// BackendName returns the stable backend identifier, e.g. "ssh".
 	BackendName() string
 }
+
+// InteractiveTerminal is implemented by backends that can relay an
+// interactive shell on the local terminal. Interactive returns when the user
+// disconnects (Ctrl+]) or the remote shell closes; it restores local terminal
+// state before returning. A non-TTY stdin is an error.
+type InteractiveTerminal interface {
+	Terminal
+	Interactive(ctx context.Context) error
+}
