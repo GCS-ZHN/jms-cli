@@ -4,7 +4,7 @@ GO ?= go
 GORELEASER ?= goreleaser
 
 GO_FILES := $(shell find . -name '*.go' -type f \
-	-not -path './.git/*' -not -path './.venv/*' \
+	-not -path './.git/*' \
 	-not -path './bin/*' -not -path './dist/*')
 
 .PHONY: build fmt fmt-check vet test test-race e2e-fake snapshot check clean

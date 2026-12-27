@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, rewrite/go]
+    branches: [main]
   pull_request:
 
 permissions:
@@ -30,7 +30,7 @@ jobs:
       - name: Check formatting
         run: |
           files=$(find . -name '*.go' -type f \
-            -not -path './.git/*' -not -path './.venv/*' \
+            -not -path './.git/*' \
             -not -path './bin/*' -not -path './dist/*')
           if [ -n "$files" ] && [ -n "$(gofmt -l $files)" ]; then
             gofmt -l $files

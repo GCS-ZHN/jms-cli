@@ -138,7 +138,8 @@ rsync download (>4KB half-close limitation) is excluded. Relay CLI wiring is
 complete; the lead's real same-asset relay test passed. See P1_CHECKLIST.
 
 P2 live stdio MCP acceptance (real `jms mcp` process + official MCP Go SDK
-client; requires `JMS_TEST_OTP` and `JMS_TEST_ASSET`; not run by the verifier):
+client; requires `JMS_TEST_OTP` and `JMS_TEST_ASSET`; the verifier did not run
+it — the lead ran it with real credentials and recorded PASS in P2_CHECKLIST):
 
 ```bash
 JMS_E2E=1 JMS_TEST_HOST=... JMS_TEST_USERNAME=... JMS_TEST_PASSWORD=... \
@@ -152,8 +153,8 @@ the real JumpServer: config list, ls (list + keyword), resolve asset, exec
 marker, timeout-0 ERROR text + server-health, SFTP upload/download roundtrip,
 and same-asset SFTP relay. Remote files use unique `jms-p1-xfer-mcp-*` names
 and exact CLI-exec cleanup. MCP transfer tools use the engine default chroot
-`/` (relative HOME paths are used); the live run must confirm path behavior.
-See `testdata/acceptance/P2_CHECKLIST.md`.
+`/` (relative HOME paths are used); the lead's real run confirmed the path and
+md5 behavior, with all seven tools passing. See `testdata/acceptance/P2_CHECKLIST.md`.
 
 The command above runs the main live suite only. `TestLiveConfigAddInteractiveKeyring`
 (real OS keychain, §3b) is deliberately separate and gated — it skips cleanly
@@ -658,8 +659,9 @@ As of 2026-12-27:
   by the verifier; dummy env without OTP confirmed `TestLiveMCP` skips before
   starting the child. Offline full no-credential e2e: **54 PASS, 13 SKIP,
   0 FAIL (~3.7s)**. MCP transfer default chroot `/` (vs CLI sftp `./`) uses
-  relative HOME paths; live run must confirm md5/path behavior; MCP relay
-  calls `transfer.Relay` directly. See `testdata/acceptance/P2_CHECKLIST.md`.
+  relative HOME paths; the lead's subsequent real run confirmed md5/path
+  behavior and MCP relay, with all seven tools passing (see
+  `testdata/acceptance/P2_CHECKLIST.md`).
 - Local fake protocol/regression checks (NOT acceptance evidence): **PASS** —
   `JMS_E2E=1 go test ./e2e -run '^TestFake' -v -count=1` → 54 PASS, 0 FAIL,
   ~3.6s; full no-credential run `JMS_E2E=1 go test ./e2e -v -count=1` →

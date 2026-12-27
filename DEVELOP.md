@@ -13,10 +13,9 @@
 - 支持平台：**Linux 与 macOS**（发布 amd64/arm64）。**Windows 明确不在范围内**，
   不承诺构建/行为；交互登录只支持有真实 TTY 的 Linux/macOS 终端，非 TTY 必须干净报错。
 - Go 版本：`go.mod` 声明 **Go 1.27.5**；模块路径 `github.com/GCS-ZHN/jms-cli`。
-- 当前分支 `rewrite/go`：P0（配置/认证/SSH exec）、P1（WS/交互终端/SFTP/ssh-pipe）、
-  P2（Go 公开库/MCP/发布与文档）代码已落地。**Go 版尚未打 `v*` tag 发布**；
-  Python v0.2.0 源码、测试、`pyproject.toml`、`uv.lock`、`skills/` 仍暂存，待负责人
-  在主线切换时移除。
+- 当前代码树是 Go 实现：P0（配置/认证/SSH exec）、P1（WS/交互终端/SFTP/ssh-pipe）、
+  P2（Go 公开库/MCP/发布与文档）已完成并在授权环境验收。Python v0.2.0 已从主线移除，
+  只保留在既有标签中作为历史；**Go 版尚未打 `v*` tag 发布**。
 
 ## 2. 分层架构
 
@@ -288,10 +287,9 @@ CI（GitHub Actions）不配置任何服务器凭据，`CI=1` 让真实钥匙串
   tar.gz 归档名 `jms-cli_<version>_<os>_<arch>`（含 `LICENSE`、`README.md`）；`checksums.txt`
   为 SHA256；仅 GitHub Releases，**不接** Homebrew/Scoop/WinGet/PyPI/npm。`dist/`、`bin/`
   已忽略。
-- CI：`.github/workflows/go.yml`（名称 `CI`）在 `main`、`rewrite/go` 与 PR 上运行：
+- CI：`.github/workflows/go.yml`（名称 `CI`）在 `main` 与 PR 上运行：
   `gofmt` 检查、`go vet ./...`、`go test -race ./...`（`CI=1`）、`go build -o bin/jms ./cmd/jms`、
-  `--version`/`--help`/`mcp --help` 冒烟。目标平台 ubuntu + macos。`rewrite/go` 分支触发器
-  可在主线切换后移除。
+  `--version`/`--help`/`mcp --help` 冒烟。目标平台 ubuntu + macos。
 - 发布：`.github/workflows/release.yml` 在 `v*` tag 上运行：checkout `fetch-depth: 0`；
   setup-go 按 `go.mod`；`go test ./...`（`CI=1`，普通单测；e2e 惰性）；GoReleaser
   `release --clean`，`GITHUB_TOKEN` + `permissions: contents: write`。旧 Python
@@ -300,20 +298,15 @@ CI（GitHub Actions）不配置任何服务器凭据，`CI=1` 让真实钥匙串
   `goreleaser check`；`goreleaser release --snapshot --clean --skip=publish`（不发布）；
   检查 `dist/` 归档名与 `dist/.../jms --version` 是否显示注入版本。
 - 标签与推送由负责人执行（annotated `vX.Y.Z`）；**不要在任务分支上自行 tag/push/release**。
-  旧的 `scripts/pre-commit`、`scripts/pre-push` 与 Python `uv build` 校验是遗留物，Go 发布
-  不依赖它们；主线切换时应移除/替换。
+  旧的 Python `scripts/pre-commit`、`scripts/pre-push` 与 `uv build` 校验已随主线切换移除；
+  Go 发布只依赖 `go.yml`、`release.yml` 与 `.goreleaser.yaml`。
 
-## 9. 主线切换注意（待负责人完成）
+## 9. 主线切换记录与待办
 
-- 移除 Python 源码/测试/配置：`src/`、`tests/`、`pyproject.toml`、`uv.lock`、`.flake8`、
-  `.python-version`、`.venv/`、根目录旧 Python 产物 `jms`（构建二进制）等；`skills/` 目前
-  仍描述 Python SDK（`uv run …`），应更新为 Go CLI/库或迁移后移除。
-- 更新 `.opencode/opencode.jsonc` 的 MCP 命令（当前仍是 `["uv","run","jms","mcp"]`）为
-  `["jms","mcp"]` 或绝对路径；旧 `scripts/pre-*` hook 与 `.git/hooks` 需同步。
-- README 顶部的「Go 尚未发布」说明在首个 `v1` GitHub Release 后更新；`git switch rewrite/go`
-  构建步骤在切到 `main` 后移除；`docs/go-p0.md`/`go-p1.md` 中的“下一步是 P2”等历史状态
-  保留为迁移记录即可。
-- 发布首个 Go 版本后，可在 `P2_CHECKLIST.md` 填写 `P2-R1..R4` 发布/版本检查结果；若完成
-  真实 MCP 验收，也更新 `P2-*` 结果，并同步 README 的 MCP 限制说明。
-- `go.yml` 的 `rewrite/go` 触发器可在切换后移除；确认 `go test -race ./...` 在
-  ubuntu/macos 均通过（本机为 macOS）。
+- 已移除 Python 实现与工具：`src/`、`tests/`、`pyproject.toml`、`uv.lock`、`.flake8`、
+  `.python-version`、`skills/`、Python 时代 `scripts/`、`uv` 专用本地环境与旧 MCP 配置；
+  旧 Python CI/PyPI 工作流已删除。历史版本保留在已有的 `v0.2.0` 等标签中。
+- `docs/go-p0.md`、`docs/go-p1.md` 保留为阶段记录，其中“下一步”均指当时状态；最终状态以
+  本文件、README 和 P2 验收记录为准。
+- 发布待办（需负责人执行）：完成 CI 与真实环境复核后，按 `vX.Y.Z` 打 annotated tag 并推送，
+  由 `release.yml` 发布 GitHub Releases；本次收尾没有创建 tag/push/release。

@@ -1,9 +1,11 @@
 # Go 重写 P0 说明
 
-状态：P0 已实现并通过当前平台的真机验收，下一步进入 P1。本文只描述当前
-`rewrite/go` 分支；Python v0.2.0 仍是完整功能的参考实现。
+> 阶段记录：本文写于 P0 完成时，保留为迁移历史。后续 P1/P2 已完成，Python
+> v0.2.0 源码已归档到既有标签并从当前主线移除；本文中“尚未实现”的 WS、交互
+> PTY、SFTP、ssh-pipe、MCP 现已实现，详见 [go-p1.md](go-p1.md) 与 README。
 
-范围是 Linux 和 macOS，Windows 明确不在范围内。P0 只交付最基础的闭环：
+本次记录时 P0 已实现并通过真机验收。范围是 Linux 和 macOS，Windows 明确不在
+范围内。P0 只交付最基础的闭环：
 凭据存储、登录/MFA、资产与 token、KoKo SSH exec、`config` / `ls` / `exec`。
 WS、交互 PTY、SFTP、ssh-pipe 和 MCP 尚未实现。
 

@@ -1,16 +1,3 @@
-# Python-generated files
-__pycache__/
-*.py[oc]
-.pytest_cache/
-build/
-dist/
-wheels/
-*.egg-info
-*.sif
-
-# Virtual environments
-.venv
-
 # Config files with secrets
 config.json
 config.yaml
@@ -19,9 +6,10 @@ config.yaml
 # Tooling
 .codegraph
 
-# Go build, test and release artifacts
+# Build, test and release artifacts
 /bin/
 /dist/
+/build/
 /jms
 *.test
 *.prof

@@ -1,9 +1,12 @@
 # Go 重写 P1 说明：终端补齐与文件传输
 
-状态：P1 已实现，并在授权真实 JumpServer 上通过终端、直接传输、同资产中继
-和 rsync 上传验收。跨服务器中继因当前只有一台已授权服务器，尚未做真机双端
-验证（两套独立 SSH/SFTP 测试服务器已覆盖）。下一步是 P2：MCP、发布产物和
-Python 主线切换。
+> 阶段记录：本文写于 P1 完成时，保留为迁移历史。后续 P2 的 Go 公共库、MCP、
+> 发布配置、真机 MCP 验收与 Python 主线清理均已完成，详见 README、DEVELOP.md
+> 与 `testdata/acceptance/P2_CHECKLIST.md`。
+
+P1 已实现，并在授权真实 JumpServer 上通过终端、直接传输、同资产中继和 rsync
+上传验收。跨服务器中继因当前只有一台已授权服务器，尚未做真机双端验证（两套
+独立 SSH/SFTP 测试服务器已覆盖）。
 
 P0 的凭据、认证、SSH exec 和 `config`/`ls`/`exec` 行为保持不变；本文只写
 P1 新增或改变的部分。完整结果以
@@ -113,4 +116,4 @@ jms ssh-pipe [-l <asset>] [--config PATH] <rsync args...>
 - **P0 遗留项**不作改变：Linux Secret Service、通过 CLI 执行的真实 AES→
   钥匙串迁移、真实 `-l debug` 重跑仍未单独验证，记录在 P0 验收清单。
 
-MCP、发布归档和 Python 主线切换属于 P2，尚未实现。
+P2 已随后完成；Python v0.2.0 实现只保留在既有标签中。

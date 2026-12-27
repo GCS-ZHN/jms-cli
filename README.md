@@ -17,11 +17,12 @@ management platform or daemon, and it does not implement JumpServer admin APIs
 - `jms-cli` is the project name; `jms` is the binary, config name, and Go
   package name.
 
-> **Go release status.** The Go rewrite lives on the `rewrite/go` branch. The
-> release workflow and GoReleaser configuration are in place and validated
-> locally, but **no Go `v*` release has been tagged or published yet**. Until
-> the first Go release is pushed, build from source; the GitHub Releases and
-> `go install ...@latest` instructions below apply once that tag exists.
+> **Release status.** This tree contains the Go implementation; the Python
+> v0.2.0 implementation is superseded and archived under the earlier tags.
+> The Go CI/release workflow and GoReleaser configuration are in place and
+> validated locally, but **no Go `v*` tag or GitHub Release has been published
+> yet**. Until the first Go release, build from source; the GitHub Releases
+> and `go install ...@latest` instructions below apply once that tag exists.
 
 ## Features
 
@@ -70,7 +71,6 @@ go install github.com/GCS-ZHN/jms-cli/cmd/jms@v1.0.0   # pin a release (use the 
 ```bash
 git clone https://github.com/GCS-ZHN/jms-cli.git
 cd jms-cli
-git switch rewrite/go     # Go rewrite branch until cutover to main
 go build -o bin/jms ./cmd/jms
 ./bin/jms --version       # prints: jms version dev
 ```
@@ -413,7 +413,7 @@ MCP client configuration using the binary (not `uv`/Python):
 }
 ```
 
-For opencode (`.opencode/opencode.jsonc`):
+For opencode (for example in `opencode.jsonc`):
 
 ```json
 {

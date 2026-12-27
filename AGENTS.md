@@ -15,10 +15,10 @@
 
 ## 当前状态
 
-- 分支 `rewrite/go`：Go 版 P0/P1/P2 已落地（配置/认证/SSH/WS/PTY/SFTP/中继/ssh-pipe/
+- 当前代码树是 Go 实现：P0/P1/P2 已落地（配置/认证/SSH/WS/PTY/SFTP/中继/ssh-pipe/
   公开库/MCP/发布配置与文档）。**尚未打 Go 的 `v*` tag**，首个 Go Release 未发布。
-- Python v0.2.0 的 `src/`、`tests/`、`pyproject.toml`、`uv.lock`、`skills/` 等仍暂存，
-  由负责人做主线切换时移除；不要在普通任务里顺手删 Python 文件。
+- Python v0.2.0 源码/测试/工具已从主线移除，只保留在既有标签中作为历史；不要在普通任务里
+  恢复或依赖 Python 实现。
 - 迁移记录：`docs/go-p0.md`、`docs/go-p1.md`；验收记录：`testdata/acceptance/CHECKLIST.md`、
   `P1_CHECKLIST.md`、`P2_CHECKLIST.md`；验收 harness 用法：`e2e/README.md`。
 - 架构与开发规则详见 **DEVELOP.md**（中文）；对外 README 为英文。
@@ -151,6 +151,6 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
 - 版本通过 `-ldflags "-X github.com/GCS-ZHN/jms-cli.Version=<v>"` 注入，`jms --version` 与
   MCP serverInfo 共用；源码构建默认 `dev`。GoReleaser 配置见 `.goreleaser.yaml`；本地验证用
   `goreleaser check` 与 `goreleaser release --snapshot --clean --skip=publish`（不发布）。
-- 旧的 `scripts/pre-commit`、`scripts/pre-push`、`.flake8`、`.opencode/opencode.jsonc` 为
-  Python 时代遗留，Go 发布不依赖它们；主线切换时由负责人清理/更新。
+- Python 时代的 `scripts/pre-commit`、`scripts/pre-push`、`.flake8`、`skills/` 和
+  `.opencode/opencode.jsonc` 已随主线切换移除；Go 发布不依赖它们。
 - 不要提交 `bin/`、`dist/`、覆盖率产物、`config.yaml`、`.env` 或任何真实凭据。
