@@ -572,14 +572,21 @@ func (s *Server) Run(ctx context.Context) error {
 		return s.stopReason()
 	default:
 	}
-	if err := s.writeJSONLine(ready); err != nil {
-		s.diag("cannot publish readiness: %v", err)
-		return fmt.Errorf("helper: write ready line: %w", err)
-	}
+	// Publish the in-process ready state before the ready line becomes
+	// observable to the launcher. A launcher may call Ready immediately after
+	// reading the line, so updating only after the write is a race.
 	s.mu.Lock()
 	s.ready = ready
 	s.isReady = true
 	s.mu.Unlock()
+	if err := s.writeJSONLine(ready); err != nil {
+		s.mu.Lock()
+		s.isReady = false
+		s.ready = Ready{}
+		s.mu.Unlock()
+		s.diag("cannot publish readiness: %v", err)
+		return fmt.Errorf("helper: write ready line: %w", err)
+	}
 
 	go s.watchStdin()
 
