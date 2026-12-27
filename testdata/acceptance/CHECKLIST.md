@@ -54,25 +54,41 @@ export PATH=/tmp/jms-go-toolchain/go/bin:$PATH GOTOOLCHAIN=local
 # 0. Unit CI must stay green and skip e2e without building the CLI:
 go test ./...
 
-# 1. Local fake acceptance (no credentials/network):
+# 1. Local fake protocol/regression checks (NOT acceptance evidence; no creds/network):
 JMS_E2E=1 go test ./e2e -v -count=1
 
-# 2. Live acceptance (supply transiently; never commit):
+# 1b. Real package keyring integration: runs by default on a desktop keyring;
+#     skips cleanly under CI/CD or when no usable keyring is available.
+go test ./internal/config -run '^TestSystemKeyringIntegration$' -v -count=1
+CI=1 go test ./internal/config -run '^TestSystemKeyringIntegration$' -v -count=1  # prove CI skip; no keychain access
+
+# 2. Live acceptance (real server; supply JMS_TEST_* transiently; never commit):
 JMS_E2E=1 \
 JMS_TEST_HOST='https://jump.example.com' \
 JMS_TEST_USERNAME='alice' \
 JMS_TEST_PASSWORD='...' \
 JMS_TEST_ASSET='home_server' \
 JMS_TEST_OTP='...' \
-go test ./e2e -run '^TestLive' -v -count=1
+go test ./e2e -run '^TestLive(LS|MFAWithOTP|ConfigAddInteractiveAES|ExecSSH)$' -v -count=1
 
-# 3. Opt-in real keyring (adds JMS_E2E_KEYRING=1; temp alias e2e-kr-<hex>, cleaned up):
-JMS_E2E=1 JMS_E2E_KEYRING=1 ...same live vars... \
+# 2b. CLI real-keychain live test alone (desktop, real HOME, temp --config,
+#     unique alias, cleanup via config remove -y). Run once; do not run routinely.
+JMS_E2E=1 JMS_TEST_HOST='https://jump.example.com' JMS_TEST_USERNAME='alice' \
+JMS_TEST_PASSWORD='...' JMS_TEST_ASSET='home_server' JMS_TEST_OTP='...' \
 go test ./e2e -run '^TestLiveConfigAddInteractiveKeyring$' -v -count=1
 
 # Prebuilt binary instead of building ./cmd/jms:
 JMS_E2E=1 JMS_E2E_BIN=/abs/path/to/jms go test ./e2e -v -count=1
 ```
+
+Environment-dependent tests **skip** cleanly: live tests without `JMS_TEST_*`;
+the CLI keychain test under CI/CD, without creds/OTP, or when its unique-service
+preflight fails; the package keyring test under CI/CD, on Linux without a
+D-Bus session bus, or when its unique-service preflight fails. **Never run the
+CLI against a real system keyring with a temp HOME** (causes macOS keychain
+dialogs); the CLI keyring test preserves real HOME, uses temp `--config` +
+unique alias, and cleans up via `config remove -y` plus an exact generated-ID
+fallback. See "Real OS keyring" below.
 
 For `go test ./...` without `JMS_E2E`, the e2e package prints a skip notice and
 exits 0; this is intentional (ordinary unit CI must not require Go CLI build or
@@ -85,14 +101,15 @@ record exact redacted error), **BLOCKED** (could not run: missing network,
 credentials, OS keyring, or a non-Linux/macOS host), **NOT RUN** (runnable but
 not yet executed). A skipped live test is **BLOCKED**, never PASS.
 
-### A. Local deterministic evidence (no live credentials)
+### A. Unit + local fake protocol/regression checks (NOT acceptance evidence)
 
 | ID | Requirement | Method (exact) | Pass criteria | Status / evidence |
 | --- | --- | --- | --- | --- |
-| A1 | Ordinary unit CI not broken; e2e inert without opt-in | `go test ./...` | Exit 0; e2e prints skip notice without building CLI/network; no test failures | _To be recorded_ |
-| A2 | Fake P0 suite: config v1/v2 read, list, set-default, remove, migrate AES, v1 AES round-trip, `ls`, auth/MFA/error paths, full fake SSH exec, exit codes/stdout/stderr, timeout, `-b ws`, usage errors, secret non-leak, 0600, reads don't mutate | `JMS_E2E=1 go test ./e2e -v -count=1` | All `TestFake*` PASS; no SKIP except documented port-2222-busy skip; `ok` | _To be recorded_ |
-| A3 | Interactive `config add` against fake: validates login first, writes v2 AES config 0600, no ciphertext/secret in terminal output, default marker, config list metadata, saved config usable for `ls` | `JMS_E2E=1 go test ./e2e -run '^TestFakeConfigAddInteractiveAES$' -v -count=1` | PASS (PTY; Linux/macOS) | _To be recorded_ |
-| A4 | Python-compatible v1 `enc:v1:` decryption and v2 AES encryption are interoperable (independent AES/PBKDF2 implementation, not CLI code) | Part of A2 (`TestFakeAuthPaths/v1_aes_roundtrip`, `TestFakeConfigMigrateV1ToAES`) plus static fixture read | PASS; independent decrypt matches expected plaintext; migrated config decrypts independently | _To be recorded_ |
+| A1 | Ordinary unit CI not broken; e2e inert without opt-in; real package keyring test conditional | `go test ./...` | Exit 0; e2e prints skip notice without building CLI/network; no test failures; on a desktop the package real keyring test runs on a unique test service; under CI it skips | **PASS (2026-12-27 Task-6)** — `go test ./...` exit 0; e2e inert; all packages ok; `internal/config` ok in 1.428s (ran `TestSystemKeyringIntegration` on this macOS desktop). |
+| A2 | Fake P0 protocol/regression checks (NOT acceptance evidence): config v1/v2 read, list, set-default, remove, migrate AES, v1 AES round-trip, `ls`, auth/MFA/error paths, full fake SSH exec, exit codes/stdout/stderr, timeout, `-b ws`, usage errors, secret non-leak, 0600, reads don't mutate | `JMS_E2E=1 go test ./e2e -v -count=1` | All `TestFake*` PASS; no SKIP except documented port-2222-busy skip; `ok` | **PASS (2026-12-27 Task-6 rerun)** — 8 top-level `TestFake*` (55 PASS incl. subtests), 0 FAIL, 5 SKIP (4 live + CLI keyring; keyring skipped before any keychain preflight); `ok ... 3.790s`; see results log. Local fake checks are not acceptance evidence. |
+| A3 | Interactive `config add` against fake: validates login first, writes v2 AES config 0600, no ciphertext/secret in terminal output, default marker, config list metadata, saved config usable for `ls` | `JMS_E2E=1 go test ./e2e -run '^TestFakeConfigAddInteractiveAES$' -v -count=1` | PASS (PTY; Linux/macOS) | **PASS (2026-12-27)** — PTY driver answered Host/Username/Password/Confirm/OTP prompts; independent decrypt matched; 0600; secrets/ciphertext absent; `ls` via saved config worked. |
+| A4 | Python-compatible v1 `enc:v1:` decryption and v2 AES encryption are interoperable (independent AES/PBKDF2 implementation, not CLI code) | Part of A2 (`TestFakeAuthPaths/v1_aes_roundtrip`, `TestFakeConfigMigrateV1ToAES`) plus static fixture read | PASS; independent decrypt matches expected plaintext; migrated config decrypts independently | **PASS (2026-12-27)** — independent AES-256-GCM/PBKDF2 verified v1 read, v2 AES write, migration preserve/re-encrypt. |
+| A5 | Real OS keyring package integration (full Store workflow on unique test service; real HOME, temp config, conditional skip) | `go test ./internal/config -run '^TestSystemKeyringIntegration$' -v -count=1`; `CI=1 ...` for skip | Desktop: PASS with exact-account cleanup; CI/CD / no keyring / no Linux session bus: SKIP before keychain access | **PASS (2026-12-27, verifier macOS desktop)** — real keyring Add(keyring)/YAML-no-secrets/Resolve/Migrate-AES(old entries removed)/Remove + keyring-backed Remove; 5 exact accounts tracked; no cleanup errors; `CI=1` skipped with no keychain access. See results log. |
 
 ### B. Real config copy (local/read-only; human/authorized run; no mutation of original)
 
@@ -101,7 +118,7 @@ not yet executed). A skipped live test is **BLOCKED**, never PASS.
 | B1 | Reading a **copy** of a real v1 config (metadata/list) | Make a private temp dir (0700); copy the real `config.yaml` to `<tmp>/config.yaml` (0600); record original checksum/mtime before; run `jms config list --config <tmp>/config.yaml`; record copy checksum/mtime; compare; delete copy | Exit 0; all real aliases/hosts/usernames shown with default marker; no secret/ciphertext in stdout/stderr; keyring not required for list; original file byte-identical and untouched; copy not rewritten | **NOT RUN / human action** (harness never reads the real config) |
 | B2 | Resolving credentials from a real v1 config copy (encrypted and/or plaintext) | Same private copy; run `jms ls --config <tmp>/config.yaml` (network + real credentials needed; no credential values passed on argv); verify copy checksum unchanged; delete copy | Exit 0; authorized assets listed; encrypted real credentials decrypt and login succeeds; no secret/ciphertext in output; copy unchanged | **BLOCKED** — requires network + live account; see C1 for env-driven equivalent |
 | B3 | v1→v2 migration (`--credential-backend aes`) on a copy | Copy real v1 config; run `jms config migrate --credential-backend aes --config <tmp>/config.yaml`; verify `version: 2.x`, per-server `id`/`credential_backend: aes`, no plaintext password/OTP, `0600`; `config list` works; optionally `ls` on copy; delete copy | Exit 0; no secret in output; all servers preserved (default + credentials still resolve; B2 verifies still usable); original untouched; no plaintext left | **BLOCKED / human action** for real copy; synthetic equivalent covered in A2 |
-| B4 | Migration to keyring (macOS Keychain / Linux Secret Service) | Prefer isolated temp config with a synthetic alias and fresh random server ID (never a production alias); `jms config migrate --credential-backend keyring --config <tmp>/config.yaml`; verify YAML omits `password`/`otp_secret`, `credential_backend: keyring`; run `config list` and `ls`; then `jms config remove <alias> -y --config <tmp>/config.yaml`; confirm metadata gone and keyring cleanup warnings absent | On a usable keyring: exit 0, no secrets in YAML/output, `ls` works via keyring, cleanup removes metadata + test keyring records. If keyring unavailable: explicit request fails cleanly (exit 1, no keyring-backed YAML); auto falls back to AES with non-secret warning — record environment | **BLOCKED** — needs live creds + keyring environment; opt-in `TestLiveConfigAddInteractiveKeyring` covers add/resolve/remove; migration-to-keyring remains a manual item |
+| B4 | Migration to keyring (macOS Keychain / Linux Secret Service) | Real HOME, temp config, unique generated alias/ID (never production alias): `jms config migrate --credential-backend keyring --config <tmp>/config.yaml`; verify YAML omits `password`/`otp_secret`, `credential_backend: keyring`; run `config list` and `ls`; then `jms config remove <alias> -y --config <tmp>/config.yaml`; confirm metadata gone and keyring cleanup (see safe lookup commands below) | On a usable keyring: exit 0, no secrets in YAML/output, `ls` works via keyring, cleanup removes metadata + test keyring records. If keyring unavailable: explicit request fails cleanly (exit 1, no keyring-backed YAML); auto falls back to AES with non-secret warning — record environment | **NOT RUN** — CLI migration-to-keyring (AES→keyring) has not been executed. The package real keyring test covers the reverse Store.Migrate(keyring→AES) and keyring Remove; keyring **add/list/ls/exec/remove** PASSED in the lead's manual normal-HOME CLI acceptance (C5) and automated gated CLI live test (C5b). |
 
 Keyring naming (confirmed in `internal/config/keyring.go`/`store.go`): service
 `jms-cli`; account = `<opaque-server-id>:password` and, when an OTP secret is
@@ -123,18 +140,116 @@ present after a keyring add/migrate and absent after `config remove -y`. Do not
 run these queries against production aliases; only on the isolated test
 config's IDs.
 
+#### Real OS keyring — real conditional tests (Task-6 follow-up)
+
+Acceptance now uses **real** keyring resources with isolation; environment-
+dependent tests skip cleanly under CI/CD or when no usable desktop keyring is
+available. The earlier incident (temp HOME + real system keyring -> macOS
+"A keychain cannot be found to store '<id>:password'" dialog) remains the
+reason the CLI keyring test **preserves the real HOME**; never run the CLI
+against a real keyring with a temp HOME.
+
+**A. Package real integration test — `internal/config` `TestSystemKeyringIntegration`**
+(runs by default on a macOS/Linux desktop; no opt-in env var; `JMS_TEST_KEYRING`
+is obsolete)
+
+- Skips **before any keychain access** when a CI/CD marker is set (`CI`,
+  `GITHUB_ACTIONS`, `GITLAB_CI`, `JENKINS_URL`, `CIRCLECI`, `BUILDKITE`,
+  `TF_BUILD`, `CODEBUILD_BUILD_ID`, `TRAVIS`, `DRONE`, `TEAMCITY_VERSION`,
+  `AZURE_PIPELINES`), on unsupported OS, on Linux without
+  `DBUS_SESSION_BUS_ADDRESS`, or when a unique-service preflight fails.
+- Unique throwaway service `jms-cli-test-<pid>-<nanos>` (never production
+  `jms-cli`), real HOME, temp `--config`, dummy non-real credentials.
+- Real Store workflow: `Add(BackendKeyring)` -> YAML no secrets/0600 ->
+  `Resolve` from real keyring -> `Migrate(BackendAES)` (fresh ID, `enc:v1:`,
+  old keyring accounts removed) -> `Remove`, plus a second
+  `Add(BackendKeyring)` + `Remove` verifying exact keyring account deletion.
+- Only exact owned accounts are touched and deleted in `t.Cleanup`
+  (preflight probe + per-server `<id>:password`/`<id>:otp`); no `DeleteAll`,
+  no service-wide enumeration, no production service.
+- Verification (2026-12-27, verifier macOS desktop):
+  - `go test ./internal/config -run '^TestSystemKeyringIntegration$' -v -count=1`
+    -> **PASS** (0.49s; 5 exact test accounts tracked; no cleanup errors).
+  - `CI=1 go test ./internal/config -run '^TestSystemKeyringIntegration$' -v -count=1`
+    -> **SKIP** ("CI is set; no keychain access attempted").
+  - Included in `go test ./...` -> exit 0; `internal/config` ok (1.428s).
+
+**B. CLI-level real keychain live test — `e2e` `TestLiveConfigAddInteractiveKeyring`**
+(reintroduced carefully in `e2e/cli_live_keyring_test.go`)
+
+Runs only when ALL hold; otherwise skips before touching the keychain:
+
+1. No CI/CD marker is set (same list; checked first).
+2. `JMS_E2E=1` and `JMS_TEST_HOST`, `JMS_TEST_USERNAME`, `JMS_TEST_PASSWORD`,
+   `JMS_TEST_OTP` are present (`JMS_TEST_ASSET` optional; enables the SSH exec
+   sub-check).
+3. Supported OS; on Linux a D-Bus session bus is required.
+4. Unique-service preflight (`jms-cli-e2e-test-<pid>-<nanos>`, go-keyring
+   Set/Get/Delete of one exact probe account) succeeds.
+
+Safety and cleanup:
+
+- **Real HOME is preserved** for the CLI child; only `--config` and XDG dirs
+  are temp. No `JMS_*` env is forwarded; credentials are entered only through
+  PTY prompts. Alias is unique random `e2e-kr-<hex>`; Store generates a random
+  32-hex opaque ID.
+- Only that generated ID's exact `<id>:password`/`<id>:otp` accounts can be
+  created/deleted. Verification uses CLI calls only (`config list`, `ls`,
+  optional `exec`, `config remove`, `config list` after removal); the test
+  never runs the `security` CLI (no `-w`) and never enumerates the keychain.
+- `t.Cleanup` always runs `config remove -y` on this alias + temp config. If
+  CLI cleanup fails or emits a keyring-cleanup warning, a fallback deletes
+  ONLY the two exact accounts for the generated 32-hex ID (validated shape,
+  read from this test's temp config) on service `jms-cli`; the test itself
+  also fails on a cleanup warning.
+- **Verifier did NOT run this test** (no `JMS_TEST_*`); it skipped at the
+  missing-variable gate before any keychain preflight. Under `CI=1` with dummy
+  creds it skipped at the CI gate ("no keychain access attempted").
+- Lead/owner runs it once on a desktop with transient creds:
+  `JMS_E2E=1 JMS_TEST_* go test ./e2e -run '^TestLiveConfigAddInteractiveKeyring$' -v -count=1`.
+  The lead's earlier manual normal-HOME CLI acceptance evidence remains:
+  keyring-backed `config add` (backend=keyring, opaque id, no secrets in YAML,
+  0600), `password`+`otp` entries present in macOS Keychain, `config list`,
+  `ls`, SSH exec via keyring, and `config remove -y` deleting both entries
+  (verified absent via `security find-generic-password` without `-w`).
+
+**Cleanup / deletion safety (verified by inspection):**
+
+- `grep -rn 'DeleteAll' internal/ cmd/` and the e2e tree return no matches.
+  `config.Keyring` exposes only per-account `Set/Get/Delete`;
+  `systemKeyring.Delete` calls go-keyring `Delete(service, account)`.
+- `Store.deleteKeyringRecord(id)` deletes only `secretAccount(id, "password")`
+  and `secretAccount(id, "otp")` for the opaque `<server-id>` read from the
+  **current temp config** (removed server for `Remove`; superseded IDs for
+  `Add`/`Migrate`, after the new config commits). No alias/host/user selector,
+  no batch path.
+- Package test: unique `jms-cli-test-*` service; exact owned accounts only.
+- CLI live test: unique alias/temp config; go-keyring is used directly only
+  for the unique-service preflight and the failure-only exact generated-ID
+  fallback; `config remove -y` is the primary cleanup. No `security` CLI or
+  keychain enumeration in test code.
+- Residual cleanup risk: if the CLI `config remove` cannot delete keyring
+  entries **and** the exact-account fallback also fails (e.g. keychain locked),
+  the generated test entries for that unique alias/ID could remain; the test
+  logs failures and reports them. No cleanup touches non-generated accounts.
+
+**Linux Secret Service:** requires a desktop session with D-Bus and a
+secret-service provider; the package and CLI keyring tests skip cleanly when
+absent. Linux keyring acceptance remains **NOT RUN / blocked** in this
+environment.
+
 ### C. Live server P0 (env-driven; requires `JMS_TEST_*`; currently not executed by verifier)
 
 | ID | Requirement | Method (exact) | Pass criteria | Status / evidence |
 | --- | --- | --- | --- | --- |
-| C1 | Real dual login + asset listing (`ls`, optional keyword search for `JMS_TEST_ASSET`) | `JMS_E2E=1 JMS_TEST_HOST=... JMS_TEST_USERNAME=... JMS_TEST_PASSWORD=... [JMS_TEST_OTP=...] [JMS_TEST_ASSET=...] go test ./e2e -run '^TestLiveLS$' -v -count=1` | Exit 0; non-empty asset output; configured asset found by `-q`; no secret/ciphertext/Bearer/cookie patterns; temp config unchanged, 0600 | **BLOCKED** — needs live credentials supplied transiently; lead to run |
-| C2 | Real MFA/TOTP login with configured OTP secret | Same creds with `JMS_TEST_OTP`; `go test ./e2e -run '^TestLiveMFAWithOTP$' -v -count=1` | Exit 0; no OTP secret in output. Note: this is only evidence of MFA if the server actually challenges; the fake tests cover both MFA discriminator fields regardless | **BLOCKED** — needs `JMS_TEST_OTP` + MFA-enforcing account |
-| C3 | Real `exec -b ssh`: stdout, stderr separation, remote exit-code propagation (42, 7/127 covered in fake), POSIX asset | Same creds + `JMS_TEST_ASSET` (POSIX): `go test ./e2e -run '^TestLiveExecSSH$' -v -count=1` | stdout exact marker; stderr contains only remote stderr (+logs), never stdout; exit 42 with stdout empty and both captured streams on stderr, no generic `Error:`; timeout exits 1 promptly; unknown asset exits 1 cleanly; `-b ws` exits 1 not implemented; no secrets | **BLOCKED** — needs live credentials + safe POSIX asset; lead to run |
-| C4 | Real interactive `config add --credential-backend aes`: validates login, stores v2 AES 0600, usable, no leak | Same creds + `JMS_TEST_OTP` (needed for OTP prompt/MFA): `go test ./e2e -run '^TestLiveConfigAddInteractiveAES$' -v -count=1` | PTY exit 0; v2, backend aes, opaque id, encrypted password (+OTP) independently decrypted; 0600; `config list` and `ls` succeed; no plaintext/ciphertext/secret in output | **BLOCKED** — needs live creds + OTP |
-| C5 | Real keyring add/list/resolve/remove (macOS Keychain) | `JMS_E2E_KEYRING=1 ...live vars + OTP... go test ./e2e -run '^TestLiveConfigAddInteractiveKeyring$' -v -count=1` | Success path: YAML has no secrets, backend keyring, `ls` works, cleanup removes entry. Unavailable path: explicit keyring fails cleanly and saves nothing (logged/accepted) | **BLOCKED** — opt-in; needs macOS Keychain access + live creds |
-| C6 | Real keyring on Linux Secret Service | On a Linux desktop/session with D-Bus + secret-service provider, same as C5/B4 | Same as C5; headless host without Secret Service is an "explicit keyring clean failure / auto fallback" environment, not a success | **BLOCKED** — no Linux keyring environment here |
-| C7 | Secret non-leak on live paths (incl. `-l debug`) | Included in C1/C3/C4/C5 via harness scanning; optionally rerun C1 with `-l debug` manually on a temp config | No `JMS_TEST_PASSWORD`, `JMS_TEST_OTP`, TOTP code, Bearer, session cookie, connection-token value, or `enc:v1:` in stdout/stderr | **BLOCKED** — same prerequisites as live runs |
-| C8 | POSIX permissions / safe exits / no overwrite on malformed config (live config path) | Part of C1/C4/C6; fake equivalents in A2/A3 | Config written 0600; malformed config unchanged, clean exit 1; missing config clean exit 1; unknown server/asset clean exit 1; usage errors exit 2 | **BLOCKED** for live; local fake evidence in A2 |
+| C1 | Real dual login + asset listing (`ls`, optional keyword search for `JMS_TEST_ASSET`) | `JMS_E2E=1 JMS_TEST_HOST=... JMS_TEST_USERNAME=... JMS_TEST_PASSWORD=... [JMS_TEST_OTP=...] [JMS_TEST_ASSET=...] go test ./e2e -run '^TestLiveLS$' -v -count=1` | Exit 0; non-empty asset output; configured asset found by `-q`; no secret/ciphertext/Bearer/cookie patterns; temp config unchanged, 0600 | **PASS (2026-12-27, lead's live run with transient creds)** — `TestLiveLS` passed on authorized server (asset `home_server`); verifier did not run live tests. |
+| C2 | Real MFA/TOTP login with configured OTP secret | Same creds with `JMS_TEST_OTP`; `go test ./e2e -run '^TestLiveMFAWithOTP$' -v -count=1` | Exit 0; no OTP secret in output. Note: this is only evidence of MFA if the server actually challenges; the fake tests cover both MFA discriminator fields regardless | **PASS (2026-12-27, lead's live run)** — `TestLiveMFAWithOTP` passed. Server-side MFA enforcement was separately validated by the lead's real probe; the CLI harness itself cannot observe whether the server challenged. |
+| C3 | Real `exec -b ssh`: stdout, stderr separation, remote exit-code propagation (42, 7/127 covered in fake), POSIX asset; fast-exit and delayed-exit output behavior | Same creds + `JMS_TEST_ASSET` (POSIX): `go test ./e2e -run '^TestLiveExecSSH$' -v -count=1` | Exit-0 stdout exact; remote stdout never in stderr; **immediate** `exit 42`: exit code 42, empty stdout, no generic `Error:`, captured output **best-effort/optional** (if delivered, stderr only); **delayed** (`sleep 0.3; exit 42`): exit 42, empty stdout, captured stdout on stderr exactly once, remote stderr best-effort (stderr-only if delivered), no generic `Error:`; timeout exits 1 promptly; unknown asset exits 1 cleanly; `-b ws` exits 1 not implemented; no secrets | **PASS (2026-12-27, lead's final live rerun after Task-6)** — `TestLiveExecSSH` exit 0; immediate exit 42 delivered no output on this run (allowed upstream behavior), delayed exit delivered stdout on stderr exactly once, exit codes/timeout/unknown asset/`-b ws` all passed. Evidence: Python stdout loss 3/10; `sleep 0.3` restored stdout 8/8; see P0-L1. |
+| C4 | Real interactive `config add --credential-backend aes`: validates login, stores v2 AES 0600, usable, no leak | Same creds + `JMS_TEST_OTP` (needed for OTP prompt/MFA): `go test ./e2e -run '^TestLiveConfigAddInteractiveAES$' -v -count=1` | PTY exit 0; v2, backend aes, opaque id, encrypted password (+OTP) independently decrypted; 0600; `config list` and `ls` succeed; no plaintext/ciphertext/secret in output | **PASS (2026-12-27, lead's live run)** — `TestLiveConfigAddInteractiveAES` passed. |
+| C5 | Real keyring add/list/resolve/remove (macOS Keychain) — real tests with isolation | (a) Package real integration: `go test ./internal/config -run '^TestSystemKeyringIntegration$' -v -count=1` (default on desktop; unique test service; skips CI/unavailable). (b) Gated CLI live keychain: `JMS_E2E=1 JMS_TEST_* go test ./e2e -run '^TestLiveConfigAddInteractiveKeyring$' -v -count=1` (real HOME, temp config, unique alias/ID, exact cleanup; skips CI/no creds/no preflight). (c) Lead manual normal-HOME acceptance evidence. | Package: Store Add(keyring)/YAML no secrets/Resolve/Migrate-AES old entries removed/Remove + keyring-backed Remove, exact-account cleanup. CLI: YAML no secrets, backend=keyring, opaque id, 0600; `config list`/`ls`/optional SSH exec via keyring; `config remove -y` removes metadata + exact generated-ID entries with no cleanup warning. | **(a) PASS (verifier, 2026-12-27, macOS desktop)** — full Store real-keyring workflow passed, 5 exact accounts tracked, no cleanup errors; CI skip verified. **(b) PASS (lead, 2026-12-27)** — gated CLI live keychain test passed in 5.28s using real HOME/temp config/unique alias and clean removal. **(c) PASS (lead manual, 2026-12-27)** — full macOS Keychain path incl. SSH exec and entry cleanup. |
+| C6 | Real keyring on Linux Secret Service | Package real integration + gated CLI keychain test on a Linux desktop session with D-Bus + secret-service provider; conditional skip when unavailable/no session bus. | Package/CLI tests run and pass on a real Linux desktop keyring; headless/CI without Secret Service/bus skips cleanly (not a keyring pass); explicit keyring failure clean where tested | **BLOCKED / NOT RUN** — no Linux keyring environment here; tests will skip cleanly (no session bus / preflight failure). |
+| C7 | Secret non-leak on live paths (incl. `-l debug`) | Included in C1/C3/C4 and CLI keyring test via harness scanning; optionally rerun C1 with `-l debug` manually on a temp config | No `JMS_TEST_PASSWORD`, `JMS_TEST_OTP`, TOTP code, Bearer, session cookie, connection-token value, or `enc:v1:` in stdout/stderr | **PASS for C1/C3/C4 and CLI keyring live paths** — no leak reported in lead runs; real package keyring test passed without leaking dummy secrets. Live `-l debug` rerun not run. |
+| C8 | POSIX permissions / safe exits / no overwrite on malformed config (live config path) | Part of C1/C4/C6; local protocol checks in A2/A3 | Config written 0600; malformed config unchanged, clean exit 1; missing config clean exit 1; unknown server/asset clean exit 1; usage errors exit 2 | **PASS for live-exercised items** — live config 0600 checked in C4; unknown asset/`-b ws`/timeout clean exits checked live in C3. Malformed-config no-overwrite and missing-config paths are covered by local protocol/regression checks (A2, not acceptance evidence); live malformed copy is covered by B1/human run. |
 
 ## Results / blockers record
 
@@ -147,16 +262,305 @@ contents; paste the exact command with env values elided (`JMS_TEST_PASSWORD=***
   `/tmp/jms-go-toolchain/go/bin`, repo worktree on `rewrite/go`.
 - `JMS_TEST_*` variables: **not set** in the verifier environment. The user's
   installed CLI config/keychain was not read or touched.
-- Live server: previously unreachable from this host per task context; the
-  lead reports it is now reachable and will supply credentials transiently.
-  The verifier has no live credentials and has not run `TestLive*`; all C items
-  are **BLOCKED** pending that run.
-- Local fake suite: _pending CLI landing / first run_ (record exact result
-  below when executed).
+- Live server: the verifier has no live credentials and has not run
+  `TestLive*`. The **lead ran the live suite** with transient credentials; see
+  "Live suite — lead's run" below. After Task-6 the lead reran the updated
+  live suite and C1–C5 all PASS, including the gated CLI keyring test; C6 Linux
+  keyring is BLOCKED (no Linux desktop keyring environment).
+- Local fake protocol/regression checks (NOT acceptance evidence): **PASS** —
+  see below.
 - Real config copy items (B1/B3): not executed by the verifier (would require
   reading the user's config; reserved for an authorized human action).
-- Keyring items (C5/C6/B4): not executed; opt-in only; macOS Keychain test left
-  for the lead/owner to run with `JMS_E2E_KEYRING=1`.
+- Keyring items (Task-6): package real integration PASS on this macOS desktop
+  (unique test service, skips CI/unavailable); CLI live keychain test
+  reintroduced with real HOME + temp config + unique alias + exact cleanup,
+  not run by verifier but PASSED in the lead's final rerun; lead manual
+  normal-HOME acceptance PASSED; B4 migration-to-keyring and C6 Linux Secret
+  Service NOT RUN/BLOCKED.
 
-<!-- Append the actual fake-suite result, unit-CI result, and any live run
-results (with elapsed times/exit codes; redacted) here. -->
+#### Local fake protocol/regression checks (NOT acceptance evidence) — PASS
+
+Command (CLI source at `cmd/jms` + `internal/cli`, built to a temp dir by
+`TestMain`; no `JMS_E2E_BIN`):
+
+```bash
+export PATH=/tmp/jms-go-toolchain/go/bin:$PATH GOTOOLCHAIN=local
+JMS_E2E=1 go test ./e2e -v -count=1
+```
+
+Task-6 rerun (verifier, no `JMS_TEST_*`): `exit=0`; `55` PASS lines (8
+top-level `TestFake*` plus subtests), `5` SKIP lines (`TestLiveLS`,
+`TestLiveMFAWithOTP`, `TestLiveConfigAddInteractiveAES`,
+`TestLiveConfigAddInteractiveKeyring`, `TestLiveExecSSH` — missing
+credentials; the CLI keyring test skipped **before** any keychain preflight),
+`0` FAIL; `ok github.com/GCS-ZHN/jms-cli/e2e 3.790s`. These local fake checks
+are protocol/regression evidence, **not acceptance evidence**; the only
+keyring-named fake test runs `config list` on a metadata-only fixture and
+never resolves keyring secrets.
+
+Note: one intermediate run skipped `TestFakeExecSSH` because another process on
+the host briefly held `127.0.0.1:2222`; a rerun with the port free passed. The
+harness intentionally skips (does not pass) exec tests when port 2222 cannot be
+bound; if you see that SKIP, free the port and rerun so exec is actually
+covered.
+
+Top-level fake evidence:
+
+- `TestFakeConfigListFixtures`: v1 plaintext, v1 `enc:v1:`, v2 AES, and
+  keyring-backed metadata-only fixtures list correctly, default `*` marker,
+  aliases/hosts/usernames shown, no secrets/ciphertext, file byte-identical
+  and mode 0600 unchanged (list touches no keyring).
+- `TestFakeConfigListMissingAndMalformed`: clean exit 1, stderr-only, no
+  panic, no config creation / no overwrite.
+- `TestFakeConfigSetDefaultRemove`: v1 config set-default → `two`, mode 0600,
+  both passwords still independently decrypt; `remove one -y` removes only
+  `one`, preserves `two`; unknown alias clean exit 1, file unchanged.
+- `TestFakeConfigMigrateV1ToAES`: encrypted v1 fixture and plaintext v1 fixture
+  migrate to `version: 2.x`, `credential_backend: aes`, fresh opaque IDs,
+  default preserved, no plaintext left, original ciphertext (for the encrypted
+  fixture) independently decrypts to the expected secrets; mode 0600; output
+  has no secrets/ciphertext.
+- `TestFakeConfigAddInteractiveAES`: real PTY; prompts Host / Username /
+  Password / Confirm password / OTP secret; login validated before save;
+  v2 AES config 0600, password independently decrypts, OTP empty, default
+  `fake`; `config list` and `ls` using the saved config succeed; terminal
+  output free of password and ciphertext.
+- `TestFakeExecSSH` (full fake JumpServer + fake KoKo on 127.0.0.1:2222):
+  stdout exact (`hello-from-fake\n`), stdout/stderr never mixed, exit 42 and 7
+  propagated with stdout empty and both captured streams on stderr and no
+  generic `Error:` line, missing remote binary exit 127, `-b auto` and default
+  backend, tokens after target preserved verbatim (`printf '%s\n' -n -b ws`
+  → `-n\n-b\nws\n`), `--account root` override, `db-01` selects `deploy` +
+  `ssh` (preferred over `rdp`), exact asset `web` selected over `web-01`,
+  oracle token request fields `asset/account/protocol=ssh/connect_method=web_cli`,
+  unknown asset exit 1 without token, `-b ws` exit 1 "not implemented" without
+  token, `-t 1 sleep 5` exits 1 in ~1.0s with timeout wording, and 7 usage-error
+  cases exit 2 with stderr only and no server contact; `--help` exit 0.
+- `TestFakeLS`: all assets with name/address, `-n 2` limits to the first two,
+  `-q web` filters and sends `search=web`, `@fake` and `fake` server args,
+  unknown server exit 1 with no login attempt; config not mutated, 0600 kept.
+- `TestFakeAuthPaths`: wrong password exit 1, no secret/credential patterns;
+  missing form `jms_sessionid` cookie exit 1 cleanly; API 401 exit 1; runtime
+  v1 `enc:v1:` config round-trips through independent AES to real login/list;
+  truncated ciphertext exit 1 with no login attempt; MFA without OTP secret
+  exit 1 cleanly with no challenge request (no hang); MFA via TOTP for
+  `code`, `error`, and both discriminator fields succeeds with valid challenge
+  codes and no code/secret output; `-l debug` success and wrong-password paths
+  leak no secrets.
+
+#### Unit CI (`go test ./...`, no `JMS_E2E`) — PASS
+
+Command: `go test ./...` (no `JMS_E2E`).
+
+First run at ~15:06 failed only on `internal/cli TestExecUsageErrors` (test bug:
+the loop double-prepended `"exec"`; production binary returned correct exit 2
+when invoked directly; `internal/cli/exec_test.go` was fixed by cli-core at
+15:06:58). Rerun result: `exit=0`:
+
+```
+?    github.com/GCS-ZHN/jms-cli/cmd/jms              [no test files]
+ok   github.com/GCS-ZHN/jms-cli/e2e                  0.133s   (inert: no CLI build, no network)
+ok   github.com/GCS-ZHN/jms-cli/internal/cli         2.148s
+ok   github.com/GCS-ZHN/jms-cli/internal/config      ...
+ok   github.com/GCS-ZHN/jms-cli/internal/jumpserver  ...
+?    github.com/GCS-ZHN/jms-cli/internal/transport  [no test files]
+ok   github.com/GCS-ZHN/jms-cli/internal/transport/ssh ...
+```
+
+Task-6 follow-up rerun: `go test ./...` -> `exit=0`; e2e inert (`0.182s`),
+`internal/config` `ok` in `1.428s` (ran the real package keyring integration
+test on this macOS desktop with a unique test service). `CI=1` skips the real
+keyring test before any keychain access (verified separately).
+
+The transient failure was a **test bug in `internal/cli/exec_test.go`**, not an
+e2e or production-CLI defect: the loop built
+`args := append([]string{"exec", "--config", h.configPath}, tc.args...)` while
+every `tc.args` already started with `"exec"`, so it ran
+`jms exec --config <cfg> exec <...>` (target asset `exec`). Running the binary
+directly with the intended args gave the correct behavior:
+
+```
+$ go run ./cmd/jms exec --config /tmp/no-such-jms-config --nope web@fake echo hi
+Error: unknown flag: --nope
+Run 'jms exec --help' for usage.        (process exit 2)
+$ go run ./cmd/jms exec --config /tmp/no-such-jms-config -b
+Error: flag needs an argument: 'b' in -b
+Run 'jms exec --help' for usage.        (process exit 2)
+```
+
+The e2e package's own `TestFakeExecSSH/usage_errors` (correct argument lists)
+passes all 7 cases with exit 2. Reported and fixed; A1 rerun passes.
+
+#### Task-6 follow-up results (2026-12-27, verifier)
+
+Scope of this follow-up: real conditional keyring tests, gated CLI real-keychain
+live test, and fast/delayed nonzero-exit evidence. The verifier did **not** run
+the CLI real-keychain live test (no `JMS_TEST_*`; lead/owner runs it once).
+
+Commands and results (macOS arm64 desktop, Go 1.27.5):
+
+```bash
+export PATH=/tmp/jms-go-toolchain/go/bin:$PATH GOTOOLCHAIN=local
+
+# Package real OS keyring integration (unique test service, real HOME, temp config):
+go test ./internal/config -run '^TestSystemKeyringIntegration$' -v -count=1
+# -> PASS (0.49s); "real keyring integration passed on unique test service (OS darwin);
+#    5 exact test accounts tracked for cleanup"; no cleanup errors logged.
+
+# CI gate for package real keyring test (safe; no keychain access):
+CI=1 go test ./internal/config -run '^TestSystemKeyringIntegration$' -v -count=1
+# -> SKIP: "real OS keyring integration skipped under CI/CD (CI is set); no keychain access attempted"
+
+# Full unit suite (e2e inert; includes real package keyring test on this desktop):
+go test ./...            # -> exit=0; e2e 0.182s (inert); internal/config 1.428s; all packages ok
+
+# Fake protocol/regression checks (NOT acceptance evidence; live skipped):
+JMS_E2E=1 go test ./e2e -v -count=1
+# -> exit=0; 55 PASS, 5 SKIP (4 live + CLI keyring missing-cred skip before preflight), 0 FAIL; 3.790s
+
+# CI gate for CLI real-keychain test (dummy creds, safe; no keychain access):
+CI=1 JMS_E2E=1 JMS_TEST_HOST=http://127.0.0.1:1 JMS_TEST_USERNAME=dummy   JMS_TEST_PASSWORD=dummy JMS_TEST_OTP=JBSWY3DPEHPK3PXP JMS_TEST_ASSET=dummy   go test ./e2e -run '^TestLiveConfigAddInteractiveKeyring$' -v -count=1
+# -> SKIP: "CLI real keychain test skipped under CI/CD (CI is set); no keychain access attempted"
+```
+
+Real-keyring evidence summary:
+
+- **Package integration (verifier-run, PASS):** `TestSystemKeyringIntegration`
+  used unique service `jms-cli-test-<pid>-<nanos>` and real HOME. It verified
+  `Add(BackendKeyring)` (YAML no secrets, opaque id, 0600), `Resolve` from the
+  real keyring, `Migrate(BackendAES)` (fresh ID, `enc:v1:`, old exact keyring
+  accounts removed), `Remove`, and a second keyring-backed `Add` + `Remove`
+  verifying exact account deletion. 5 exact accounts were tracked and
+  best-effort deleted in `t.Cleanup`; no cleanup errors were logged. No
+  production service/account was used; no enumeration/DeleteAll.
+- **CLI live keychain (implemented, NOT run by verifier):**
+  `TestLiveConfigAddInteractiveKeyring` skips at the missing-credential gate in
+  the verifier run and at the CI gate under `CI=1`; preflight happens only
+  after all gates pass. Lead/owner runs it once on a desktop:
+  `JMS_E2E=1 JMS_TEST_* go test ./e2e -run '^TestLiveConfigAddInteractiveKeyring$' -v -count=1`.
+- **Lead manual normal-HOME CLI acceptance (earlier, PASS):** keyring-backed
+  `config add` validated login; temp config had backend=keyring, opaque id, no
+  secrets, 0600; `password`+`otp` entries existed in macOS Keychain; `config
+  list`, `ls`, and SSH exec via keyring passed; `config remove -y` deleted both
+  entries (verified absent via `security find-generic-password` without `-w`).
+- **Linux Secret Service:** not run (no Linux keyring environment); both
+  automated keyring tests skip cleanly without a session bus/preflight.
+
+Live fast-exit evidence (lead's rerun, recorded): immediate `printf stdout;
+printf stderr >&2; exit 42` can lose **all** captured output on KoKo; Python
+reference lost stdout in 3/10 runs; `sleep 0.3` before exit restored stdout in
+8/8 Python runs; exit code was always reliable. The live tests were updated
+accordingly (P0-L1 below). A lead rerun of `TestLiveExecSSH` including the new
+delayed-exit subtest PASSED; the verifier has no `JMS_TEST_*`.
+
+Cleanup risks / residual notes:
+
+- Package test: exact owned accounts only; unique throwaway service; cleanup
+  deletes only tracked accounts. If the OS keyring itself fails during cleanup,
+  errors are logged (none observed in the PASS run); entries would be limited
+  to the unique `jms-cli-test-*` service.
+- CLI live test: always runs `config remove -y` in `t.Cleanup` on the unique
+  alias/temp config; if that fails or warns, fallback deletes only the exactly
+  generated 32-hex ID's `<id>:password`/`<id>:otp` accounts on service `jms-cli`.
+  Residual risk: if both CLI cleanup and the exact-account fallback fail (e.g.
+  keychain locked), entries for that unique random ID could remain; the test
+  logs/reports this. No non-generated accounts or batch deletion are used.
+- The verifier made no shell `security`/`secret-tool` invocation and did not run
+  the CLI keyring live test; the only real keyring operations were the package
+  integration test's unique-service workflow (run twice: focused test + full
+  `go test ./...`) plus its exact-account cleanup.
+
+#### Live suite — lead's earlier run (2026-12-27): PASS on earlier expectations
+
+The verifier had no `JMS_TEST_*` and did not run live tests. The lead ran the
+live suite with transient credentials from the authorized installed client
+against the authorized server (asset `home_server`):
+
+```bash
+JMS_E2E=1 JMS_TEST_HOST=... JMS_TEST_USERNAME=... JMS_TEST_PASSWORD=... \
+JMS_TEST_ASSET=home_server JMS_TEST_OTP=... \
+go test ./e2e -run '^TestLive' -v -count=1
+```
+
+Reported outcome (earlier expectations): `TestLiveLS`, `TestLiveMFAWithOTP`,
+`TestLiveConfigAddInteractiveAES` PASS; `TestLiveExecSSH` PASS except
+`remote_exit_code` intermittently lacked the remote stderr marker. A later
+lead rerun surfaced the fast-exit loss of all output (P0-L1); the updated
+fast/delayed expectations were subsequently rerun and passed (next section).
+Live secret-scan assertions passed; no leak reported.
+
+#### Final lead acceptance rerun after Task-6 (2026-12-27) — PASS
+
+- `go test -race ./...` — PASS for all packages; includes the conditional
+  package-level real keyring integration test on the desktop (it skips under
+  CI and on unavailable keyrings).
+- Live server, excluding the separately-run CLI keychain test:
+  `JMS_E2E=1 JMS_TEST_* go test ./e2e -run '^TestLive(LS|MFAWithOTP|ConfigAddInteractiveAES|ExecSSH)$' -v -count=1`
+  — PASS. Immediate `exit 42` delivered no remote output on this run and that
+  is accepted upstream behavior; delayed `exit 42` (`sleep 0.3`) delivered
+  remote stdout on stderr exactly once with exit 42. All timeout, unknown
+  asset, and `-b ws` checks passed.
+- Gated CLI real-keychain test:
+  `JMS_E2E=1 JMS_TEST_* go test ./e2e -run '^TestLiveConfigAddInteractiveKeyring$' -v -count=1`
+  — PASS in 5.28s. It preserved real HOME, used a temp config and unique
+  random alias, and cleaned up via `config remove -y`; no cleanup warning.
+- These runs used transient credentials from the user-authorized installed
+  client; values were not recorded. No verifier live run was involved.
+
+#### P0-L1 — upstream KoKo SSH-exec fast-exit output is best-effort
+
+Evidence: (1) remote stderr loss: Go repeated runs 3/5 pass vs 2/5 missing
+remote stderr with stdout + exit 42 correct; Python reference stderr marker
+only 1/5 at DEBUG; existing Python CLI does not display remote stderr on
+non-zero exit. (2) fast-exit loss of all output: immediate
+`printf stdout; printf stderr >&2; exit 42` lost stdout in 3/10 Python runs;
+`sleep 0.3` before exit restored stdout in 8/8 Python runs; exit code always
+reliable. This is upstream KoKo behavior, not a jms-cli defect.
+
+Harness policy:
+
+- Fake tests stay strict (regression/protocol checks only, **not acceptance
+  evidence**): both markers required from fake KoKo.
+- Live immediate `remote_exit_code`: require exit 42, empty stdout, no generic
+  `Error:`; captured remote output is **optional** (if delivered, must be on
+  stderr, never stdout); delivery logged.
+- Live `remote_exit_code_delayed` (`sleep 0.3; exit 42`): require exit 42,
+  empty stdout, captured remote stdout marker on stderr **exactly once**, no
+  generic `Error:`; remote stderr optional but stderr-only if delivered;
+  absence logged.
+- Live exit-0 `stderr_separation`: requires exact remote stdout and no captured
+  remote stdout in stderr; remote stderr if present must be stderr-only;
+  absence logged rather than failing.
+- Updated live tests passed in the lead's final rerun (see above); P0-L1
+  remains a documented upstream limitation, not an unresolved test failure.
+
+#### P0-L2 — real-keychain CLI test design (history + current gated test)
+
+The prior automated CLI keyring test used the harness's isolated temp HOME with
+the real system keyring, which made macOS `security` unable to find the login
+keychain and displayed "A keychain cannot be found to store '<id>:password'"
+(Cancel / Reset to Defaults). No user data was modified, and the test was
+removed. Per the new user direction, a carefully isolated CLI keychain test was
+reintroduced: it **preserves the real HOME**, uses a temp `--config` and unique
+random alias, gates on non-CI + `JMS_TEST_*` (incl. OTP) + unique-service
+preflight, verifies only via CLI calls, and cleans up via `config remove -y`
+with an exact generated-ID fallback. Real keychain is now covered by the
+conditional package integration test (unique service, runs by default on
+desktop) plus this gated CLI live test (lead-run PASS) plus the lead's manual
+acceptance. Never run the CLI against a real system keyring with a temp HOME.
+
+#### Remaining blockers / not run
+
+- B1/B2/B3 real v1 config copy (metadata/decrypt/migration): not run by the
+  verifier; requires an authorized human copy of the real config.
+- B4 CLI migration-to-keyring (AES→keyring): not run.
+- C6 Linux Secret Service: blocked / not run (no Linux desktop keyring here).
+- Live `-l debug` rerun: not run.
+- Fake tests are local protocol/regression checks and are **not** acceptance
+  evidence.
+
+No real-server run was performed by the verifier; live PASS records above are
+the lead's runs. The verifier made no shell keychain-utility invocations and did
+not run the CLI keyring live test; the lead later ran the gated CLI keyring
+test to PASS. The verifier's real keyring evidence was the package integration
+test with a unique throwaway service.

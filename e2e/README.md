@@ -1,0 +1,565 @@
+# P0 black-box acceptance harness (`e2e/`)
+
+Independent verification for the Go rewrite P0 CLI. The harness builds and
+invokes the **real CLI binary** as an external process; it never imports
+production packages and never reads the user's installed `jumpserver` CLI
+config, secret files, or production keychain entries.
+
+Acceptance evidence must come from **real resources with isolation** (a real
+JumpServer and, when available, the real OS keyring). The local fake backends
+are regression/protocol checks, **not acceptance evidence**. Environment-
+dependent tests skip cleanly when their prerequisites are absent (missing
+credentials, CI/CD without a keyring, no desktop session) — a skip is a
+blocked item, never a pass.
+
+| Kind | Tests | What it proves | What it does NOT prove |
+| --- | --- | --- | --- |
+| **Local fake (regression/protocol only, NOT acceptance evidence)** | `TestFake*` | The CLI binary implements the documented P0 contract against a local fake JumpServer + fake KoKo SSH server: commands/flags, dual auth, MFA/TOTP, asset selection, token request, SSH exec channel, stdout/stderr, exit codes, config v1 read/v2 write, AES round-trip, 0600, secret hygiene, safe failures. | Real JumpServer/KoKo behavior, network paths, real OS keyring, real server latency/timeouts. |
+| **Live server (real acceptance, conditional)** | `TestLive*` | P0 works against the real JumpServer named by `JMS_TEST_*` when those env vars are supplied. | Anything if `JMS_TEST_*` is absent: those tests **SKIP**; a skip is a blocked item, not a pass. |
+| **Real OS keyring (real integration, conditional)** | `internal/config TestSystemKeyringIntegration`; `TestLiveConfigAddInteractiveKeyring` | Real OS keyring Store workflow (unique test service) and real CLI keychain flow (real HOME, temp config, unique alias). | Anything when running under CI/CD or without a usable desktop keyring: these **SKIP** before touching the keychain. |
+
+The fake accepts only the documented protocol and records protocol deviations
+as failures. It is deliberately strict, so a fake-test failure is either a CLI
+regression or a contract/implementation mismatch to resolve with the lead.
+
+## Prerequisites
+
+Go is not on PATH in this environment; use the provided toolchain (no
+`go.mod`/`go.sum` changes are needed; all imports already exist in the module
+graph):
+
+```bash
+export PATH=/tmp/jms-go-toolchain/go/bin:$PATH GOTOOLCHAIN=local
+```
+
+`node` is only needed to regenerate `testdata/acceptance/*.yaml` fixtures
+(`node e2e/make-fixtures.mjs`); the tests read the checked-in fixtures and do
+not run Node.
+
+The live `exec` tests require a POSIX/Linux-like asset because they run
+`printf`, `exit`, and `sleep` through the remote shell (`sh -c`).
+
+## Running
+
+### 0. Ordinary unit CI is unaffected
+
+```bash
+go test ./...
+```
+
+`e2e` is gated by `JMS_E2E=1` in `TestMain`: without it, the package's tests
+compile (catching harness syntax/type errors) and exit immediately without
+building the CLI, touching the network, or reading any config. It prints one
+line to stderr:
+
+```
+e2e: skipped (set JMS_E2E=1 to run the P0 black-box harness; see e2e/README.md)
+```
+
+### 1. Local fake protocol/regression checks (NOT acceptance evidence; no credentials, no network)
+
+```bash
+export PATH=/tmp/jms-go-toolchain/go/bin:$PATH GOTOOLCHAIN=local
+JMS_E2E=1 go test ./e2e -v
+```
+
+`TestMain` builds `./cmd/jms` into a temp dir (override with
+`JMS_E2E_BIN=/abs/path/to/jms` to test a prebuilt binary). Every test gets a
+fresh temp `HOME`, `XDG_*`, and `--config` path; the user's default config is
+never touched. Fake exec tests bind `127.0.0.1:2222` because the P0 SSH backend
+hard-codes KoKo port 2222; if that port is busy the exec tests skip with a
+clear message instead of giving a false result.
+
+Run only fake tests:
+
+```bash
+JMS_E2E=1 go test ./e2e -run '^TestFake' -v
+```
+
+### 2. Live-server suite (credentials supplied transiently)
+
+Live tests are strictly driven by these variables — **never** by the installed
+CLI's config, secret files, or keychain:
+
+| Variable | Required | Meaning |
+| --- | --- | --- |
+| `JMS_TEST_HOST` | yes | JumpServer base URL or hostname (e.g. `https://jump.example.com`). Passed to the temp config as `host`. |
+| `JMS_TEST_USERNAME` | yes | JumpServer login username. |
+| `JMS_TEST_PASSWORD` | yes | JumpServer login password. Only written to the temp config / PTY input; never to CLI argv or child env. |
+| `JMS_TEST_OTP` | optional | Base32 TOTP **secret** (not a 6-digit code). Required for the live `config add` tests and to exercise MFA; `TestLiveMFAWithOTP` skips without it. |
+| `JMS_TEST_ASSET` | required for `TestLiveExecSSH` and the live search subtest; optional for plain `TestLiveLS` | Name of an existing, safe POSIX asset. |
+
+```bash
+export PATH=/tmp/jms-go-toolchain/go/bin:$PATH GOTOOLCHAIN=local
+# Supply the variables transiently in your shell or a private env file;
+# never commit them and avoid `set -x` / shell history.
+JMS_E2E=1 \
+JMS_TEST_HOST="https://jump.example.com" \
+JMS_TEST_USERNAME="alice" \
+JMS_TEST_PASSWORD="..." \
+JMS_TEST_ASSET="home_server" \
+JMS_TEST_OTP="..." \
+go test ./e2e -run '^TestLive(LS|MFAWithOTP|ConfigAddInteractiveAES|ExecSSH)$' -v -count=1
+```
+
+The command above runs the main live suite only. `TestLiveConfigAddInteractiveKeyring`
+(real OS keychain, §3b) is deliberately separate and gated — it skips cleanly
+when `JMS_TEST_OTP` is missing, under CI/CD, or when the unique-service keyring
+preflight fails; on a desktop with real credentials it runs once and cleans up
+via `config remove -y`. Run it explicitly when intended (do not run it
+routinely):
+
+```bash
+JMS_E2E=1 JMS_TEST_HOST=... JMS_TEST_USERNAME=... JMS_TEST_PASSWORD=... \
+JMS_TEST_OTP=... JMS_TEST_ASSET=... \
+go test ./e2e -run '^TestLiveConfigAddInteractiveKeyring$' -v -count=1
+```
+
+Notes:
+
+- `go test` may print package output paths; the harness never prints any
+  `JMS_TEST_*` value. Failure messages show only redacted CLI output. The child
+  CLI never receives `JMS_TEST_*`: normal live tests use a rebuilt environment
+  with a temp HOME; the CLI keychain test deliberately preserves the real HOME
+  (temp config + unique alias; see §3b). Neither forwards `JMS_*` variables.
+- Missing required variables produce `SKIP` with the missing **names**, not
+  values; treat that as blocked, not passed.
+- If credentials are present but the server is unreachable/TLS fails, the tests
+  **fail** and print the clean CLI error. Record the exact command and error in
+  `testdata/acceptance/CHECKLIST.md`; do not claim the live path passed.
+- Live tests write only a temp v1 config under `t.TempDir()` (0600) and remove
+  it automatically. They never mutate the user's real config.
+
+### 3. Real OS keyring — real conditional tests + manual acceptance
+
+The previous incident (temp HOME + real system keyring -> macOS "A keychain
+cannot be found to store '<id>:password'" dialog) is the reason for the strict
+isolation rules below. **Never run the CLI against the real system keyring
+with a temp HOME**, and never automate real-keychain access without the gates
+below. Environment-dependent keyring tests **skip** under CI/CD or when no
+usable desktop keyring is available; a skip is a blocked item, not a pass.
+
+#### 3a. Package real integration test (runs by default on a desktop; skips CI/unavailable)
+
+`internal/config/keyring_system_test.go`: `TestSystemKeyringIntegration`.
+It is a **real** keyring test (not a fake) and runs by default on macOS/Linux
+desktops — no opt-in env var is needed (`JMS_TEST_KEYRING` is obsolete).
+
+Gates, in order, **before any keychain access**:
+
+1. Skip if any CI/CD marker is set: `CI`, `GITHUB_ACTIONS`, `GITLAB_CI`,
+   `JENKINS_URL`, `CIRCLECI`, `BUILDKITE`, `TF_BUILD`, `CODEBUILD_BUILD_ID`,
+   `TRAVIS`, `DRONE`, `TEAMCITY_VERSION`, `AZURE_PIPELINES`.
+2. Skip on unsupported OS; on Linux require `DBUS_SESSION_BUS_ADDRESS` (session
+   bus).
+3. Isolated preflight using a **unique throwaway service**
+   `jms-cli-test-<pid>-<nanos>` (never the production `jms-cli` service) with
+   the real HOME: Set/Get/Delete one exact probe account. Any failure skips.
+
+Workflow exercised against the real keyring (temp config, dummy non-real
+credentials, unique test service):
+
+- `Add(BackendKeyring)` -> YAML has `credential_backend: keyring`, opaque
+  `id`, `default`, **no** password/otp fields, mode `0600`.
+- `Resolve` returns the dummy credentials from the real keyring.
+- `Migrate(BackendAES)` -> fresh opaque ID, `enc:v1:` ciphertext, `0600`,
+  **old keyring accounts removed** (asserted via exact owned accounts).
+- `Remove` -> metadata removed; plus a second `Add(BackendKeyring)` +
+  `Remove` to exercise keyring deletion of exact `<id>:password`/`<id>:otp`.
+
+Cleanup: `t.Cleanup` deletes only the exact accounts this test created
+(best-effort); no `DeleteAll`, no service-wide enumeration, no alias/host
+selectors. The user's real config is never touched (temp `--config` only).
+
+```bash
+# Runs by default on a desktop; skips cleanly under CI or without a keyring:
+go test ./internal/config -run '^TestSystemKeyringIntegration$' -v -count=1
+# Demonstrate the CI gate (no keychain access):
+CI=1 go test ./internal/config -run '^TestSystemKeyringIntegration$' -v -count=1
+```
+
+Result on 2026-12-27 (macOS desktop): **PASS** in 0.49s; 5 exact test accounts
+tracked (preflight + two servers' `password`/`otp`), no cleanup errors;
+`CI=1` run skipped before touching the keychain.
+
+#### 3b. CLI-level real keychain live test (conditional live; real HOME; temp config; unique alias)
+
+`e2e/cli_live_keyring_test.go`: `TestLiveConfigAddInteractiveKeyring`.
+It runs only when **all** of these hold; otherwise it skips before any keychain
+access:
+
+1. No CI/CD marker is set (same list as 3a; checked first).
+2. `JMS_E2E=1` and live credentials `JMS_TEST_HOST`, `JMS_TEST_USERNAME`,
+   `JMS_TEST_PASSWORD`, `JMS_TEST_OTP` are present (`JMS_TEST_ASSET` enables
+   the extra SSH-exec sub-check; without it the test still verifies
+   `config list` + `ls`).
+3. Supported OS; on Linux a D-Bus session bus is required.
+4. A unique-test-service preflight (`jms-cli-e2e-test-<pid>-<nanos>`)
+   Set/Get/Delete succeeds.
+
+Isolation and cleanup:
+
+- **Real HOME is preserved** for the CLI child (never the harness temp HOME);
+  only `--config` and XDG dirs are temp. No `JMS_*` env is forwarded to the
+  child; credentials enter only via PTY prompts.
+- Unique random alias `e2e-kr-<hex>`; the Store generates a random 32-hex
+  opaque server ID. Only that generated ID's exact `<id>:password` and
+  `<id>:otp` accounts are created/deleted.
+- Verification uses **CLI calls only** (`config list`, `ls`, optional
+  `exec`, `config remove`, `config list` after removal). The test never calls
+  the `security` CLI (no `-w`), never enumerates the keychain, and never uses
+  `DeleteAll`.
+- Cleanup always runs in `t.Cleanup` via `config remove -y` on this alias and
+  temp config. If that CLI cleanup fails or emits a keyring-cleanup warning,
+  the fallback deletes **only** the two exact accounts for the generated
+  32-hex ID (validated shape, read from this test's temp config) on service
+  `jms-cli`. The test also fails if `config remove` reports a cleanup warning.
+
+```bash
+# Opt-in real keychain CLI test (run on a desktop with real HOME). Do NOT run
+# routinely; the lead/owner runs it once with transient credentials:
+JMS_E2E=1 JMS_TEST_HOST=... JMS_TEST_USERNAME=... JMS_TEST_PASSWORD=... \
+JMS_TEST_OTP=... JMS_TEST_ASSET=... \
+go test ./e2e -run '^TestLiveConfigAddInteractiveKeyring$' -v -count=1
+```
+
+The verifier did not have live credentials; the lead ran this test once with
+transient credentials on 2026-12-27 and it **PASSED** (5.28s, unique alias and
+generated ID, cleanup via `config remove -y`, no warning). With credentials
+absent it skips at the missing-variable gate before any keychain preflight;
+under `CI=1` it skips at the CI gate (verified, no keychain access). CI/CD
+without a keyring therefore skips; real integration runs on a desktop. The
+lead's earlier **manual normal-HOME** CLI acceptance is also recorded evidence:
+keyring-backed `config add` (backend=keyring, opaque id, no secrets in YAML,
+0600), `password`+`otp` entries present, `config list`/`ls`/SSH exec via
+keyring passed, and `config remove -y` removed both entries.
+
+For Linux Secret Service, a logged-in session with a D-Bus session bus and a
+running secret-service provider (e.g. `gnome-keyring-daemon` or
+`keepassxc --secret-service`) is required. Bare CI/headless containers skip
+(no session bus / preflight failure); Linux keyring acceptance is **NOT RUN /
+blocked** in this environment.
+
+Keyring naming (from `internal/config`): service `jms-cli`; account is the
+opaque per-server `id` plus field, i.e. `<id>:password` and, when configured,
+`<id>:otp`. The alias and host are not part of the keyring account. To check
+entry existence without revealing a value (manual/human runs only):
+
+- macOS: `security find-generic-password -s jms-cli -a '<id>:password' >/dev/null 2>&1; echo $?`
+  (exit 0 = present, non-zero = absent). **Never** pass `-w`, which prints the
+  secret.
+- Linux: `secret-tool search service jms-cli >/dev/null 2>&1; echo $?`
+  (items are stored with attributes `service=jms-cli`, `username=<account>`;
+  output is discarded because it can include the secret).
+
+- If the keyring is usable (manual/owner run): the YAML must contain no
+  password/OTP fields,
+  `credential_backend: keyring`, a persistent opaque `id`; `config list` and
+  `ls` must work; on macOS the `security` lookups (no `-w`) must show the
+  password/`otp` entries present; `config remove -y` must remove the entry
+  (lookups absent; real `ls` after removal would fail for a missing server).
+- If the keyring is unavailable/denied: an **explicit** `--credential-backend
+  keyring` request must fail cleanly (exit 1, keyring/backend explanation, no
+  keyring-backed config saved). Record this only as environment evidence
+  (e.g. headless Linux without Secret Service), not as keyring success.
+- Automated real-keyring coverage is conditional and gated: the package
+  integration test (3a) runs by default on desktop and skips under CI/CD or
+  without a usable keyring; the CLI keychain test (3b) additionally requires
+  live credentials and is skipped cleanly otherwise. Unit failure-injection
+  tests still use injectable fakes and never call the real keyring.
+
+#### Keyring deletion safety (confirmed by inspection of `internal/config`)
+
+- No `DeleteAll`/batch delete: `grep -rn 'DeleteAll' internal/ cmd/` and the
+  e2e tree return no matches; the `config.Keyring` interface exposes only
+  `Set(account)`, `Get(account)`, `Delete(account)`.
+- Every delete uses an exact account from the **current temp config**'s
+  opaque `<server-id>`: `<id>:password` and `<id>:otp` only. `Remove` deletes
+  the removed server's ID; `Add`/`Migrate` delete only superseded IDs from the
+  existing config after the new config commits. No alias, host, or user-chosen
+  name is used as a keyring selector, and no other service/account is touched.
+- Package integration test (3a): unique throwaway service
+  `jms-cli-test-<pid>-<nanos>`; never the production service. Every account
+  it creates is tracked and deleted exactly in `t.Cleanup` (preflight probe +
+  per-server `<id>:password`/`<id>:otp`); no other accounts/services.
+- CLI live keychain test (3b): uses temp `--config` + unique alias and only
+  the generated 32-hex ID's `<id>:password`/`<id>:otp` accounts; `t.Cleanup`
+  runs `config remove -y` on that alias/temp config, with an exact-account
+  fallback for the generated ID only if CLI cleanup fails/warns. It never
+  calls the `security` executable or enumerates the keychain.
+- The only direct go-keyring use in e2e is the unique-service preflight
+  (`jms-cli-e2e-test-<pid>-<nanos>`, exact probe account) and the
+  failure-only exact-account fallback for the validated generated ID.
+
+#### Manual/repro procedure (real keyring, normal HOME, temp config only)
+
+Run this only interactively in a normal login session with the **real HOME**
+(never under an isolated/temp HOME). Use only a unique generated test alias and
+a temp `--config` path; never point mutating commands at the real config.
+Never use `set -x`; never pass `-w` to `security`; do not paste secrets. Cleanup
+is only `config remove -y` for the unique alias (deletes only that config's
+`<id>:password`/`<id>:otp` accounts) — never use batch/DeleteAll cleanup.
+Complete the prompts interactively (hidden input):
+
+```bash
+umask 077
+tmp=$(mktemp -d)                      # private temp dir; remove when done
+cfg="$tmp/config.yaml"
+alias="e2e-kr-$(date +%s)-$$"
+
+jms config add "$alias" --config "$cfg" --credential-backend keyring --set-default
+# prompts: Host / Username / Password / Confirm password / OTP secret (hidden)
+#   -> validates login first; writes backend=keyring, opaque id, no secrets, 0600
+
+id=$(awk '/^[[:space:]]+id:/{print $2; exit}' "$cfg")   # from the TEMP config
+security find-generic-password -s jms-cli -a "$id:password" >/dev/null 2>&1; echo $?  # expect 0
+security find-generic-password -s jms-cli -a "$id:otp"      >/dev/null 2>&1; echo $?  # expect 0 if OTP set
+
+jms config list --config "$cfg"
+jms ls --config "$cfg"
+jms exec --config "$cfg" -b ssh <asset>@"$alias" 'printf keyring-ok\n'
+
+jms config remove "$alias" -y --config "$cfg"
+security find-generic-password -s jms-cli -a "$id:password" >/dev/null 2>&1; echo $?  # expect non-zero
+security find-generic-password -s jms-cli -a "$id:otp"      >/dev/null 2>&1; echo $?  # expect non-zero if OTP set
+rm -rf "$tmp"
+```
+
+The lead ran this full keychain path on 2026-12-27 (normal HOME, temp config,
+unique alias, transient env creds) and it passed, including both keychain
+entries being present and then removed. Do not run this on production aliases.
+This manual procedure remains an independent human check; the automated
+real-keyring checks are the gated package/CLI tests in 3a and 3b.
+
+## Environment variable summary
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `JMS_E2E` | unset | Must be `1` to run any e2e test. Otherwise `TestMain` exits 0 without building the CLI. |
+| `JMS_E2E_BIN` | unset | Path to a prebuilt `jms` binary. When unset, `TestMain` runs `go build -o <tmp>/jms ./cmd/jms` from the repo root. |
+| `JMS_TEST_*` | unset | Live-server inputs; see table above. Never forwarded to the CLI child. |
+
+Real-keychain tests are conditional, with **no** dedicated opt-in env variable:
+the package integration test (3a) runs by default on a desktop and skips under
+CI/CD or without a usable keyring; the CLI keychain live test (3b) requires
+`JMS_E2E=1` + `JMS_TEST_*` (including `JMS_TEST_OTP`), is not CI, and passes a
+unique-service preflight — otherwise it skips. CI/CD without a keyring skips;
+real integration runs on a desktop.
+
+## What the tests assert (pass/fail criteria)
+
+A test **passes** only when all of its assertions hold. Overall `go test`
+exit code 0 with `ok` means every non-skipped test passed; skipped live tests
+are not passes. Failure output is redacted by the harness and names the
+offending stream; a "secret leaked" failure means a known credential appeared
+verbatim in CLI stdout/stderr.
+
+### CLI contract exercised
+
+- **Commands/flags:** `config add <alias> [--set-default]
+  [--credential-backend auto|keyring|aes]`, `config list`,
+  `config remove <alias> [-y]`, `config set-default <alias>`, `config migrate
+  [alias] [--credential-backend ...]`, `ls [server] [-q keyword] [-n N]`,
+  `exec [-b ssh|auto|ws] [-t seconds] [--account ...] <target> <cmd...>`;
+  hidden `--config PATH` on every command; root `-l|--log-level`. Flags for
+  `exec` appear before `<target>`; every token after the target is remote
+  command text (including leading `-`). Target syntax is `<asset>[@server]`,
+  last `@` splits, `@server`/`server` for `ls`, leading/trailing `@` treated as
+  asset text.
+- **Exit codes:** success `0`; runtime/auth/config/connection errors `1`;
+  usage/unknown flag/subcommand `2`; remote non-zero exit `N` propagated as
+  `N` (tested with 42, 7 and shell-missing 127). Timeout → `1` and prompt
+  return. `-b ws` must fail cleanly as not implemented in P0 and must not
+  create a connection token.
+- **stdout/stderr:** successful remote stdout goes to stdout (trimmed with one
+  trailing newline); remote stderr to stderr; never mixed. On non-zero remote
+  exit, captured remote stdout **and** captured stderr are printed to stderr,
+  stdout is empty, and no extra generic `Error:` line is added. Logs go to
+  stderr only. Usage errors write only stderr. Failed commands never write
+  stdout. **Live limitation P0-L1:** KoKo's SSH exec channel delivers remote
+  stderr (extended data) only best-effort — it intermittently drops it, even
+  though stdout and the exit status always arrive. The deterministic fake
+  guarantees delivery and tests strict separation; live tests require the
+  stdout marker and exit code on non-zero exit but do **not** require the
+  remote stderr marker to arrive (if it does arrive it must be on stderr only).
+  See "Known P0 live limitation (P0-L1)" below.
+- **Secrets:** configured password, OTP secret, TOTP codes, Bearer token,
+  session cookie, CSRF cookie, connection-token IDs/values, and `enc:v1:`
+  ciphertext must never appear in stdout or stderr, including at `-l debug`.
+  The harness collects all of these from the fake server (and the live
+  password/OTP secret) and scans every stream; it also rejects `enc:v1:`,
+  `Bearer ` and `jms_sessionid=` patterns. Failure output is redacted.
+- **Config storage:** new/updated config is v2 schema with `version: 2.x`,
+  `default`, `servers.<alias>` carrying persistent opaque `id`, `host`,
+  `username`, `credential_backend`, and (AES only) `enc:v1:` password/optional
+  OTP. Explicit `--credential-backend aes` stores no plaintext secret, writes
+  mode `0600`, and output never prints ciphertext. v1 plaintext and
+  Python-compatible `enc:v1:` configs load and work (round-trip verified with an
+  independent AES-256-GCM/PBKDF2 implementation in `e2e/crypto_config_test.go`).
+  `config list` is metadata-only: it must not rewrite the file, change its
+  mode, print ciphertext, or require resolving keyring secrets (verified with a
+  synthetic keyring-backed fixture that has no keyring entry). Reads never
+  mutate config. Malformed config is a clean exit 1 error and is not
+  overwritten.
+- **Migration:** `config migrate --credential-backend aes` on v1 fixtures
+  produces v2, preserves default and credentials (independent decryption
+  matches), encrypts plaintext, keeps 0600, and prints no secrets.
+- **Asset handling:** `ls` lists name/address; `-n` honors a limit and sends
+  `limit`; `-q` sends `search` and filters; unknown server is exit 1 without a
+  login attempt. `exec` resolves exact name over first search hit, selects
+  `@USER`/named alias correctly, prefers `ssh` over other protocols, sends
+  `protocol=ssh`/`connect_method=web_cli`/selected account to the token API,
+  uses `JMS-{token.ID}`/token value for a one-use KoKo token, and runs the
+  command over an SSH **exec** channel (fake rejects PTY requests).
+- **MFA:** both `code == "mfa_required"` and `error == "mfa_required"`
+  discriminators are accepted; TOTP from the configured secret is submitted to
+  `/api/v1/authentication/mfa/challenge/` with `{"type":"otp","code":...}` and
+  accepted; MFA without a secret exits 1 cleanly with no challenge request and
+  no hang. Form-login session cookie is required; missing cookie fails cleanly.
+  API 401 fails cleanly.
+- **PTY `config add`:** validated against the fake server: login before save,
+  saved v2 AES config, 0600, independent decryption, default marker, list
+  output, no secret/ciphertext in terminal output.
+
+### Live-specific additions
+
+- Real dual login (REST Bearer + form `jms_sessionid`), real asset listing via
+  `ls`, and real login→resolve→token→KoKo SSH exec with remote stdout/stderr
+  (output best-effort on fast non-zero exit, P0-L1), remote exit 42
+  (immediate exit: exit code + empty stdout + no generic `Error:`, captured
+  output optional; delayed exit with `sleep 0.3`: captured stdout required on
+  stderr exactly once, remote stderr optional but stderr-only if delivered),
+  timeout cleanup, unknown asset, `-b ws` rejection. Real
+  `config add --credential-backend aes` (PTY) persists and is usable.
+- Real keychain: the gated CLI live test `TestLiveConfigAddInteractiveKeyring`
+  (real HOME, temp config, unique alias, cleanup via `config remove -y`; see
+  §3b) and the default-on package integration test
+  `TestSystemKeyringIntegration` (unique test service; see §3a).
+- Live timeout/network behavior depends on the server; the harness bounds the
+  CLI invocation at 90s and gives failure diagnostics with redacted output.
+
+## File map
+
+- `harness_test.go` — `TestMain` gating/build, isolated child env, CLI runner,
+  secret redaction/scanning, config fixture helpers.
+- `pty_*_test.go`, `pty_session_test.go` — PTY allocation and scripted
+  interactive CLI driver (Linux/macOS; other platforms skip interactive tests).
+- `fake_jumpserver_test.go` — local fake JumpServer REST/form/MFA/token server
+  and fake KoKo SSH exec server.
+- `fake_helpers_test.go` — shared fake setup / secret tracking.
+- `cli_fake_config_test.go` — config fixture read/list, set-default/remove,
+  migrate AES, permissions, no-mutation, malformed/missing handling.
+- `cli_fake_runtime_test.go` — `ls`, auth/MFA/error paths, debug secret leak.
+- `cli_fake_exec_test.go` — full fake SSH exec contract, exit codes, timeout,
+  usage errors.
+- `cli_live_test.go` — env-gated live acceptance (`ls`, MFA, interactive AES
+  config add, SSH exec including fast-exit and delayed-exit nonzero cases).
+- `cli_live_keyring_test.go` — carefully gated CLI real-keychain live test
+  (real HOME, temp config, unique alias, exact cleanup) plus unique-service
+  preflight and exact-account cleanup fallback.
+- `crypto_config_test.go` — independent Python-compatible v1 AES implementation
+  + YAML reader used to verify CLI-written configs.
+- `make-fixtures.mjs` — regenerates `testdata/acceptance/*.yaml`.
+- `../testdata/acceptance/CHECKLIST.md` — human/agent acceptance checklist,
+  fixture data table, results and blockers.
+
+## Current status
+
+See `testdata/acceptance/CHECKLIST.md` for the dated results/blocker record.
+Do not claim a live-server pass unless it was actually run with `JMS_TEST_*`
+and recorded there (or in a linked run log); the default state of live items
+without credentials is **blocked**, not passed.
+
+As of 2026-12-27:
+
+- Local fake protocol/regression checks (NOT acceptance evidence): **PASS** —
+  `JMS_E2E=1 go test ./e2e -v -count=1` (55 PASS incl. subtests, 5 SKIP
+  [4 live + CLI keyring], 0 FAIL, ~3.8s).
+- Live suite: **RUN BY LEAD with transient credentials** — `TestLiveLS`,
+  `TestLiveMFAWithOTP`, `TestLiveConfigAddInteractiveAES` and `TestLiveExecSSH`
+  passed. A later lead live rerun found that immediate
+  `printf stdout; printf stderr >&2; exit 42` can lose **all** output on KoKo
+  (Python lost stdout 3/10 runs; `sleep 0.3` before exit restored stdout 8/8).
+  Per this finding, `remote_exit_code` no longer requires captured output;
+  a new `remote_exit_code_delayed` subtest (0.3s delay) requires captured
+  stdout on stderr and optional stderr routing + exit 42 (see P0-L1). The
+  lead's final rerun after Task-6 passed the updated suite; immediate exit 42
+  delivered no output on that run (allowed upstream behavior), delayed exit
+  delivered remote stdout once on stderr.
+- Real keyring (Task-6 follow-up):
+  - Package integration test `TestSystemKeyringIntegration` **PASS** on this
+    macOS desktop (real OS keyring, unique service `jms-cli-test-<pid>-<ns>`,
+    real HOME, temp config, 5 exact accounts tracked, no cleanup errors);
+    `CI=1` run skipped before any keychain access.
+  - CLI live keychain test `TestLiveConfigAddInteractiveKeyring` **implemented
+    but not run by the verifier** (no `JMS_TEST_*`); it skips at the
+    missing-variable gate and under `CI=1` at the CI gate before any keychain
+    preflight. The lead ran it once on a desktop with transient credentials:
+    **PASS** (real HOME, temp config, unique alias/ID, exact cleanup, no
+    warning).
+  - Lead **manual normal-HOME CLI acceptance PASSED**: keyring-backed
+    `config add`, keychain `password`+`otp` entries present, `config list`/`ls`/
+    SSH exec via keyring, `config remove -y` removing both entries.
+  - Linux Secret Service remains **NOT RUN / blocked** (no Linux desktop
+    keyring here; package/CLI tests skip cleanly).
+- Real v1 config copy items: **NOT RUN / human action** (the harness never
+  reads the user's real config).
+- Ordinary `go test ./...`: **PASS** — e2e is inert and all other packages pass
+  (including the real package keyring integration test on this desktop;
+  `internal/config` ok in 1.428s).
+- If `TestFakeExecSSH` SKIPs with "cannot bind 127.0.0.1:2222", another process
+  briefly held the hard-coded KoKo port; free it and rerun. A skip is not a
+  pass for exec.
+
+## Known P0 live limitation (P0-L1): fast non-zero exit output is best-effort
+
+Evidence from the lead's live runs on the authorized server (asset
+`home_server`), 2026-12-27:
+
+- **Remote stderr loss:** repeated Go CLI runs of
+  `printf stdout; printf stderr >&2; exit 42` gave stdout marker + exit 42
+  always correct, but the remote stderr marker was intermittently absent
+  (3/5 pass vs 2/5 missing stderr). The Python reference against the same KoKo
+  showed the stderr marker in only 1/5 runs at DEBUG; the existing Python CLI
+  does not display remote stderr on non-zero exit.
+- **Fast-exit loss of ALL output:** a later live rerun showed the immediate
+  `printf stdout; printf stderr >&2; exit 42` pattern can lose **all** captured
+  output (stdout as well as stderr) on KoKo. The Python reference lost stdout
+  in 3/10 runs. Adding `sleep 0.3` before exit restored stdout in 8/8 Python
+  runs. The remote **exit code was always reliable**.
+
+Conclusion: on a fast non-zero exit, captured remote stdout/stderr delivery
+over KoKo's SSH exec channel is upstream best-effort; the exit status is
+reliable, and a short delay before exit makes stdout reliable. This is not a
+jms-cli defect: the CLI forwards whatever captured streams arrive, keeps
+stdout empty on non-zero exit, never mixes streams, and propagates the exit
+code unchanged.
+
+Harness policy:
+
+- **Fake tests stay strict** (regression/protocol checks only, **not
+  acceptance evidence**): the fake KoKo delivers both streams;
+  `TestFakeExecSSH/stderr_separation` and `TestFakeExecSSH/exit_42` require
+  both remote markers.
+- **Live immediate non-zero exit**
+  (`TestLiveExecSSH/remote_exit_code`): require exit 42, empty stdout, and no
+  generic `Error:` line. Do **not** require captured stdout or stderr on an
+  immediate exit; any output that does arrive must be on stderr, never stdout.
+  Delivery is logged.
+- **Live delayed non-zero exit**
+  (`TestLiveExecSSH/remote_exit_code_delayed`, `sleep 0.3` before `exit 42`):
+  require exit 42, empty stdout, the captured remote stdout marker on stderr
+  **exactly once** (no mixing/duplication), and no generic `Error:` line. Remote
+  stderr is still best-effort: if delivered it must be on stderr only; if
+  absent, the test logs the upstream limitation. The 0.3s delay restores
+  reliable stdout capture (8/8 in the Python reference).
+- **Live exit-0 stderr** (`TestLiveExecSSH/stderr_separation`): still requires
+  the exact remote stdout (so remote stderr can never leak into stdout) and
+  requires captured remote stdout not to appear in stderr. If the remote
+  stderr marker arrives, it must be on stderr only; if KoKo drops it, the test
+  logs the upstream limitation instead of failing.
+
+The updated fast/delayed live tests were added in the Task-6 follow-up and
+passed in the lead's final rerun against the real server. The primary evidence
+is `testdata/acceptance/CHECKLIST.md`; this README summarizes the gating and
+safety rules.
