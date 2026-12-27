@@ -1,6 +1,7 @@
 # DEVELOP.md — jms-cli 开发文档（Go）
 
 > 内部开发文档（中文），面向开发者和 coding agent；对外上线文档是英文 [README.md](README.md)。
+> 贡献、评审、发布与维护流程见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 > P0/P1 迁移记录见 [docs/go-p0.md](docs/go-p0.md)、[docs/go-p1.md](docs/go-p1.md)；
 > 验收证据与命令见 [e2e/README.md](e2e/README.md) 及
 > [testdata/acceptance/](testdata/acceptance/) 下的 `CHECKLIST.md`、`P1_CHECKLIST.md`、`P2_CHECKLIST.md`。
@@ -15,7 +16,8 @@
 - Go 版本：`go.mod` 声明 **Go 1.27.5**；模块路径 `github.com/GCS-ZHN/jms-cli`。
 - 当前代码树是 Go 实现：P0（配置/认证/SSH exec）、P1（WS/交互终端/SFTP/ssh-pipe）、
   P2（Go 公开库/MCP/发布与文档）已完成并在授权环境验收。Python v0.2.0 已从主线移除，
-  只保留在既有标签中作为历史；**Go 版尚未打 `v*` tag 发布**。
+  只保留在既有标签中作为历史。Go **v1.0.0** 为当前首个 Go 正式发布版本；CI/CD 已切换为
+  Go 工作流，许可证为位于根目录的 MITNC-1.0。
 
 ## 2. 分层架构
 
@@ -232,7 +234,7 @@ graph TD
 ### 常用命令
 
 ```bash
-export PATH=/tmp/jms-go-toolchain/go/bin:$PATH GOTOOLCHAIN=local  # 本机工具链环境；一般环境直接用 go
+go version                                    # 需要 Go 1.27.5+（以 go.mod 为准）
 make build                                   # 或 go build -o bin/jms ./cmd/jms
 make fmt                                     # gofmt
 make vet
@@ -272,7 +274,7 @@ CI（GitHub Actions）不配置任何服务器凭据，`CI=1` 让真实钥匙串
   CLI 配置。
 - 交互测试必须有超时上限并在失败时杀死子进程；PTY 退出/取消路径必须恢复终端。
 - 记录位置：`testdata/acceptance/CHECKLIST.md`（P0）、`P1_CHECKLIST.md`（P1）、
-  `P2_CHECKLIST.md`（P2 MCP + 发布/版本占位）；迁移过程说明见 `docs/go-p0.md`、
+  `P2_CHECKLIST.md`（P2 MCP + 发布/版本记录）；迁移过程说明见 `docs/go-p0.md`、
   `docs/go-p1.md`。历史 Python 验收记录随 Python 源文件在主线切换时处理，不作为 Go
   行为的证据。
 
@@ -287,26 +289,33 @@ CI（GitHub Actions）不配置任何服务器凭据，`CI=1` 让真实钥匙串
   tar.gz 归档名 `jms-cli_<version>_<os>_<arch>`（含 `LICENSE`、`README.md`）；`checksums.txt`
   为 SHA256；仅 GitHub Releases，**不接** Homebrew/Scoop/WinGet/PyPI/npm。`dist/`、`bin/`
   已忽略。
-- CI：`.github/workflows/go.yml`（名称 `CI`）在 `main` 与 PR 上运行：
-  `gofmt` 检查、`go vet ./...`、`go test -race ./...`（`CI=1`）、`go build -o bin/jms ./cmd/jms`、
-  `--version`/`--help`/`mcp --help` 冒烟。目标平台 ubuntu + macos。
+- CI：`.github/workflows/ci.yml`（名称 `CI`）在 `main` push、Pull Request 和
+  `workflow_dispatch` 上运行，矩阵为 `ubuntu-latest` + `macos-latest`，每任务超时 20 分钟；
+  同一 ref 的旧运行自动取消。检查 `gofmt`、`go mod tidy` 后 `go.mod`/`go.sum` 无差异、
+  `go vet ./...`、`go test -race ./...`（`CI=1`）、`go build -o bin/jms ./cmd/jms`，以及
+  `--version`/`--help`/`mcp --help` 冒烟。不配置真实凭据、用户配置或真实钥匙串。
 - 发布：`.github/workflows/release.yml` 在 `v*` tag 上运行：checkout `fetch-depth: 0`；
-  setup-go 按 `go.mod`；`go test ./...`（`CI=1`，普通单测；e2e 惰性）；GoReleaser
-  `release --clean`，`GITHUB_TOKEN` + `permissions: contents: write`。旧 Python
-  `ci.yml`/`publish.yml` 已移除，`v*` tag 不会再触发 PyPI 发布；不引用任何真实密钥。
+  校验 tag 为合法 `vMAJOR.MINOR.PATCH[-prerelease]`、annotated 且提交在 `main` 上可达；
+  setup-go 按 `go.mod`；`go test ./...`（`CI=1`，普通单测；e2e 惰性）；固定版本
+  GoReleaser v2.20.7 执行 `release --clean`，`GITHUB_TOKEN` + `permissions: contents: write`，
+  同一 tag 发布不取消旧运行。旧 Python `ci.yml`/`publish.yml` 已移除，`v*` tag 不会再触发
+  PyPI 发布；不引用任何真实密钥。
 - 发布前离线校验：
   `goreleaser check`；`goreleaser release --snapshot --clean --skip=publish`（不发布）；
   检查 `dist/` 归档名与 `dist/.../jms --version` 是否显示注入版本。
-- 标签与推送由负责人执行（annotated `vX.Y.Z`）；**不要在任务分支上自行 tag/push/release**。
-  旧的 Python `scripts/pre-commit`、`scripts/pre-push` 与 `uv build` 校验已随主线切换移除；
-  Go 发布只依赖 `go.yml`、`release.yml` 与 `.goreleaser.yaml`。
+- 版本与标签流程以 [CONTRIBUTING.md](CONTRIBUTING.md) 为准：semver、annotated
+  `vX.Y.Z`、只能从 `main` 发布；已发布 tag 不可移动或复用。**不要在任务分支上自行
+  tag/push/release**，必须获得明确授权。旧 Python `scripts/pre-commit`、`scripts/pre-push`
+  与 `uv build` 校验已随主线切换移除；Go 发布只依赖 `ci.yml`、`release.yml` 与
+  `.goreleaser.yaml`。
 
-## 9. 主线切换记录与待办
+## 9. 主线切换与首发记录
 
 - 已移除 Python 实现与工具：`src/`、`tests/`、`pyproject.toml`、`uv.lock`、`.flake8`、
   `.python-version`、`skills/`、Python 时代 `scripts/`、`uv` 专用本地环境与旧 MCP 配置；
-  旧 Python CI/PyPI 工作流已删除。历史版本保留在已有的 `v0.2.0` 等标签中。
+  旧 Python CI/PyPI 工作流已删除。历史版本保留在已有的 `v0.1.0`、`v0.2.0` 标签中。
 - `docs/go-p0.md`、`docs/go-p1.md` 保留为阶段记录，其中“下一步”均指当时状态；最终状态以
   本文件、README 和 P2 验收记录为准。
-- 发布待办（需负责人执行）：完成 CI 与真实环境复核后，按 `vX.Y.Z` 打 annotated tag 并推送，
-  由 `release.yml` 发布 GitHub Releases；本次收尾没有创建 tag/push/release。
+- Go 主线以 **v1.0.0** 作为首个正式发布版本，GitHub Release 由 `release.yml` 从 `main`
+  上的 annotated tag 构建；许可证随源码与归档保留为 MITNC-1.0。发布与真机验收结果记录在
+  `testdata/acceptance/P2_CHECKLIST.md` 和 GitHub Releases。

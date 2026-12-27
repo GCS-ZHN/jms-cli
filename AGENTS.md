@@ -16,12 +16,14 @@
 ## 当前状态
 
 - 当前代码树是 Go 实现：P0/P1/P2 已落地（配置/认证/SSH/WS/PTY/SFTP/中继/ssh-pipe/
-  公开库/MCP/发布配置与文档）。**尚未打 Go 的 `v*` tag**，首个 Go Release 未发布。
+  公开库/MCP/发布配置与文档）。Go **v1.0.0** 是首个 Go 正式发布版本；CI/CD 已切换为
+  Go 工作流，当前许可证为 MITNC-1.0。
 - Python v0.2.0 源码/测试/工具已从主线移除，只保留在既有标签中作为历史；不要在普通任务里
   恢复或依赖 Python 实现。
 - 迁移记录：`docs/go-p0.md`、`docs/go-p1.md`；验收记录：`testdata/acceptance/CHECKLIST.md`、
   `P1_CHECKLIST.md`、`P2_CHECKLIST.md`；验收 harness 用法：`e2e/README.md`。
-- 架构与开发规则详见 **DEVELOP.md**（中文）；对外 README 为英文。
+- 架构与实现细节详见 **DEVELOP.md**（中文）；贡献、评审、发布与维护流程详见
+  **CONTRIBUTING.md**（中文）；对外 README 为英文。
 
 ## 技术栈与命令
 
@@ -136,7 +138,7 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
 ## 代码风格
 
 - `gofmt` 必须干净；`go vet ./...`；`go test -race ./...`。代码/注释/文档注释用英文，README
-  英文，DEVELOP/AGENTS 中文。
+  英文，DEVELOP/AGENTS/CONTRIBUTING 中文。
 - 公开符号必须有文档注释；错误用 `%w` 包装并保留哨兵；不泄露凭据；context-first。
 - 不引入全局可变状态；不提前抽象；不新增无必要依赖；不修改 `go.mod`/`go.sum`，除非任务明确
   需要且已协调。不无理由改动公开 API / MCP 工具契约 / CLI 退出码。
@@ -146,11 +148,15 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
 - 一个 feature/修复一个 commit，信息带模块名（如 `cli: add ...`、`transfer: ...`、
   `docs: ...`）；不批量混改。不要改写历史、不要动 `.git` 元数据。
 - 未经明确授权**不要 tag、push、release**。发布由负责人打 annotated `vX.Y.Z` tag；
-  `.github/workflows/release.yml` 在 `v*` tag 上跑单测并执行 GoReleaser `release --clean`
-  （`GITHUB_TOKEN`、`contents: write`），只发 GitHub Releases，不接 PyPI/Homebrew 等。
+  `.github/workflows/release.yml` 仅接受合法 semver、annotated 且在 `main` 上可达的 tag，
+  跑单测后执行 GoReleaser `release --clean`（`GITHUB_TOKEN`、`contents: write`），只发
+  GitHub Releases，不接 PyPI/Homebrew 等。CI 见 `.github/workflows/ci.yml`（Ubuntu+macOS
+  矩阵：格式、模块文件、vet、race 测试、构建与冒烟）；不配置真实凭据。
 - 版本通过 `-ldflags "-X github.com/GCS-ZHN/jms-cli.Version=<v>"` 注入，`jms --version` 与
   MCP serverInfo 共用；源码构建默认 `dev`。GoReleaser 配置见 `.goreleaser.yaml`；本地验证用
   `goreleaser check` 与 `goreleaser release --snapshot --clean --skip=publish`（不发布）。
+- 许可证为位于根目录的 MITNC-1.0（`LicenseRef-MITNC-1.0`）；源码分发和发布归档必须保留
+  `LICENSE`，不得删除或改写许可条件。
 - Python 时代的 `scripts/pre-commit`、`scripts/pre-push`、`.flake8`、`skills/` 和
   `.opencode/opencode.jsonc` 已随主线切换移除；Go 发布不依赖它们。
 - 不要提交 `bin/`、`dist/`、覆盖率产物、`config.yaml`、`.env` 或任何真实凭据。

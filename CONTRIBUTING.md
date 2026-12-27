@@ -1,0 +1,166 @@
+# 贡献与维护指南
+
+本文规定 `jms-cli` Go 主线上的开发、评审、发布与维护规则。架构与实现细节见
+[DEVELOP.md](DEVELOP.md)；自动化编码代理还必须遵守 [AGENTS.md](AGENTS.md)；
+真机验收的夹具、门控与命令见 [e2e/README.md](e2e/README.md)。
+
+## 1. 基本原则
+
+- Go 主线（`v1.0.0` 起）只支持 Linux 和 macOS（amd64/arm64），Windows 不在范围
+  内。交互终端必须使用真实 TTY。
+- `main` 始终应可构建、可测试、可发布；不把未完成的实验性改动直接留在主线上。
+- Python v0.2.0 已归档到原有 `v0.1.0`/`v0.2.0` 标签，不再从 `main` 恢复或发布。
+- 优先修复真实问题，保持改动小而完整；不为了抽象而抽象，不引入没有明确用途的依赖。
+- 许可证为 **MIT + NO CLAUDE License (MITNC-1.0)**；许可证与发布约束见第 9 节。
+
+## 2. 分支、提交与 Pull Request
+
+- 非平凡改动使用生命周期短的分支（如 `feat/config-...`、`fix/ssh-...`、`docs/...`），
+  通过 Pull Request 合入 `main`。纯文档或小型维护改动可由维护者直接提交，但必须
+  通过同样的 CI。
+- 外部贡献必须经过维护者评审；涉及公开 API、CLI/MCP 契约、凭据、配置迁移或发布
+  流程的改动要特别说明兼容性与安全影响。
+- 不强制推送 `main`，不改写共享分支历史，不删除或移动已发布标签。合并策略可以使
+  用 merge commit 或 squash，但发布标签必须指向 `main` 历史上的提交。
+- 一个逻辑改动一个提交。提交信息用英文、带模块前缀，例如：
+
+  ```text
+  cli: add mcp command and build version output
+  transfer: retry corrupted chunks after md5 mismatch
+  docs: document config migration limits
+  ```
+
+- PR 描述说明：改了什么、为什么、用户可见行为、测试与验收证据、已知限制。真实
+  测试输出必须脱敏；`SKIP`、未运行和 fake 结果不能写成通过。
+- 行为、配置、CLI/MCP 契约、兼容性或开发流程变化时，同步更新 README、
+  DEVELOP.md、AGENTS.md、相关验收记录与本文档。
+
+## 3. 质量门禁
+
+本地提交前至少运行：
+
+```bash
+gofmt -l .
+go vet ./...
+CI=1 go test ./...
+CI=1 go test -race ./...
+go build -o bin/jms ./cmd/jms
+```
+
+或统一运行 `make check`。`CI=1` 让真实系统钥匙串测试在接触钥匙串前跳过；`e2e`
+包还需要 `JMS_E2E=1`，普通单测不会启动真实服务或加载用户配置。
+
+CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在 `main` 推送、Pull
+Request 和手动触发时运行，矩阵为 `ubuntu-latest` 与 `macos-latest`。每个矩阵任务
+执行：
+
+1. `gofmt` 检查；
+2. `go mod tidy` 后确认 `go.mod`/`go.sum` 无差异；
+3. `go vet ./...`；
+4. `CI=1 go test -race ./...`；
+5. 构建 `bin/jms` 并冒烟 `--version`、`--help`、`mcp --help`。
+
+CI 不配置任何 JumpServer 凭据、真实配置或系统钥匙串权限。真实 JumpServer、PTY、
+rsync 和 stdio MCP 验收由维护者在授权环境单独运行并记录到
+`testdata/acceptance/`；本地 fake 测试只用于协议回归，不是验收证据。
+
+测试规则、钥匙串红线与真实资源隔离要求以 [DEVELOP.md](DEVELOP.md) 和
+[AGENTS.md](AGENTS.md) 为准。任何新增测试都不得依赖用户真实配置、写入真实凭据进入
+仓库/日志，或静默跳过失败。
+
+## 4. 兼容性与变更控制
+
+以下都属于公开契约，修改时需要明确动机、兼容性评估、测试和文档：
+
+- 根包 `github.com/GCS-ZHN/jms-cli`（package `jms`）的导出符号及行为；
+- CLI 命令、参数、退出码、stdout/stderr 语义与目标语法；
+- MCP 工具名、参数 schema、文本结果与错误前缀 `ERROR:`；
+- 配置路径、v1/v2 YAML 结构、凭据后端选择、迁移与安全删除行为；
+- SFTP/ssh-pipe 传输语义及 `auto` 后端的回退/不重试边界。
+
+兼容性规则：
+
+- 遵守语义化版本；破坏性变更只进入新的主版本。Go 的 v2 及以后模块必须使用
+  `/v2`（或更高）模块路径，不能在同一导入路径下静默破坏 API。
+- 可向后兼容的新功能进入次版本；向后兼容的修复进入补丁版本。
+- 废弃接口或行为应先在文档和发布说明中声明，尽可能保留至少一个次版本后再移除。
+- v1 配置必须继续可读；v1 → v2 只能显式迁移，不得静默升级或自动降级。
+  keyring 配置不得回退为 AES 明文/可解密凭据。
+- 不无理由改变全局 `--config`、`JMS_CONFIG`（仅 `mcp`）、后端回退、退出码和
+  MCP 工具契约。
+
+## 5. 依赖、工具链与工作流维护
+
+- Go 版本以 `go.mod` 为准（当前 1.27.5）；CI 使用 `setup-go` 的
+  `go-version-file: go.mod`。升级 Go 要单独提交，并在 Linux/macOS 上通过完整 CI
+  与一次发布快照验证。
+- 只添加必要依赖；使用 `go get module@version` 后运行 `go mod tidy`，同时提交
+  `go.mod`、`go.sum`，在 PR 中说明用途与许可证影响。
+- GitHub Actions 使用明确的已发布主版本标签；GoReleaser 在发布工作流中固定到
+  已验证版本（当前 `v2.20.7`）。升级 Actions/GoReleaser 作为独立维护改动，保留
+  CI 与 `goreleaser check`/snapshot 证据。
+- 不在 CI 中引入需要真实凭据、真实钥匙串或外部个人配置的步骤。新增工作流必须
+  设置最小权限、明确权限范围并避免在 tag 发布中执行任意脚本。
+
+## 6. 评审清单
+
+评审者重点确认：
+
+- 行为是否符合目标，是否覆盖错误、取消、超时、并发和资源关闭；
+- 是否破坏公开契约、配置 v1 读取或安全边界；
+- 是否包含凭据、真实主机信息、日志泄密或未脱敏输出；
+- 测试是否真实、稳定、可重复；是否误把 skip/fake 当作真实验收；
+- 是否更新了文档、验收记录、许可证/依赖说明（如适用）；
+- CI 所需检查是否全部通过，新增工作流是否有最小权限。
+
+## 7. 版本与发布
+
+版本格式为 `vMAJOR.MINOR.PATCH`，必要时使用 `vX.Y.Z-rc.N` 预发布标签。所有正式
+发布使用 annotated tag，且只能从 `main` 上的提交创建：
+
+```bash
+git tag -a v1.0.1 -m "v1.0.1"
+git push origin main
+git push origin v1.0.1
+```
+
+发布工作流（[.github/workflows/release.yml](.github/workflows/release.yml)）
+会验证标签格式、annotated 类型和 `main` 可达性，然后运行单测并由 GoReleaser
+构建 Linux/macOS × amd64/arm64 四个归档与 `checksums.txt`，创建 GitHub Release。
+不发布 PyPI、npm、Homebrew、Scoop 或 WinGet。
+
+发布前检查：
+
+1. `main` 与远端同步、工作树干净，普通单元测试和 race 门禁通过；
+2. 需要真实环境的变更已完成真机验收并写入对应清单，未覆盖项明确记录；
+3. 运行 `goreleaser check` 并通过 `goreleaser release --snapshot --clean --skip=publish`
+   验证归档与版本注入；
+4. 更新 README 发布状态、兼容性/限制和验收记录；
+5. 创建并推送 annotated tag，监控 Release workflow，核对四个归档、
+   `checksums.txt` 和产物内 `jms --version`。
+
+已发布的 tag 不可移动或复用；发现缺陷时发布新的补丁版本，并在发布说明中解释。
+`v0.1.0`/`v0.2.0` 是 Python 历史标签，永久保留为历史。
+
+## 8. 安全与凭据
+
+- 绝不把真实服务器密码、OTP secret、cookie、Bearer token、配置或私钥写入仓库、
+  issue、PR、日志、CI 变量或发布产物。测试只通过环境变量或临时配置提供授权凭据。
+- 真实钥匙串只能在真实 HOME、唯一测试服务和精确 ID 下操作；禁止在临时 HOME 下
+  访问真实系统钥匙串，禁止批量删除或枚举。CI 中必须跳过且不得先接触钥匙串。
+- 安全问题不要公开开 issue；使用仓库的 GitHub Security Advisories 私下报告，
+  并附最小化、脱敏的复现信息。
+- 处理依赖、工作流或发布凭据时遵循最小权限；不提交 `bin/`、`dist/`、
+  `config.yaml`、`.env`、覆盖率产物或任何真实凭据。
+
+## 9. 许可证、文档与长期维护
+
+- 仓库根 [LICENSE](LICENSE) 为 MITNC-1.0（SPDX：
+  `LicenseRef-MITNC-1.0`）。源码分发和发布归档必须保留该许可证；不得删除、替换
+  或弱化其中的许可条件。
+- 除非明确声明，提交的贡献按相同的 MITNC-1.0 条款提供；项目不使用 CLA。
+  新增第三方依赖必须确认其许可证与再分发要求，并在文档或发布说明中如实记录。
+- 维护者负责保持 `main` 绿灯、及时响应安全报告、更新受支持的 Go 版本和工具链，
+  并在每个版本后核对 README 发布状态与验收记录。
+- 文档语言：README 用英文；DEVELOP.md、AGENTS.md、CONTRIBUTING.md 用中文；
+  源码注释和错误文本用英文。新增文档遵循同一分工。

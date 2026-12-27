@@ -1,6 +1,6 @@
 # jms-cli
 
-[![CI](https://github.com/GCS-ZHN/jms-cli/actions/workflows/go.yml/badge.svg)](https://github.com/GCS-ZHN/jms-cli/actions/workflows/go.yml)
+[![CI](https://github.com/GCS-ZHN/jms-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/GCS-ZHN/jms-cli/actions/workflows/ci.yml)
 [![Release](https://github.com/GCS-ZHN/jms-cli/actions/workflows/release.yml/badge.svg)](https://github.com/GCS-ZHN/jms-cli/actions/workflows/release.yml)
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
 
@@ -18,12 +18,10 @@ management platform or daemon, and it does not implement JumpServer admin APIs
 - `jms-cli` is the project name; `jms` is the binary, config name, and Go
   package name.
 
-> **Release status.** This tree contains the Go implementation; the Python
-> v0.2.0 implementation is superseded and archived under the earlier tags.
-> The Go CI/release workflow and GoReleaser configuration are in place and
-> validated locally, but **no Go `v*` tag or GitHub Release has been published
-> yet**. Until the first Go release, build from source; the GitHub Releases
-> and `go install ...@latest` instructions below apply once that tag exists.
+> **Release status.** Go **v1.0.0** is the first Go release and replaces the
+> Python implementation, which is archived under the earlier `v0.1.0` and
+> `v0.2.0` tags. Releases are built from `main` by the GoReleaser workflow and
+> published on GitHub Releases. For unreleased changes, build from source.
 
 ## Features
 
@@ -44,7 +42,7 @@ management platform or daemon, and it does not implement JumpServer admin APIs
 
 Go **1.27.5 or newer** is required to build from source (see `go.mod`).
 
-### GitHub Releases (after the first Go release is published)
+### GitHub Releases
 
 Download the archive for your OS/architecture from
 [GitHub Releases](https://github.com/GCS-ZHN/jms-cli/releases):
@@ -54,17 +52,16 @@ Download the archive for your OS/architecture from
 the binary on your `PATH`.
 
 ```bash
-# Once a Go release exists:
 shasum -a 256 -c checksums.txt --ignore-missing   # verify the downloaded archive
 tar -xzf jms-cli_<version>_darwin_arm64.tar.gz
 sudo mv jms /usr/local/bin/
 ```
 
-### Go install (after the first Go release is published)
+### Go install
 
 ```bash
 go install github.com/GCS-ZHN/jms-cli/cmd/jms@latest
-go install github.com/GCS-ZHN/jms-cli/cmd/jms@v1.0.0   # pin a release (use the published version)
+go install github.com/GCS-ZHN/jms-cli/cmd/jms@v1.0.0   # pin the first Go release
 ```
 
 ### Build from source
@@ -604,10 +601,12 @@ github.com/GCS-ZHN/jms-cli`) for full contracts.
 
 ## Development
 
-See [DEVELOP.md](DEVELOP.md) (Chinese) for the Go architecture, package
-boundaries, credential model, testing rules, and release process. Migration
-records: [docs/go-p0.md](docs/go-p0.md), [docs/go-p1.md](docs/go-p1.md), and
-the acceptance checklists under [testdata/acceptance/](testdata/acceptance/).
+See [CONTRIBUTING.md](CONTRIBUTING.md) (Chinese) for the contributor and
+maintainer workflow, compatibility rules, CI/CD and release policy. See
+[DEVELOP.md](DEVELOP.md) (Chinese) for the Go architecture, package boundaries,
+credential model, testing rules, and release mechanics. Migration records:
+[docs/go-p0.md](docs/go-p0.md), [docs/go-p1.md](docs/go-p1.md), and the
+acceptance checklists under [testdata/acceptance/](testdata/acceptance/).
 
 ```bash
 go build -o bin/jms ./cmd/jms
@@ -624,4 +623,6 @@ HOME.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE), SPDX identifier
+`LicenseRef-MITNC-1.0`. See [LICENSE](LICENSE) for the full terms, including
+the conditions for redistribution and excluded parties.
