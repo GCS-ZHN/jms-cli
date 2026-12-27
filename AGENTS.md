@@ -5,9 +5,11 @@
 个人开发的 `jms` CLI + Go 库 + 本地 MCP server（`jms` = JumpServer 缩写；项目名
 `jms-cli`，规避 JumpServer 官方名称/商标），用于访问
 [JumpServer v4](https://docs.jumpserver.org/zh/v4/) 堡垒机资产：远程执行命令、交互式
-终端、SFTP 文件传输、rsync 上传桥、MCP 工具。
+终端、SFTP 文件传输、rsync 上传桥、可复用 SSH tunnel、当前用户审计快照、MCP 工具。
 
-这是**客户端自动化工具，不是 JumpServer 服务器/管理平台/常驻 daemon**，不实现管理 API。
+这是**客户端自动化工具，不是 JumpServer 服务器/管理平台/JumpServer 常驻服务**，不实现管理 API。
+`jms tunnel` 会在本地按目标启动 owner 进程，并在资产侧临时运行 `jms serve` helper；二者都是
+客户端发起、使用结束即退出的组件，不是 JumpServer 服务端组件或通用 daemon。
 目标语法：`<asset>[@<server>]`，省略 `@server` 用默认服务器。
 
 支持平台：**Linux、macOS**（发布 amd64/arm64）；**Windows 不支持**，不要承诺 Windows
@@ -18,10 +20,19 @@
 - 当前代码树是 Go 实现：P0/P1/P2 已落地（配置/认证/SSH/WS/PTY/SFTP/中继/ssh-pipe/
   公开库/MCP/发布配置与文档）。Go **v1.0.0** 是首个 Go 正式发布版本；CI/CD 已切换为
   Go 工作流，当前许可证为 MITNC-1.0。
+- v1.0.0 之后的主线新增 tunnel（`tunnel up|status|down`、`serve`、`--via tunnel`）与
+  `jms stat`，**尚未随新版本发布**；公开 Go 库与 MCP 工具契约未因此变化。设计与协议见
+  `docs/go-tunnel.md`，真机验收见 `testdata/acceptance/TUNNEL_CHECKLIST.md`。
+- Tunnel/stat 最终审阅树为 clean commit `93a46dc`（`fb69299` + helper ready 顺序修复）；
+  `fb69299` 含 daemon 自身构建校验、实时资产权限 revalidation、status protocol 字段与
+  `--via` help 更新，`TUNNEL_CHECKLIST.md` TUN-12 是在 `fb69299` 上完成的最终真机复审；
+  `93a46dc` 的 helper-ready 修复以 stress/race 测试复核，未重跑真机；更早 `27f72d4` 的
+  TUN-1..TUN-11 仍作为该 revision 的证据保留。
 - Python v0.2.0 源码/测试/工具已从主线移除，只保留在既有标签中作为历史；不要在普通任务里
   恢复或依赖 Python 实现。
-- 迁移记录：`docs/go-p0.md`、`docs/go-p1.md`；验收记录：`testdata/acceptance/CHECKLIST.md`、
-  `P1_CHECKLIST.md`、`P2_CHECKLIST.md`；验收 harness 用法：`e2e/README.md`。
+- 迁移记录：`docs/go-p0.md`、`docs/go-p1.md`；tunnel/stat 实现说明：`docs/go-tunnel.md`；
+  验收记录：`testdata/acceptance/CHECKLIST.md`、`P1_CHECKLIST.md`、`P2_CHECKLIST.md`、
+  `TUNNEL_CHECKLIST.md`；验收 harness 用法：`e2e/README.md`（当前没有 tunnel/stat live 测试）。
 - 架构与实现细节详见 **DEVELOP.md**（中文）；贡献、评审、发布与维护流程详见
   **CONTRIBUTING.md**（中文）；对外 README 为英文。
 
@@ -51,32 +62,78 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   公开门面；不读 stdin、不提示、不打印、不装信号、不改 slog。导出签名不得暴露 internal 类型。
 - `internal/cli/`：Cobra 命令、flag、隐藏 `--config`、交互提示、输出、退出码；不含协议知识。
 - `internal/config/`：路径、YAML v1/v2、AES、钥匙串、迁移、原子写 `0600`。
-- `internal/jumpserver/`：双重登录、MFA、资产、连接 token、HTTP 重试、脱敏。
+- `internal/jumpserver/`：双重登录、MFA、资产、连接 token、HTTP 重试、脱敏；`handoff.go`
+  负责内存 API 会话交接，`audit.go` 提供用户范围只读审计分页，`assets.go` 的
+  `RevalidateAsset` 用已认证 GET 校验实时 `permed_accounts`/`permed_protocols`，权限缺失为
+  `ErrAssetPermission`。
 - `internal/transport/`：`Terminal`/`InteractiveTerminal` 契约、后端注册表、`auto` 序列；
   `ssh/` 与 `ws/` 在 `init` 自注册（CLI 与根包需空白 import）；`internal/console/` 共享
   raw mode/Ctrl+]/SIGWINCH/终端恢复。
 - `internal/transfer/`：并行分块 SFTP 引擎、md5 校验/坏块重试、split-files 合并、chroot、
-  远程中继；`internal/bridge/`：ssh-pipe 单通道 stdio 桥。
+  远程中继；`internal/bridge/`：ssh-pipe 单通道 stdio 桥；两者都有供 tunnel 复用的
+  进程/SFTP 连接缝，直连语义不变。
 - `internal/mcp/`：7 个无状态工具，每次调用重新加载配置/登录/解析资产；stdout 只走 MCP 协议，
   日志走 stderr；
-- `e2e/`：黑盒测试真实 CLI 进程，`JMS_E2E=1` 门控；`testdata/acceptance/`：夹具与验收记录。
+- `internal/buildinfo/`：工具构建身份 `Version`+`Revision`（Go build metadata），tunnel 参与者
+  严格比较；裸 `dev` 无 revision 不可建立身份。
+- `internal/tunnel/rpc/`：有界版本化帧 RPC（`exec`/`pty`/`stdio`/`sftp`）、进程组清理、PTY
+  终端环境白名单；`internal/tunnel/helper/`：资产侧 `jms serve` 与 version-first 启动协议
+  （先在内存发布 ready 状态再写 ready 行、写失败回滚）；
+  `internal/tunnel/runtime/`：本地 owner、owner-only Unix socket、锁、idle/pending open、
+  daemon 自身编译构建校验（`RunDaemon(version)`）、实时权限 revalidation、SSH/helper 链路与
+  direct-tcpip 操作。
+- `internal/stat/`：`jms stat` 的窗口校验、完整分页证明、字段白名单脱敏、摘要/JSON。
+- `e2e/`：黑盒测试真实 CLI 进程，`JMS_E2E=1` 门控；当前**没有** tunnel/stat live 测试；
+  `testdata/acceptance/`：夹具与验收记录（含 `TUNNEL_CHECKLIST.md`）。
 
 ## CLI 契约要点
 
 - 命令：`config add|list|remove|set-default|migrate`、`ls`、`exec`、`login`、`sftp`、
-  `ssh-pipe`、`mcp`；全局 `-l/--log-level`、`-v/--version`、隐藏 `--config PATH`。
+  `ssh-pipe`、`mcp`、`stat [server]`、`tunnel up|status|down`、`serve`；全局
+  `-l/--log-level`、`-v/--version`、隐藏 `--config PATH`。
 - 退出码：0 成功；1 运行/配置/认证/连接错误；2 用法错误；`exec` 与 `ssh-pipe` 透传远端
-  退出码 N。`login` 正常结束/shell 关闭/Ctrl+] 为 0，非 TTY 为 1。
+  退出码 N。`login` 正常结束/shell 关闭/Ctrl+] 为 0，非 TTY 为 1。`stat` 的非法时间/
+  反向窗口/未来上界（逻辑错误）为 1，非法分页参数/时区/未知 flag 为 2，且都在访问配置/
+  网络前失败；认证/API/不完整分页为 1。
 - 后端：`-b auto|ssh|ws`（`websocket` 是 `ws` 别名），`auto` 只在连接建立阶段 SSH→WS
   回退；命令发出后绝不重试/切换/重发。WS 输出是合并流（无独立 stderr），会清理 ANSI/换行。
+- `--via`：只接受 `tunnel`；其他值是用法错误（exit 2）。`exec`/`login` 的 `--via tunnel`
+  不能与显式 `-b/--backend` 组合；tunnel 拥有传输，不重试/重放已开始的操作。当前
+  `exec --help`/`login --help` 已说明冲突与 login 环境来源，`ssh-pipe --help` 已说明
+  `--via tunnel` 须在目标前且不读 MFA 提示。
 - `exec` flag 只在目标前解析；目标后的全部 token（包括 `-` 开头和 `--`）原样作为远端命令。
 - `sftp` 默认 `-j 4`、`--policy full`、`--split-policy seek`、`--chroot ./`、md5 校验开启；
-  方向自动识别（上传/下载/远程中继）；状态写 stderr，成功一行摘要写 stdout。
+  方向自动识别（上传/下载/远程中继）；状态写 stderr，成功一行摘要写 stdout。`--via tunnel`
+  为每个远端端点复用 tunnel，保持并行/分块/md5/重试/chroot 规则；同资产 relay 复用 owner。
 - `ssh-pipe`：jms 选项只在第一个位置参数前解析；`-l` 是资产 flag（全局日志级别放在
-  `ssh-pipe` 之前或用 `--log-level`）；stdout 只承载 rsync 协议字节；不注入 MFA 提示回调。
+  `ssh-pipe` 之前或用 `--log-level`）；`--via tunnel` 必须在目标前；stdout 只承载 rsync
+  协议字节；不注入 MFA 提示回调（首次创建 tunnel 也不弹 MFA，仅用已配置 OTP）。
 - `mcp`：无位置参数；`JMS_CONFIG` 只被 `mcp` 读取，优先级 `--config` > `JMS_CONFIG` > 平台默认；
   `--help` 不启动 server；正常 EOF/取消退出 0。
-- `--version` 输出 `jms version <value>`，值来自根包 `jms.Version`（默认 `dev`）。
+- `--version` 输出 `jms version <value>`，值来自根包 `jms.Version`（默认 `dev`）。Tunnel 还需
+  可验证的源码 revision（`buildinfo`）；裸 `dev` 无 revision 不能建立 tunnel。
+- `tunnel`：`up [flags] <asset>[@<server>]`、`status [target]`、`down [--all] [target]`；`up`
+  的 flag 为 `--account`、`--protocol`（须解析为 ssh）、`--serve-command`（默认 `jms`）、
+  `--sftp-server`（绝对路径）、`--idle-timeout`（默认 30m，0=永不过期）、`--json`；`status`
+  为 `--account`/`--protocol`/`--json`；`down` 为 `--all`/`--account`/`--protocol`。`up`/
+  `status`/`down` 的人类输出与 JSON 字段以实际 `--help`/`internal/cli/tunnel.go` 为准；状态
+  含 daemon/helper/client 版本+revision、`protocol_version`（本地线协议=1）、
+  `helper_protocol_version`（资产 RPC=2）、`compatible`、本地 `pid`、单调 `uptime` 与
+  `uptime_seconds`、资产侧 `serve_pid`/`port`、`active_operations`、`idle_*`、`capabilities`。
+  人类输出 daemon 行 protocol=1、helper 行 protocol=2；状态/`down` 不登录、不建资产会话、
+  不重置 idle；不暴露 token/cookie。
+- `serve`：资产侧 helper（`--listen` 默认 `127.0.0.1:0`、`--protocol` 默认 2、
+  `--sftp-server`、`--max-connections` 默认 16；tunnel 启动时传 64）。只接受 loopback；
+  stdout 只走 announcement→token prompt→ready 启动协议，先宣告 build/protocol/能力、校验
+  通过后才接收私有 token；退出时清理活跃 session/进程组。正常由 owner 启动，不是通用服务。
+- `stat`：`stat [server]`（可带或不带 `@`）；flag `--since`/`--until`/`--timezone`
+  （默认 `Asia/Shanghai`）/`--json`/`--page-size`（默认 1000，1..1000）/`--max-pages`
+  （默认 20，1..10000）。半开窗口 `[since, until)`；省略 since 为时区当天午夜、until 为
+  登录前捕获的当前时间；`since < until <= 捕获时间`。只读当前用户 `/api/v1/terminal/my-sessions/`
+  （`date_start`）与 `/api/v1/audits/my-login-logs/`（`datetime`），不打开资产会话；分页不完整/
+  漂移/失去重叠/超预算返回错误而非 0；JSON 固定白名单脱敏；人类摘要提示审计会话不是底层
+  SSH 认证次数，并把服务端提供的账号/host/资产标签中的控制字符替换后再输出。`jms stat`
+  自己的登录在快照上界之后，不含在窗口内。
 
 ## JumpServer 协议要点（Go 实现）
 
@@ -94,6 +151,27 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
    0.5s），401→`ErrAuth`，其他非 2xx→`*APIError`。
 6. **快速退出竞态**：立即非零退出的远端命令可能丢失 stdout/stderr（KoKo 上游转发尽力而为），
    退出码可靠；不要把它伪装成实现 bug，也不要靠 fake 结果宣称已解决。
+7. **审计端点**：`stat` 只读当前用户 `/api/v1/terminal/my-sessions/`（`date_start`）与
+   `/api/v1/audits/my-login-logs/`（`datetime`），带认证、`display=1`、最新优先
+   （`order=-<字段>`）、limit/offset 分页；页重叠、`count` 漂移、`next`、页预算都要验证，
+   不完整即报错。审计会话不等同底层 SSH 认证次数；创建 tunnel owner 会产生一次平台登录和
+   一条资产 shell 会话，复用操作不应再产生。
+8. **Tunnel 协议与前置**：KoKo 需 `ENABLE_VSCODE_SUPPORT` 与 `ENABLE_LOCAL_PORT_FORWARD`；
+   owner 复用一条 KoKo SSH 连接（一个一次性 token）、在无 PTY 登录 shell 中运行 `jms serve`，
+   每操作开一条 `direct-tcpip` 到资产 loopback helper。helper 先 announce（build/startup
+   protocol/RPC protocol/能力）→ 校验后 owner 才发私有 256-bit token → helper 绑定 loopback
+   并 ready（真实 serve PID/port）。工具构建必须 `Version`+`Revision` 相等、RPC 协议 2、
+   所需能力齐全；本地 CLI/owner 线协议为 1。混版本、旧 Python 实现、不匹配 owner 一律拒绝/
+   不接管（可用同一本地线协议的构建/匹配构建显式 down 或等 idle）；无自动 helper 上传或
+   服务端改动。隐藏 daemon 由 `RunDaemon(buildVersion())` 以自身编译版本计算构建身份；在恢复
+   会话/建立资产链路/绑定 socket 前，要求自身构建等于请求的 owner/helper 构建且 RPC 协议=2，
+   不匹配直接 incompatible readiness 失败（无 API/socket），被替换的 daemon 不能冒充旧构建。
+9. **实时资产权限 revalidation**：每次操作前 owner 调具体 session 的 `RevalidateAsset`，只做
+   已认证 GET（资产搜索 + 详情），要求绑定账号仍在 `permed_accounts`（alias 或 username）
+   且协议仍在 `permed_protocols`（大小写不敏感）；空列表保留 `@INPUT`/`ssh` 回退。
+   `ResolveAsset` 的非空 override 只是回填，不能证明权限。权限撤销返回 `ErrAssetPermission`，
+   owner 映射 `ErrIdentityChanged`，**不**锁存 `auth_expired`；401/认证过期才置
+   `auth_expired`。
 
 ## 凭据与安全红线
 
@@ -115,6 +193,17 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
 - **真实钥匙串红线**：绝不在临时 `HOME` 下调用真实系统钥匙串（macOS 会弹钥匙串对话框）；
   真实测试保留真实 HOME、用临时 `--config` + 唯一测试服务/alias，只清理自己记录过的精确账户；
   CI/无桌面会话时 Skip 且在接触钥匙串前跳过；fake keyring 只测错误分支，不作验收。
+- **Tunnel 凭据/会话红线**：只有创建 owner 时前台登录/MFA；恢复的 API 会话只在内存经继承
+  stdin 私有管道交接，不落盘、不进 argv/env/日志，owner 不重新登录、不持久化密码/token；
+  daemon 以自身编译构建核对请求的 owner/helper 构建与 RPC 协议，不信任父进程提供的身份；
+  每次操作前按实时权限列表校验绑定账号/协议，权限撤销按 `ErrIdentityChanged` 处理而非
+  `auth_expired`；401/过期→`auth_expired`，需重建 owner。helper token 只走 helper shell
+  stdin 与 RPC `HELLO`；
+  本地控制只用 owner-only Unix socket（不建本地 TCP），helper 只绑定 loopback；不转发任意本地
+  环境变量（仅固定终端白名单），sftp-server 不查 `PATH`/不经 shell。状态/错误/日志不含
+  token/cookie。真机验收使用用户真实配置时不复制凭据；临时 helper 路径（如
+  `/tmp/jms-tunnel-e2e-2359`、`/tmp/jms-tunnel-e2e-mismatch`、`/tmp/jms-tunnel-e2e-final`、
+  临时安装到资产 PATH 的 `jms`）是测试产物、不是产品路径，验证后清理。
 - 凭据只通过 `JMS_TEST_*` 环境变量或临时配置进入测试；**绝不写入仓库、提交、argv、日志、
   输出或 shell 历史**；错误和工具结果必须脱敏。测试用非真实占位凭据。
 
@@ -133,15 +222,30 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   真实钥匙串/用户配置。
 - 传输/交互测试：只清理本次生成的精确唯一远端路径；PTY/子进程必须有超时上限并能在失败时
   被杀死；失败/取消路径必须恢复本地终端；不得触碰既有数据或用户生产配置。
+- Tunnel/stat 测试：包级 `internal/tunnel/{rpc,helper,runtime}` 与 `internal/stat`/CLI 测试为
+  离线回归（真实本地 PTY/子进程/Unix socket、本地 fake KoKo 绑定 `127.0.0.1:2222`，端口占用
+  则 skip；fake 会话/httptest 等），**不是验收证据**；当前 `e2e/` 无 tunnel/stat live 测试，
+  不要虚构。真实 tunnel/stat 验收必须用真实 KoKo（开启 VS Code 隧道/本地端口转发）、真实
+  本地 PTY/rsync/文件与匹配构建 helper；固定 `stat` 窗口须在 owner setup 之后包围复用操作，
+  核对分页完整证据，不能拿单次空窗口证明一般正确。记录在 `TUNNEL_CHECKLIST.md`，写明 NOT RUN。
+  重点回归：`internal/jumpserver/revalidate_test.go`（实时权限通过/撤销/空列表回退，
+  ResolveAsset override 非证明）、`internal/tunnel/runtime/daemon_identity_test.go`（daemon
+  自身构建/协议不匹配时无 API/socket）、`runtime_unit_test.go`（权限撤销映射
+  `ErrIdentityChanged` 且不锁存 auth expiry）。测试记录：`fb69299` 上完整 `go test ./...`
+  与 `CI=1 go test -race ./...` 通过（负责人）；`fb69299` 曾暴露 helper ready 顺序竞态，已在
+  `93a46dc` 修复（先发布内存 ready 再写 ready 行、写失败回滚），并以
+  `TestHelperStartupSequenceAndShutdown -count=20` 与 helper race `-count=2` 重测通过
+  （负责人及 docs author 均复核）；仍只是本地回归。
 - 记录到对应的 `testdata/acceptance/*CHECKLIST.md`，并同步 `e2e/README.md`（如命令/门控有变）。
 
 ## 代码风格
 
 - `gofmt` 必须干净；`go vet ./...`；`go test -race ./...`。代码/注释/文档注释用英文，README
-  英文，DEVELOP/AGENTS/CONTRIBUTING 中文。
+  英文，DEVELOP/AGENTS/CONTRIBUTING 与 `docs/go-tunnel.md` 中文；验收清单与 e2e README 英文。
 - 公开符号必须有文档注释；错误用 `%w` 包装并保留哨兵；不泄露凭据；context-first。
 - 不引入全局可变状态；不提前抽象；不新增无必要依赖；不修改 `go.mod`/`go.sum`，除非任务明确
-  需要且已协调。不无理由改动公开 API / MCP 工具契约 / CLI 退出码。
+  需要且已协调。不无理由改动公开 API / MCP 工具契约 / CLI 退出码。Tunnel 与 stat 是 CLI-only，
+  不新增根包或 MCP 导出/工具；不要改动已定的 status JSON 字段/协议版本而不评估兼容性。
 
 ## Git 与发布
 
@@ -155,6 +259,13 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
 - 版本通过 `-ldflags "-X github.com/GCS-ZHN/jms-cli.Version=<v>"` 注入，`jms --version` 与
   MCP serverInfo 共用；源码构建默认 `dev`。GoReleaser 配置见 `.goreleaser.yaml`；本地验证用
   `goreleaser check` 与 `goreleaser release --snapshot --clean --skip=publish`（不发布）。
+- Tunnel 参与者按 `Version`+`Revision` 严格匹配；裸 `dev` 无 revision 不可用于 tunnel。发布
+  产物需保留可验证构建身份；tunnel/stat 当前是 v1.0.0 之后的未发布改动，正式发布前按
+  CONTRIBUTING 决定版本/tag，并核对 README、TUNNEL_CHECKLIST 与发布产物身份。
+- Tunnel/stat 最终审阅树为 clean commit `93a46dc`（`fb69299` 的 helper ready 顺序修复）；
+  TUN-12 真机复审在 `fb69299` 上完成（最新状态/实时权限 revalidation/SFTP/固定窗口
+  stat/down）；`93a46dc` 只以 stress/race 复核 helper ready 顺序。更早 `27f72d4` 的
+  TUN-1..TUN-11 仍作为该 revision 的证据保留。不要把三个提交混为同一提交。
 - 许可证为位于根目录的 MITNC-1.0（`LicenseRef-MITNC-1.0`）；源码分发和发布归档必须保留
   `LICENSE`，不得删除或改写许可条件。
 - Python 时代的 `scripts/pre-commit`、`scripts/pre-push`、`.flake8`、`skills/` 和

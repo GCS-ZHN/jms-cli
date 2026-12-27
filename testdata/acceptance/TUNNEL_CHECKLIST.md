@@ -1,0 +1,215 @@
+# Tunnel and stat acceptance checklist
+
+Independent acceptance for the Go implementation of persistent tunnels and
+audit snapshots:
+
+- `jms tunnel up|status|down` (local owner lifecycle, status, explicit stop);
+- asset-side `jms serve` helper and the version-first startup/RPC handshake;
+- `exec` / `login` / `sftp` / `ssh-pipe` with `--via tunnel`;
+- `jms stat [server]` (user-scoped audit snapshot).
+
+Companion records: [e2e/README.md](../../e2e/README.md) (black-box harness and
+gates), [CHECKLIST.md](CHECKLIST.md) (P0), [P1_CHECKLIST.md](P1_CHECKLIST.md)
+(P1 terminal/transfer), [P2_CHECKLIST.md](P2_CHECKLIST.md) (P2 MCP). Design and
+protocol details are in [docs/go-tunnel.md](../../docs/go-tunnel.md).
+
+**Final reviewed tree is clean commit `93a46dc`** (`fb69299` + the helper
+ready-ordering fix). Earlier runs (TUN-1..TUN-11) were observed on `27f72d4`
+and remain evidence for that revision; TUN-12 is the final real reverification
+on `fb69299`, which adds the daemon self-build check, live asset
+permission-list revalidation, separate status protocol fields and the `--via`
+help updates. `93a46dc` only changes helper ready-state publication order
+(stress/race tested; no live rerun needed). See "Notes and interpretation".
+
+## Purpose and evidence rules
+
+- **Acceptance must use REAL resources**: the real authorized JumpServer/KoKo
+  with the tunnel prerequisites enabled, a real local terminal/PTY, real local
+  rsync and files, and a matching `jms` build on the asset. Local fake Koko /
+  fake JumpServer / in-memory tests in `internal/tunnel/...` and
+  `internal/cli` are **protocol/lifecycle regression only** and are never
+  copied into the results table as acceptance passes.
+- A **SKIP** is BLOCKED/NOT RUN, never PASS. A real failure is recorded
+  (redacted) as FAIL/BLOCKED.
+- The lead ran the real acceptance with the user's authorized installed
+  configuration (`home` server, asset `home_server`) on the build below. No
+  password, OTP secret, cookie, Bearer token or config file was copied into the
+  repository, logs or this record; host/username/account values are redacted
+  here. The docs-core author did not run live commands or modify the remote
+  host; this record transcribes the lead's real runs and saved artifacts.
+- The current e2e harness has **no** `TestLiveTunnel*` or `TestLiveStat*`
+  tests. Package-level tests are regression coverage; see
+  `docs/go-tunnel.md` §7 for their scope.
+
+## Build and environment
+
+| Item | Observed value |
+|---|---|
+| Earlier acceptance build | `27f72d4ebe6cb70a5058b3aff67bb73c275c980c` (runs TUN-1..TUN-11; build reported `dev` + this revision) |
+| Final real reverification build | `fb69299d27d2e8b441a69a89aec81466a7378adc` (clean commit; runs TUN-12; local CLI and asset helper both reported `dev` + this revision) |
+| Final reviewed tree | `93a46dc6c479e8fa95441d8e333c3683519d329f` (`fb69299` + helper ready-ordering fix; stress/race tested, no live rerun) |
+| Local CLI | macOS arm64, built at `27f72d4` and `fb69299` |
+| Asset helper | Linux x86-64, built from the same revision as the local CLI for each live run; same `Version` (`dev`) + `Revision` identity |
+| Protocol layers | local CLI/daemon `protocol_version=1`; helper RPC `helper_protocol_version=2`; helper startup protocol `1` |
+| Capabilities | `exec`, `pty`, `stdio`, `sftp` |
+| KoKo prerequisites | `ENABLE_VSCODE_SUPPORT` and `ENABLE_LOCAL_PORT_FORWARD` enabled on the authorized server (no server-side changes were made by `jms`) |
+| Test target | `home_server@home` (redacted host/account), with real credentials from the user's installed config |
+
+Build identity is version + verifiable revision; a bare `dev` without a
+revision is rejected. The macOS CLI and Linux helper have the same build
+identity even though they are different OS/arch artifacts.
+
+Runs TUN-1..TUN-11 were performed on `27f72d4`. Post-review changes landed in
+`fb69299` (daemon self-build verification, live permission-list revalidation,
+status protocol fields, pending-open idle guarding, `--via` help updates and
+`stat` human-label control-character replacement). TUN-12 re-ran that code end
+to end; where behavior changed, TUN-12 is the decisive evidence. The final
+reviewed tree `93a46dc` adds only the helper ready-ordering fix (publish
+in-process ready state before the ready line, rollback on write failure); it
+was verified by helper stress/race tests and not by rerunning live acceptance
+(the `fb69299` real flow already succeeded). Earlier scenarios not repeated in
+TUN-12 (raw PTY login, rsync upload, mismatch-helper rejection,
+`--idle-timeout 0`, auto-start) remain recorded as evidence for `27f72d4`, not
+as fresh runs of `fb69299`/`93a46dc`.
+
+### Temporary test artifacts (not product paths)
+
+All of the following were **temporary test artifacts**, not distributed or
+installed product paths, and are being removed after verification by the lead:
+
+- `/tmp/jms-tunnel-e2e-2359` — temporary Linux helper launcher on the asset
+  used through `tunnel up --serve-command`; not on `PATH` and not a server
+  installation.
+- `/tmp/jms-tunnel-e2e-mismatch` — temporary helper built with
+  `Version=9.9.9-version-test` for the mismatch-rejection run.
+- `/tmp/jms-tunnel-e2e-final` — temporary matching Linux helper used for the
+  final `fb69299` reverification (TUN-12).
+- `/usr/local/bin/jms` — temporary copy of the matching helper installed as
+  `jms` on the asset login `PATH` for the auto-start test; confirmed absent
+  before installing and being removed after verification.
+- Remote transfer test files under the asset `/tmp` used generated names
+  beginning `jms-tunnel-rsync-`, `jms-tunnel-sftp-` and `jms-final-`. TUN-5
+  and TUN-6 record exact cleanup; for TUN-6 only the `.r1` and `.r2` files were
+  remote (`.down`/`.relaydown` were local download targets). Local `/tmp/jms-*`
+  logs/artifacts from these runs are temporary test artifacts only.
+
+No automatic helper upload or server configuration change is implemented or
+claimed.
+
+## Results
+
+Status values: **PASS** (real run, criteria met), **FAIL** (real run, criteria
+not met), **BLOCKED** (prerequisite/environment prevented a real run), **NOT
+RUN** (pending). Values such as PIDs, ports and timings are observations from
+one run, not fixed constants; each owner creation has new values. Unless noted,
+TUN-1..TUN-11 were observed on `27f72d4`; TUN-12 was observed on final
+reviewed `fb69299`.
+
+| ID | Item | Status | Redacted evidence / notes |
+|---|---|---|---|
+| TUN-1 | Pre-created helper: `jms tunnel up home_server@home --serve-command /tmp/jms-tunnel-e2e-2359 --json` | **PASS (lead real run, 2026-12-28)** | Same build `dev` + revision `27f72d4...`; command returned in **1.568 s** with `state: "ready"`, `link: "up"`, `auth: "valid"`, `compatible: true`. Status observed daemon/helper/client versions `dev` with matching revision; local daemon `protocol_version=1` and asset RPC protocol `2` (status now exposes both separately as `protocol_version`/`helper_protocol_version`); capabilities all four. An earlier run observed local daemon PID 28402, asset helper PID 2555744, asset loopback port 35435; later idle=0 run observed different values (see TUN-9). |
+| TUN-2 | Reuse for independent `exec --via tunnel` processes | **PASS (lead real run)** | Two separate CLI processes used the existing owner without a new login. One returned the expected hostname/command output; another exercised separate stdout/stderr delivery; a remote command exiting `7` propagated exit status `7`. Operations did not replay or fall back. |
+| TUN-3 | Fixed-window `jms stat` around two reused exec operations | **PASS (lead real run)** | The two fixed-window reuse probes wrote `window-command-1`/`window-command-2`. Window `[2026-12-28T00:09:13+08:00, 2026-12-28T00:09:18+08:00)`; `snapshot_at=2026-12-28T00:09:18.068522+08:00` (captured before this command's own login at `00:09:18.106+08:00`). Sanitized JSON: `scope: "current_user"`, `sessions: []`, `logins: []`, summary totals both **0**. Pagination evidence: `/api/v1/terminal/my-sessions/` page returned 460 / historical count 460, oldest `2026-08-01T14:31:59+08:00`; `/api/v1/audits/my-login-logs/` returned 764 / historical count 764, oldest `2026-08-01T14:31:03+08:00`; both `boundary_complete: true`, `completion: "crossed_since"`, duplicate IDs 0. Query returned real records to cross `since` and still reported zero records inside the window. Owner setup happened outside this window (setup creates one asset shell session; see Notes). |
+| TUN-4 | Real local PTY `login --via tunnel` | **PASS (lead real run)** | Real local PTY invoked `login --via tunnel`. Remote observed `TERM=xterm-256color`, `COLORTERM=truecolor`, `tput colors` = `256`, and raw truecolor SGR `\x1b[38;2;1;2;3mJMSRGB\x1b[0m` (preserved bytes). Initial `stty size` = `30 100`; after local resize, remote `stty size` = `44 132` and the resized marker command completed. Ctrl+] exited with status **0** and the local terminal was restored. |
+| TUN-5 | rsync upload through `jms ssh-pipe --via tunnel` | **PASS (lead real run)** | rsync uploaded a generated file `jms-tunnel-rsync-000934-28511.txt` via the tunnel; child exit 0, rsync reported `sent 181 bytes  received 35 bytes`, remote sha256 matched the local file, and the exact remote file was removed. stdout remained protocol-only; no stderr output was observed. |
+| TUN-6 | SFTP upload / download / same-asset relay via `--via tunnel` | **PASS (lead real run)** | Upload, download, relay and relay-download of an 8192-byte random file all completed with MD5 match `08d4eb4075caa75d3a36e1754253e5e1` on both sides and `cmp` OK locally. Transfer summaries: upload/download/relay each 1 file, 8192 bytes, 4 workers; verification rounds passed. The exact remote files were `/tmp/jms-tunnel-sftp-000939-28538.r1` (upload) and `/tmp/jms-tunnel-sftp-000939-28538.r2` (relay); those remote files were cleaned by exact path. `.down` and `.relaydown` were local download destination files, not remote files. Same-asset relay only; cross-server relay is NOT RUN. |
+| TUN-7 | Mismatched helper rejection | **PASS (lead real run)** | A helper built from the same source with `Version=9.9.9-version-test` and installed at temporary `/tmp/jms-tunnel-e2e-mismatch` was rejected with exit **1** and a helper build mismatch error; no live owner was created (the owner never reported ready; the RPC token was not accepted). No mismatched owner was reused or taken over. |
+| TUN-8 | `--idle-timeout 0` and clean `tunnel down` | **PASS (lead real run)** | `tunnel up ... --idle-timeout 0 --json` reported `state: "ready"`, `idle_disabled: true`, `idle_timeout: "never"`, `idle_for: "0s"`, `active_operations: 0`, capabilities all four, daemon/helper/client revision `27f72d4...`, `compatible: true`. Observed daemon PID **28681**, helper PID **2557665**, asset port **33985** for this run (not fixed values). The subsequent `tunnel down` stopped the owner cleanly. |
+| TUN-9 | Auto-start helper installed as `jms` on asset `PATH` | **PASS (lead real run)** | With no live owner and the matching helper temporarily installed as `/usr/local/bin/jms` (confirmed absent before install), the first independent `exec --via tunnel` logged in once (stderr had exactly one `Authenticating to JumpServer` line), started the owner/helper, printed `auto-start-ok`, and exited 0. A second independent `exec --via tunnel` produced `auto-reuse-ok`, exited 0, and wrote **zero** stderr lines (no login). The temporary `/usr/local/bin/jms` install is being removed after verification. This validates auto-start only for a matching helper named `jms` on the asset login `PATH` (on `27f72d4`; not re-run on `fb69299`). |
+| TUN-10 | Secret hygiene / isolation | **PASS (observed/reviewed in real runs)** | Real credentials were supplied only through the user's installed configuration; no credential was copied into the repository, acceptance artifacts, command output or this record. Status displayed no tokens/cookies. Remote cleanup used exact generated paths only. Temporary paths `/tmp/jms-tunnel-e2e-2359`, `/tmp/jms-tunnel-e2e-mismatch`, `/tmp/jms-tunnel-e2e-final` and `/usr/local/bin/jms` are described above and being removed by the lead after verification. |
+| TUN-11 | Local automated regression (NOT acceptance evidence) | **PASS (offline, not acceptance)** | Earlier docs-author run on `27f72d4`: `CI=1 go test ./internal/tunnel/... -count=1` → `helper` ok 2.552s, `rpc` ok 3.564s, `runtime` ok 6.553s; `CI=1 go test ./internal/stat ./internal/cli -run <targeted stat/CLI regex> -count=1` → both ok; `CI=1 go test ./e2e -count=1` inert ok 0.377s; `JMS_E2E=1 go test ./e2e -run '^TestFake' -count=1` ok 3.357s (existing P0/P1/P2 fake harness, no tunnel/stat tests). Safe no-network CLI exit checks matched the docs: bad `stat` timestamp exit 1, bad `--page-size` exit 2, unsupported `--via` and `--via tunnel -b ssh` exit 2, `tunnel up`/`down` missing arguments exit 2. On clean `fb69299`, docs author's full `CI=1 go test ./... -count=1` exposed a real helper ready-ordering race in `TestHelperStartupSequenceAndShutdown` (`Server.Ready()` false immediately after the ready line; helper wrote the ready line before publishing `ready`/`isReady`); a subsequent full run passed. This was fixed in **`93a46dc`**: helper now publishes in-process ready state before writing the ready JSON line and rolls back on write failure. Docs author reran on `93a46dc`: `CI=1 go test ./internal/tunnel/helper -run '^TestHelperStartupSequenceAndShutdown$' -count=20` ok (8.226s) and `CI=1 go test -race ./internal/tunnel/helper -count=2` ok (6.207s). Docs author also ran `CI=1 go test -race ./internal/tunnel/... ./internal/stat ./internal/cli -count=1` during final verification → helper 3.792s, rpc 4.694s, runtime 10.604s, stat 1.118s, cli 11.369s all ok. Lead reports full `go test ./...` and `CI=1 go test -race ./...` pass at `fb69299`, and helper stress/race pass after `93a46dc`. Coverage includes framing, version/capability/token rejection, real local PTY/process cleanup, real daemon+Unix socket lifecycle/idle/revalidation, stat pagination/error/redaction, and CLI flag/exit behavior; `revalidate_test.go`/`daemon_identity_test.go` add live-permission/self-build regression; `ssh_e2e_test.go` binds loopback `:2222` for a local fake KoKo and skips if unavailable. No e2e live tunnel/stat test exists. These results are regression only and are not substituted for TUN-1..TUN-10/TUN-12. |
+| TUN-12 | Final real reverification (build `fb69299`; final reviewed tree `93a46dc`) | **PASS (lead real run, 2026-12-28)** | Build `fb69299d27d2e8b441a69a89aec81466a7378adc`; local CLI and asset helper both `dev` + same revision. Final reviewed tree `93a46dc` adds only the helper ready-ordering fix (stress/race tested; no live rerun needed). With matching helper at temporary `/tmp/jms-tunnel-e2e-final`, `tunnel up ... --json` reported `state: "ready"`, `link: "up"`, `auth: "valid"`, `compatible: true`, all three version/revision fields `dev` + `fb69299...`, `protocol_version: 1`, `helper_protocol_version: 2`, daemon PID **34945**, helper PID **2571497**, asset port **34659**, `idle_timeout: "30m"`, capabilities all four. Reused `exec --via tunnel` returned `final-revalidation-ok` with exit **0**; this exercised the new live permission-list revalidation against the real JumpServer. SFTP upload/download of 17 bytes matched MD5 `53a2d9477d1f2b76e1cad36880406cd8` on both sides and local `cmp` OK (generated remote path `/tmp/jms-final-002313-34977.remote`; local `.down` destination). Fixed-window `stat` around another reuse exec: `[2026-12-28T00:23:14+08:00, 2026-12-28T00:23:16+08:00)`, `snapshot_at=2026-12-28T00:23:16.651285+08:00` (own login at `00:23:16.703+08:00`), `sessions: []`, `logins: []`, totals **0**; `/api/v1/terminal/my-sessions/` returned 464 / historical 464, oldest `2026-08-01T14:31:59+08:00`; `/api/v1/audits/my-login-logs/` returned 774 / historical 774, oldest `2026-08-01T14:31:03+08:00`; both `boundary_complete: true`, `completion: "crossed_since"`, duplicate IDs 0. `tunnel down` then succeeded. Temporary helper `/tmp/jms-tunnel-e2e-final` is being removed after verification. |
+
+## Notes and interpretation
+
+- **Final reviewed tree vs earlier runs:** TUN-1..TUN-11 were observed on
+  `27f72d4`. `fb69299` adds the daemon self-build identity check, live
+  `permed_accounts`/`permed_protocols` revalidation, separate
+  `protocol_version`/`helper_protocol_version` status fields and `--via` help
+  updates, pending-open idle guarding, and control-character replacement in
+  `stat` human labels. TUN-12 is the final real reverification, run on
+  `fb69299`. The final reviewed tree `93a46dc` adds only the helper
+  ready-ordering fix (publish in-process ready state before the ready line,
+  rollback on write failure), verified by helper stress/race tests; no live
+  rerun was needed because the `fb69299` real flow already succeeded. TUN-1..
+  TUN-11 remain evidence for `27f72d4` and must not be described as fresh runs
+  of `fb69299`/`93a46dc`.
+- **Why `stat` zeroes are meaningful here:** both fixed windows were placed
+  around reused `exec` operations, after owner creation. In TUN-3 the audit
+  query returned historical pages (460 sessions, 764 logins; completed by
+  crossing `since`) while the window itself contained zero asset sessions and
+  zero platform logins; in TUN-12 the same held with 464 sessions/774 logins.
+  In both runs the command's own login occurred after `snapshot_at`. This is a
+  measurement of those windows, not a general proof that `stat` or session
+  reuse can never fail; see the NOT RUN items below. Creating a tunnel owner
+  itself creates one platform login and one asset shell session.
+- **PTY environment:** `TERM=xterm-256color` and `COLORTERM=truecolor` reflect
+  the real local terminal that was forwarded through the allowlist; a `dumb`
+  or missing local TERM falls back to `xterm-256color` and strips color
+  advertising. Arbitrary variables and `PATH` are not forwarded.
+- **Auto-start scope:** only tested on `27f72d4` with the helper named `jms` on
+  the asset login `PATH`. The pre-created custom-path flow uses
+  `tunnel up --serve-command PATH`; no automatic upload or server change is
+  claimed. TUN-12 used the pre-created custom helper path.
+- **SFTP semantics:** tunnel SFTP runs the asset's trusted system
+  `sftp-server` (or the absolute `--sftp-server` override) and bridges raw SFTP
+  bytes; filesystem permissions/audit may differ from native KoKo SFTP, while
+  chroot rules (`./`, `/`, prefix) are unchanged. The tested system was Linux;
+  fixed candidate paths are probed without `PATH`.
+- **Status protocol fields:** `protocol_version` is the local CLI/daemon
+  protocol (`1`); `helper_protocol_version` is the asset RPC protocol (`2`).
+  TUN-12 status JSON explicitly shows both fields, and the human helper line
+  prints `protocol=2` (daemon line `protocol=1`). The earlier saved idle=0
+  JSON was captured before the separate `helper_protocol_version` display
+  field was added. PIDs/ports in the saved artifacts are observations, not
+  stable identifiers.
+- **Self-build and live permission checks:** TUN-12 exercised the new
+  permission-list revalidation on every reused operation against the real
+  JumpServer (current permission lists granted the bound account/protocol).
+  The daemon self-build mismatch and revoked-permission rejection paths are
+  covered by local tests (`daemon_identity_test.go`,
+  `revalidate_test.go`, `runtime_unit_test.go`); see NOT RUN for what was not
+  exercised live.
+
+## NOT RUN / limitations
+
+The following were **not** separately verified against real resources and must
+not be claimed as live-accepted:
+
+- Cross-server `sftp --via tunnel` relay between two real JumpServer-managed
+  assets (only one authorized asset/server was available). Same-asset relay
+  passed (TUN-6).
+- Linux **local CLI** and real desktop GUI terminal behavior; the live runs
+  used macOS arm64 local CLI. The asset was Linux and its helper PTY was
+  exercised through TUN-4.
+- `auth_expired` after a real 401/session expiry and whether operations are
+  rejected with the documented restart-required state; covered by local
+  runtime tests only.
+- **Live revoked asset permission** (account/protocol removed from
+  `permed_accounts`/`permed_protocols` after owner creation -> `ErrIdentityChanged`,
+  not auth expiry); TUN-12 verified live permission lists while valid, and
+  local tests cover rejection.
+- **Swapped daemon binary** failing its own-build identity check against a real
+  parent/asset; the rejection path is covered by
+  `internal/tunnel/runtime/daemon_identity_test.go` (no API/socket touched),
+  not by a live binary-swap test.
+- Natural expiry after the default 30-minute idle timeout, and `tunnel down
+  --all` with live Python tunnel owners present; `--idle-timeout 0` and
+  explicit `down` passed, and Go-only `--all` behavior is covered by local
+  tests.
+- `ssh-pipe --via tunnel` creating a brand-new owner against an interactive-MFA
+  server (no OTP secret) and all `--via tunnel` commands auto-starting with
+  custom helper paths; auto-start was verified for `exec --via tunnel` only
+  with `jms` on asset `PATH` (TUN-9, on `27f72d4`).
+- Raw PTY login, rsync upload, mismatch-helper rejection, `--idle-timeout 0`
+  and auto-start were not re-run on `fb69299`/`93a46dc`; their `27f72d4`
+  evidence (TUN-4, TUN-5, TUN-7, TUN-8, TUN-9) remains valid for that revision,
+  while TUN-12 covers `fb69299` readiness, reused exec/SFTP/stat/down and live
+  permission-list revalidation.
+- Multi-page/window `stat` snapshots on real audit data with many pages,
+  real incomplete-pagination error paths, and unknown-status records; local
+  `internal/stat` tests cover these. Both live `stat` runs read complete pages
+  but the requested windows were empty.
+- `jms stat` standalone proof that no asset session was opened; the statement
+  rests on code inspection (audit-only API calls, no asset resolution) and the
+  observed window result.
