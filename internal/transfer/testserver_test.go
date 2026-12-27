@@ -5,9 +5,13 @@ package transfer
 // The server speaks the real SSH protocol (x/crypto/ssh) and the real SFTP
 // protocol (github.com/pkg/sftp server) against a real temporary directory.
 // Remote shell commands (md5sum, dd, stat, cat, rm) run through a real
-// /bin/sh against real files; the test binary doubles as a small helper
-// implementing the GNU coreutils subset the verification/merge commands use
-// (so the suite is portable to hosts without GNU coreutils, such as macOS).
+// /bin/sh against real files. For speed, shims execute the host's compatible
+// GNU tools when present (md5sum, cat, rm everywhere; dd and stat on Linux).
+// When the host lacks a compatible tool (for example BSD dd/stat on macOS),
+// the test binary doubles as a small helper implementing the GNU coreutils
+// subset the verification/merge commands use. This keeps the suite portable
+// to hosts without GNU coreutils without spawning a race-instrumented test
+// binary for every common command.
 //
 // Faults for retry tests are injected through the engine's test-only
 // corruption hook after real SFTP writes; SFTP itself is never faked.
@@ -344,13 +348,54 @@ func (s *testSSHServer) binDir(t *testing.T, names ...string) string {
 	t.Helper()
 	dir := t.TempDir()
 	for _, name := range names {
-		script := "#!/bin/sh\nJMS_TRANSFER_HELPER=" + name + " exec \"$JMS_TRANSFER_TESTBIN\" \"$@\"\n"
+		var script string
+		if target := hostTool(name); target != "" {
+			script = "#!/bin/sh\nexec \"" + target + "\" \"$@\"\n"
+		} else {
+			script = "#!/bin/sh\nJMS_TRANSFER_HELPER=" + name + " exec \"$JMS_TRANSFER_TESTBIN\" \"$@\"\n"
+		}
 		p := filepath.Join(dir, name)
 		if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
 			t.Fatalf("write shim %s: %v", name, err)
 		}
 	}
 	return dir
+}
+
+// hostToolCache maps a command name to a usable absolute host executable path,
+// or "" when the test helper must emulate it.
+var hostToolCache sync.Map
+
+// hostTool reports an absolute host executable that implements the GNU
+// behavior the verification/merge commands rely on, or "" to use the helper.
+func hostTool(name string) string {
+	if v, ok := hostToolCache.Load(name); ok {
+		return v.(string)
+	}
+	target := ""
+	if p, err := exec.LookPath(name); err == nil {
+		switch name {
+		case "dd":
+			// BSD dd (macOS) rejects GNU iflag=skip_bytes,count_bytes.
+			cmd := exec.Command(p, "if=/dev/null", "bs=1M", "iflag=skip_bytes,count_bytes", "skip=0", "count=0", "status=none")
+			cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
+			if cmd.Run() == nil {
+				target = p
+			}
+		case "stat":
+			// BSD stat (macOS) rejects -c %s.
+			cmd := exec.Command(p, "-c", "%s", "/dev/null")
+			cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
+			if cmd.Run() == nil {
+				target = p
+			}
+		default:
+			// md5sum, cat and rm behave compatibly on Linux and macOS.
+			target = p
+		}
+	}
+	hostToolCache.Store(name, target)
+	return target
 }
 
 func (s *testSSHServer) setExecPath(path string) {

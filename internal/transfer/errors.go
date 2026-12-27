@@ -96,14 +96,23 @@ type NotFoundError struct {
 	Path   string
 	Remote bool
 	Err    error
+	// Label optionally overrides the default noun in Error() ("remote path"
+	// for remote misses, "local path" for local ones). Relay uses
+	// "Source path" to match Python's "Source path not found" message.
+	Label string
 }
 
 // Error implements error.
 func (e *NotFoundError) Error() string {
-	if e.Remote {
-		return fmt.Sprintf("transfer: remote path not found: %s", e.Path)
+	label := e.Label
+	if label == "" {
+		if e.Remote {
+			label = "remote path"
+		} else {
+			label = "local path"
+		}
 	}
-	return fmt.Sprintf("transfer: local path not found: %s", e.Path)
+	return fmt.Sprintf("transfer: %s not found: %s", label, e.Path)
 }
 
 // Unwrap exposes the underlying error when one is known.
