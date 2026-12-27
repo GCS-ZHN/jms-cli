@@ -207,27 +207,28 @@ func TestProductionSftpAndSSHPipeWiring(t *testing.T) {
 	}
 	session := &tokenRefusingSession{}
 
-	run := func(args ...string) (code int, stdout, stderr string, mfaProvided bool) {
+	run := func(args ...string) (code int, stdout, stderr string, mfaProvided bool, loginCount int) {
 		var outBuf, errBuf bytes.Buffer
 		deps := cli.DefaultDeps()
 		deps.Stdin = strings.NewReader("")
 		deps.StdinFile = nil
 		deps.Stdout = &outBuf
 		deps.Stderr = &errBuf
-		// Only Login and signals are faked; RunDirect, Dial and RelayBridge
-		// keep their production defaults.
+		// Only Login and signals are faked; RunDirect, RunRelay, Dial and
+		// RelayBridge keep their production defaults.
 		deps.Login = func(_ context.Context, _ config.Server, opts jumpserver.LoginOptions) (jumpserver.Session, error) {
 			mfaProvided = opts.MFA != nil
+			loginCount++
 			return session, nil
 		}
 		deps.NotifySignals = func() (<-chan os.Signal, func()) { return nil, func() {} }
 		code = cli.Run(context.Background(), args, deps)
-		return code, outBuf.String(), errBuf.String(), mfaProvided
+		return code, outBuf.String(), errBuf.String(), mfaProvided, loginCount
 	}
 
 	t.Run("sftp_reaches_transfer_engine_and_ssh_dial", func(t *testing.T) {
 		session.tokenCalls = 0
-		code, stdout, stderr, mfaProvided := run(
+		code, stdout, stderr, mfaProvided, loginCount := run(
 			"sftp", "--config", configPath, localFile, "web-01@fake:/remote/local.bin")
 		if code != cli.ExitRuntime {
 			t.Fatalf("exit code = %d, want %d\nstdout:\n%s\nstderr:\n%s", code, cli.ExitRuntime, stdout, stderr)
@@ -250,14 +251,55 @@ func TestProductionSftpAndSSHPipeWiring(t *testing.T) {
 		if !mfaProvided {
 			t.Error("sftp login was not given the normal MFA prompt callback")
 		}
+		if loginCount != 1 {
+			t.Errorf("sftp login count = %d, want 1", loginCount)
+		}
 		if session.tokenCalls == 0 {
 			t.Error("sftp never attempted to create a connection token")
 		}
 	})
 
+	t.Run("sftp_relay_reaches_transfer_relay_and_ssh_dial", func(t *testing.T) {
+		session.tokenCalls = 0
+		code, stdout, stderr, mfaProvided, loginCount := run(
+			"sftp", "--config", configPath, "web-01@fake:/data/src.bin", "web-02@fake:/backup/dst.bin")
+		if code != cli.ExitRuntime {
+			t.Fatalf("exit code = %d, want %d\nstdout:\n%s\nstderr:\n%s", code, cli.ExitRuntime, stdout, stderr)
+		}
+		if stdout != "" {
+			t.Errorf("failed sftp relay wrote to stdout: %q", stdout)
+		}
+		if !strings.Contains(stderr, "Error:") {
+			t.Errorf("stderr missing the Error line:\n%s", stderr)
+		}
+		if !strings.Contains(stderr, "sftp relay:") {
+			t.Errorf("relay engine failure was not wrapped as an sftp relay error:\n%s", stderr)
+		}
+		if !strings.Contains(stderr, "connection token failed") {
+			t.Errorf("sftp relay did not reach the real relay engine/SSH dial (no token failure):\n%s", stderr)
+		}
+		lower := strings.ToLower(stderr)
+		for _, bad := range []string{"not implemented", "not supported", "unsupported", "unknown backend", "no backend available"} {
+			if strings.Contains(lower, bad) {
+				t.Errorf("unexpected production relay error %q:\n%s", bad, stderr)
+			}
+		}
+		if !mfaProvided {
+			t.Error("sftp relay login was not given the normal MFA prompt callback")
+		}
+		// Both endpoints are resolved and authenticated independently before the
+		// relay engine starts.
+		if loginCount != 2 {
+			t.Errorf("sftp relay login count = %d, want 2 (source and destination)", loginCount)
+		}
+		if session.tokenCalls == 0 {
+			t.Error("sftp relay never attempted to create a connection token")
+		}
+	})
+
 	t.Run("ssh_pipe_reaches_ssh_dial_without_mfa_prompt", func(t *testing.T) {
 		session.tokenCalls = 0
-		code, stdout, stderr, mfaProvided := run(
+		code, stdout, stderr, mfaProvided, loginCount := run(
 			"ssh-pipe", "--config", configPath, "-l", "web-01", "fake", "echo", "hi")
 		if code != cli.ExitRuntime {
 			t.Fatalf("exit code = %d, want %d\nstdout:\n%s\nstderr:\n%s", code, cli.ExitRuntime, stdout, stderr)
@@ -276,6 +318,9 @@ func TestProductionSftpAndSSHPipeWiring(t *testing.T) {
 		}
 		if mfaProvided {
 			t.Error("ssh-pipe login was given an MFA prompt callback; stdin must stay protocol-only")
+		}
+		if loginCount != 1 {
+			t.Errorf("ssh-pipe login count = %d, want 1", loginCount)
 		}
 		if session.tokenCalls == 0 {
 			t.Error("ssh-pipe never attempted to create a connection token")

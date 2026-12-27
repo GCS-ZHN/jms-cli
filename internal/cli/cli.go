@@ -69,6 +69,9 @@ type Deps struct {
 	// RunDirect executes a direct local<->remote SFTP transfer for the sftp
 	// command. Defaults to transfer.Direct (production SSHConnector).
 	RunDirect func(ctx context.Context, session jumpserver.Session, asset jumpserver.Asset, spec transfer.TransferSpec, opts transfer.Options) (transfer.Summary, error)
+	// RunRelay executes a remote-to-remote SFTP relay between two resolved
+	// endpoints for the sftp command. Defaults to transfer.Relay.
+	RunRelay func(ctx context.Context, srcSession jumpserver.Session, srcAsset jumpserver.Asset, dstSession jumpserver.Session, dstAsset jumpserver.Asset, spec transfer.RelaySpec, opts transfer.Options) (transfer.Summary, error)
 	// Dial opens the raw authenticated SSH connection used by ssh-pipe.
 	// Defaults to dialSSH, which calls internal/transport/ssh.Dial and adapts
 	// *ssh.Conn to SSHConn. Tests inject a fake to observe Close.
@@ -90,6 +93,7 @@ func DefaultDeps() Deps {
 		OpenStore:     config.Open,
 		NotifySignals: notifyTerminationSignals,
 		RunDirect:     transfer.Direct,
+		RunRelay:      transfer.Relay,
 		Dial:          dialSSH,
 		RelayBridge:   bridge.Relay,
 	}
@@ -122,6 +126,9 @@ func (d Deps) withDefaults() Deps {
 	}
 	if d.RunDirect == nil {
 		d.RunDirect = transfer.Direct
+	}
+	if d.RunRelay == nil {
+		d.RunRelay = transfer.Relay
 	}
 	if d.Dial == nil {
 		d.Dial = dialSSH

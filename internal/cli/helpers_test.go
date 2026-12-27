@@ -285,6 +285,16 @@ type directCall struct {
 	opts    transfer.Options
 }
 
+// relayTransferCall records one injected transfer.Relay invocation.
+type relayTransferCall struct {
+	srcSession jumpserver.Session
+	srcAsset   jumpserver.Asset
+	dstSession jumpserver.Session
+	dstAsset   jumpserver.Asset
+	spec       transfer.RelaySpec
+	opts       transfer.Options
+}
+
 // dialCall records one injected ssh-pipe Dial invocation.
 type dialCall struct {
 	session jumpserver.Session
@@ -331,6 +341,12 @@ type testHarness struct {
 	signalCh chan os.Signal
 	// sftp injection.
 	runDirect func(ctx context.Context, session jumpserver.Session, asset jumpserver.Asset, spec transfer.TransferSpec, opts transfer.Options) (transfer.Summary, error)
+	runRelay  func(ctx context.Context, srcSession jumpserver.Session, srcAsset jumpserver.Asset, dstSession jumpserver.Session, dstAsset jumpserver.Asset, spec transfer.RelaySpec, opts transfer.Options) (transfer.Summary, error)
+	// sessionByServer overrides the session returned by Login for a server
+	// alias, so relay tests can give each endpoint a distinct session.
+	sessionByServer map[string]*fakeSession
+	// loginErrByServer makes Login fail for specific server aliases.
+	loginErrByServer map[string]error
 	// ssh-pipe injection.
 	dialFn  func(ctx context.Context, session jumpserver.Session, asset jumpserver.Asset, opts transportssh.DialOptions) (SSHConn, error)
 	dialErr error
@@ -351,6 +367,7 @@ type testHarness struct {
 	signalRegistrations  int
 	signalStops          int
 	directCalls          []directCall
+	relayTransferCalls   []relayTransferCall
 	dialCalls            []dialCall
 	relayCalls           []relayCall
 }
@@ -385,6 +402,10 @@ func (h *testHarness) deps() Deps {
 			h.loginCalls++
 			h.loginServers = append(h.loginServers, server)
 			h.lastLoginOpts = opts
+			session := h.session
+			if override, ok := h.sessionByServer[server.Name]; ok && override != nil {
+				session = override
+			}
 			if _, statErr := os.Stat(h.configPath); statErr == nil {
 				h.configExistedAtLogin = true
 			}
@@ -404,10 +425,13 @@ func (h *testHarness) deps() Deps {
 					return nil, &jumpserver.AuthError{Op: "MFA", Message: "MFA failed: invalid verification code"}
 				}
 			}
+			if err, ok := h.loginErrByServer[server.Name]; ok && err != nil {
+				return nil, err
+			}
 			if h.loginErr != nil {
 				return nil, h.loginErr
 			}
-			return h.session, nil
+			return session, nil
 		},
 		OpenBackend: func(ctx context.Context, backend string, session jumpserver.Session, asset jumpserver.Asset) (transport.Terminal, error) {
 			h.openCalls++
@@ -446,6 +470,26 @@ func (h *testHarness) deps() Deps {
 				Tasks:      1,
 				Workers:    opts.Workers,
 				TotalBytes: 42,
+			}, nil
+		},
+		RunRelay: func(ctx context.Context, srcSession jumpserver.Session, srcAsset jumpserver.Asset, dstSession jumpserver.Session, dstAsset jumpserver.Asset, spec transfer.RelaySpec, opts transfer.Options) (transfer.Summary, error) {
+			h.relayTransferCalls = append(h.relayTransferCalls, relayTransferCall{
+				srcSession: srcSession,
+				srcAsset:   srcAsset,
+				dstSession: dstSession,
+				dstAsset:   dstAsset,
+				spec:       spec,
+				opts:       opts,
+			})
+			if h.runRelay != nil {
+				return h.runRelay(ctx, srcSession, srcAsset, dstSession, dstAsset, spec, opts)
+			}
+			return transfer.Summary{
+				Direction:  "relay",
+				Files:      1,
+				Tasks:      1,
+				Workers:    opts.Workers,
+				TotalBytes: 77,
 			}, nil
 		},
 		Dial: func(ctx context.Context, session jumpserver.Session, asset jumpserver.Asset, opts transportssh.DialOptions) (SSHConn, error) {

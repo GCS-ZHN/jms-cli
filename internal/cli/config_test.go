@@ -932,9 +932,16 @@ func TestHelpAndUsage(t *testing.T) {
 		h.requireExit(code, 0)
 		for _, want := range []string{
 			"<src> <dst>", "parallel", "policy", "split-policy", "chroot",
-			"no-verify", "recursive", "skip-hidden", "account", "relay", "Usage:",
+			"no-verify", "recursive", "skip-hidden", "account", "Usage:",
+			"Remote-to-remote relay", "streams the data directly",
 		} {
 			requireContains(t, "sftp help", h.out(), want)
+		}
+		// The live QA relay test skips only when help claims relay is
+		// unavailable; relay is supported now, so no such wording may remain.
+		low := strings.ToLower(h.out())
+		for _, forbidden := range []string{"not implemented", "not supported", "unsupported", "not yet"} {
+			requireNotContains(t, "sftp help", low, forbidden)
 		}
 		requireNotContains(t, "sftp help", h.out(), "--config")
 		if h.errOut() != "" {
