@@ -157,15 +157,15 @@ in-memory/fake test results here.
 | P2-M7 | MCP SFTP upload/download roundtrip | **PASS** | Real MCP upload then download of 8 KiB random bytes matched; exact `OK:` texts; default md5 verification; exact remote cleanup (~4.82s). Relative-HOME paths work with MCP default chroot. |
 | P2-M8 | MCP same-asset SFTP relay | **PASS** | Upload via MCP, relay via MCP same asset (src→dst), download via MCP; bytes matched; exact `OK: relayed ...`; both remote files cleaned (~8.81s). Cross-server relay still untested (one authorized asset). |
 | P2-M9 | Secrets/config/cleanup cross-cutting | **PASS (asserted in run)** | Harness scanned all tool outputs and captured child stderr; temp config unchanged/0600; remote cleanup succeeded; no failures reported. `TestLiveMCP` total ~16.85s. |
-| P2-R | Release/version checks (offline release validation; not part of live MCP run) | **PASS (release validation, 2026-12-27)** | See release/version evidence below; no tag/push/release was performed. |
+| P2-R | Release/version checks | **PASS (Go v1.0.0 released, 2026-12-27)** | Offline release validation plus the published v1.0.0 GitHub Release; see evidence below and the final release record. |
 
 ### Release/version evidence (offline; not part of live MCP acceptance)
 
 | ID | Check | Expected | Status |
 | --- | --- | --- | --- |
-| P2-R1 | `jms --version` output format | Prints `jms version <value>` (source default `dev`), exit 0, no server/keyring | **PASS** — source build prints `jms version dev`; GoReleaser snapshot binary prints `jms version 0.2.1-next`; no config/keyring access. |
-| P2-R2 | Version injection | `-ldflags "-X github.com/GCS-ZHN/jms-cli.Version=x.y.z"` reflected in `jms --version` and MCP serverInfo version | **PASS for CLI injection** — GoReleaser snapshot (`0.2.1-next`) and manual `Version=v9.9.9` both reflected by `--version`; MCP receives the same `buildVersion()` code path (subsequently live TestLiveMCP asserted non-empty serverInfo version). No Go tag/release created, so no final published-version MCP serverInfo capture. |
-| P2-R3 | `jms --help` / `jms mcp --help` | Help lists `mcp`, `--version`, MCP stdin/stdout + `JMS_CONFIG`; `--help` does not start the server | **PASS** — offline CLI smoke and cmd tests; snapshot binary help/version verified. |
+| P2-R1 | `jms --version` output format | Prints `jms version <value>` (source default `dev`), exit 0, no server/keyring | **PASS** — source build prints `jms version dev`; the published `v1.0.0` darwin_arm64 binary prints `jms version 1.0.0`; no config/keyring access. |
+| P2-R2 | Version injection | `-ldflags "-X github.com/GCS-ZHN/jms-cli.Version=x.y.z"` reflected in `jms --version` and MCP serverInfo version | **PASS for CLI injection** — GoReleaser snapshot and manual `Version=v9.9.9` both reflected by `--version`; the published v1.0.0 archives embed module version `v1.0.0` and VCS revision `0f098d1`, and the native binary prints `jms version 1.0.0`. MCP uses the same `buildVersion()` path; its version was asserted non-empty in live MCP tests, but the published binary's MCP serverInfo was not separately live-captured. |
+| P2-R3 | `jms --help` / `jms mcp --help` | Help lists `mcp`, `--version`, MCP stdin/stdout + `JMS_CONFIG`; `--help` does not start the server | **PASS** — offline CLI smoke and cmd tests; snapshot and published v1.0.0 binary help exits 0. |
 | P2-R4 | `jms mcp` only honors `JMS_CONFIG` | Other commands ignore `JMS_CONFIG`; mcp precedence `--config` > `JMS_CONFIG` > default | **PASS** — covered by internal/cli tests and offline binary smoke (temp env/config); not required for live MCP acceptance. |
 
 ## Implementation inspection / mismatch log
@@ -242,3 +242,21 @@ exit codes, and any `ERROR:` texts (redacted).
   symlinks; `ssh home_server 'go version'` reports `go1.27.5 linux/amd64`.
   Only the Go toolchain was installed there; no CLI source was deployed and no
   JumpServer service was modified.
+- **2026-12-27 — first Go release completed (lead, user-authorized v1.0.0):**
+  created annotated tag `v1.0.0` on `main` commit `0f098d1`, pushed `main`
+  and the tag to `origin`, and verified GitHub Release
+  [v1.0.0](https://github.com/GCS-ZHN/jms-cli/releases/tag/v1.0.0). The Release
+  workflow run `52110298331` completed successfully. Downloaded all four
+  archives and `checksums.txt` from the published release: all SHA256 checks
+  passed and every GitHub asset digest matched the local download. Each archive
+  contains `jms`, `LICENSE`, and `README.md`. The archive `LICENSE` matches the
+  repository's MITNC-1.0 file (SHA256 `4361adea…b45e66`). The published
+  darwin_arm64 binary prints `jms version 1.0.0`, and `--help`/`mcp --help`
+  exit 0; all binaries embed Go 1.27.5, module version `v1.0.0`, and VCS
+  revision `0f098d1`. Linux binaries were inspected but not executed on this
+  macOS host. The original CI run's Ubuntu job passed; its `macos-latest`
+  job was cancelled by GitHub's hosted-runner infrastructure after repeated
+  arm64 runner acquisition errors ("not acquired by Runner ... capacity
+  constraints"), not by a code/test failure. The follow-up CI commit switches
+  the macOS job to `macos-15-intel`. No real keyring was touched during this
+  release verification.
