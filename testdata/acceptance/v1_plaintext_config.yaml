@@ -1,0 +1,10 @@
+# Test-only fixture: legacy v1 config with plaintext credentials.
+# Hosts use .invalid and passwords are placeholders. Never use with a real server.
+version: 1.0
+default: legacy-plain
+servers:
+  legacy-plain:
+    host: legacy-plain.invalid
+    username: alice
+    password: fixture-plain-password-not-real
+    otp_secret: ""

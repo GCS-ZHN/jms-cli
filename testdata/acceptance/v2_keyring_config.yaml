@@ -1,0 +1,11 @@
+# Test-only fixture: v2 config with keyring-backed credentials.
+# No secrets are stored in YAML; metadata/list operations must not resolve or
+# contact the keyring. The id is synthetic and has no matching keyring entry.
+version: 2.0
+default: v2-keyring
+servers:
+  v2-keyring:
+    id: fedcba9876543210fedcba9876543210
+    host: v2-keyring.invalid
+    username: dave
+    credential_backend: keyring
