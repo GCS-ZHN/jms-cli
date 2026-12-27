@@ -202,12 +202,12 @@ prereq/asset interactive limitation; record exact redacted output and reason),
 | ID | Item | Expected evidence | Status | Redacted evidence / notes |
 | --- | --- | --- | --- | --- |
 | P1-0 | Harness compile/inert checks (`go vet ./e2e`, `CI=1 go test ./e2e`) | vet clean; `ok` inert, no network/keyring | **PASS (verifier, 2026-12-27)** | `go vet ./e2e` clean; `CI=1 go test ./e2e` → `ok ... 0.206s` (inert; no CLI build/network/keyring). |
-| P1-1 | `TestLiveExecWS/stdout_marker` | exit 0, marker in stdout, no secret patterns | **NOT RUN** | Lead to run with real env |
-| P1-2 | `TestLiveExecWS/remote_exit_42_immediate` | exit 42, no generic `Error:`; output optional | **NOT RUN** | Lead to run |
-| P1-3 | `TestLiveLoginSSH/clean_exit` | shell marker, `exit`, CLI exit 0 within bounds | **NOT RUN** | Lead to run |
-| P1-4 | `TestLiveLoginSSH/ctrl_bracket_exit` | shell marker, Ctrl+] (0x1d), CLI exit 0 within bounds | **NOT RUN** | Lead to run |
-| P1-5 | `TestLiveLoginWS/clean_exit` | shell marker, `exit`, CLI exit 0 within bounds | **NOT RUN** | Lead to run |
-| P1-6 | `TestLiveLoginWS/ctrl_bracket_exit` | shell marker, Ctrl+] (0x1d), CLI exit 0 within bounds | **NOT RUN** | Lead to run |
+| P1-1 | `TestLiveExecWS/stdout_marker` | exit 0, marker in stdout, no secret patterns | **PASS (lead real run, 2026-12-27)** | Real `exec -b ws` returned exit 0 with the unique marker in stdout; no secret leaks; temp config unchanged/0600. Subtest ~1.42s. |
+| P1-2 | `TestLiveExecWS/remote_exit_42_immediate` | exit 42, no generic `Error:`; output optional | **PASS (lead real run, 2026-12-27)** | Exit 42 propagated; no generic `Error:` line; marker was delivered on this run (not required); subtest ~1.17s. |
+| P1-3 | `TestLiveLoginSSH/clean_exit` | shell marker, `exit`, CLI exit 0 within bounds | **PASS (lead real run, 2026-12-27)** | Real PTY login -b ssh: marker_seen=true, exit=0, elapsed 2.33s. |
+| P1-4 | `TestLiveLoginSSH/ctrl_bracket_exit` | shell marker, Ctrl+] (0x1d), CLI exit 0 within bounds | **PASS (lead real run, 2026-12-27)** | Real PTY login -b ssh: marker_seen=true, exit=0, elapsed 1.23s after Ctrl+]. |
+| P1-5 | `TestLiveLoginWS/clean_exit` | shell marker, `exit`, CLI exit 0 within bounds | **PASS (lead real run, 2026-12-27)** | Real PTY login -b ws: marker_seen=true, exit=0, elapsed 1.42s. |
+| P1-6 | `TestLiveLoginWS/ctrl_bracket_exit` | shell marker, Ctrl+] (0x1d), CLI exit 0 within bounds | **PASS (lead real run, 2026-12-27)** | Real PTY login -b ws: marker_seen=true, exit=0, elapsed 1.33s after Ctrl+]. |
 | P1-7 | Existing live SSH/MFA/AES suite preserved | previous P0 live expectations still pass | **NOT RUN in this task** | Recorded in `CHECKLIST.md` from prior runs |
 | P1-8 | Fake protocol/regression suite (not acceptance) | `TestFake*` green once backend registration is wired | **PASS (verifier, regression only)** | `JMS_E2E=1 go test ./e2e -run '^TestFake' -v -count=1` → 54 PASS, 0 FAIL, 3.642s. Full no-cred run: 54 PASS, 8 SKIP, 0 FAIL, 3.579s (P1 live tests skip missing `JMS_TEST_*`; dummy-env run also confirmed P1 tests skip at missing `JMS_TEST_OTP` before any network). **Not acceptance evidence.** |
 
@@ -230,3 +230,13 @@ paths were observed.
   `ws_test.go:925`), reported. P1 live
   items remain **NOT RUN**; lead to run the commands above with real
   `JMS_TEST_*` on a desktop/authorized host and record redacted output.
+- **2026-12-27 — lead real P1 terminal/backend run:** command
+  `JMS_E2E=1 JMS_TEST_HOST=... JMS_TEST_USERNAME=... JMS_TEST_PASSWORD=... JMS_TEST_OTP=... JMS_TEST_ASSET=home_server go test ./e2e -run '^TestLive(ExecWS|LoginSSH|LoginWS)$' -v -count=1`
+  against the authorized JumpServer. Result: **PASS** for `TestLiveLoginSSH`
+  (clean_exit + ctrl_bracket_exit), `TestLiveLoginWS` (both exit modes) and
+  `TestLiveExecWS` (stdout marker + immediate exit 42). No secrets were
+  reported by the harness scans; no keyring was touched. WS package unit tests
+  were fixed by the backend owner before this run; the earlier
+  `TestHeartbeatContinuesDuringLongExecute` failure is resolved (ws package
+  race tests pass). Residual: This run validates the terminal/backend portion
+  only; SFTP/ssh-pipe and the P0 SSH live suite are tracked separately.
