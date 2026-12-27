@@ -51,12 +51,16 @@ func TestDefaultPathFor(t *testing.T) {
 	empty := func(string) string { return "" }
 
 	got, err := defaultPathFor("darwin", home, withXDG)
-	if err != nil || got != "/home/alice/Library/Application Support/jms/config.yaml" {
-		t.Fatalf("darwin path = %q, %v", got, err)
+	if err != nil || got != "/tmp/xdg/jms/config.yaml" {
+		t.Fatalf("darwin XDG path = %q, %v", got, err)
 	}
 	got, err = defaultPathFor("linux", home, withXDG)
 	if err != nil || got != "/tmp/xdg/jms/config.yaml" {
 		t.Fatalf("linux XDG path = %q, %v", got, err)
+	}
+	got, err = defaultPathFor("darwin", home, empty)
+	if err != nil || got != "/home/alice/Library/Application Support/jms/config.yaml" {
+		t.Fatalf("darwin default path = %q, %v", got, err)
 	}
 	got, err = defaultPathFor("linux", home, empty)
 	if err != nil || got != "/home/alice/.config/jms/config.yaml" {
