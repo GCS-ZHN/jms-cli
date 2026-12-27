@@ -380,19 +380,6 @@ func TestLiveExecSSH(t *testing.T) {
 		}
 	})
 
-	t.Run("ws_not_implemented", func(t *testing.T) {
-		res := e.run("exec", "--config", e.configPath, "-b", "ws", lv.asset+"@live", "echo hi")
-		record("live exec ws", res)
-		assertExit(t, res, 1, e.secrets)
-		if res.stdout != "" {
-			t.Errorf("live -b ws wrote to stdout: %q", res.stdout)
-		}
-		low := strings.ToLower(res.stderr)
-		if !strings.Contains(low, "not implemented") && !strings.Contains(low, "unsupported") && !strings.Contains(low, "websocket") && !strings.Contains(low, "ws") {
-			t.Errorf("live -b ws error does not explain that WebSocket is unavailable in P0: %q", res.stderr)
-		}
-	})
-
 	// Final sweep over every captured stream.
 	e.assertNoSecrets("live exec aggregate", outputs...)
 }

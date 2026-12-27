@@ -189,26 +189,6 @@ func TestFakeExecSSH(t *testing.T) {
 		}
 	})
 
-	t.Run("ws_not_implemented", func(t *testing.T) {
-		beforeTokens := f.tokenRequestCount()
-		res := e.run("exec", "--config", e.configPath, "-b", "ws", "web-01@fake", "echo hi")
-		record("exec ws", res)
-		assertExit(t, res, 1, e.secrets)
-		if res.stdout != "" {
-			t.Errorf("-b ws wrote to stdout: %q", res.stdout)
-		}
-		low := strings.ToLower(res.stderr)
-		if !strings.Contains(low, "not implemented") && !strings.Contains(low, "unsupported") && !strings.Contains(low, "websocket") && !strings.Contains(low, "ws") {
-			t.Errorf("-b ws error does not explain that WebSocket is unavailable in P0: %q", res.stderr)
-		}
-		if strings.Contains(res.stderr, "panic:") || strings.Contains(res.stderr, "goroutine ") {
-			t.Errorf("-b ws crashed:\n%s", res.stderr)
-		}
-		if f.tokenRequestCount() != beforeTokens {
-			t.Errorf("-b ws created a connection token despite being unsupported in P0")
-		}
-	})
-
 	t.Run("timeout", func(t *testing.T) {
 		start := time.Now()
 		res := e.run("exec", "--config", e.configPath, "-b", "ssh", "-t", "1", "web-01@fake", "sleep 5")

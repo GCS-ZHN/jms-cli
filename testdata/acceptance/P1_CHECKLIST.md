@@ -1,0 +1,232 @@
+# P1 terminal/backend acceptance checklist
+
+Independent acceptance for the Go rewrite P1 terminal/backend surface:
+`jms exec -b ws` (real KoKo WebSocket backend) and `jms login -b ssh|ws`
+(real interactive PTY). Companion to `e2e/README.md` and the P0 record in
+`CHECKLIST.md`.
+
+## Purpose and evidence rules
+
+- **Acceptance must use REAL resources**: the authorized real JumpServer (and
+  KoKo SSH/WS services) and a real local PTY for `login`. No fake output or
+  fake backend may be used as acceptance evidence.
+- Local fake tests (`TestFake*`) are regression/protocol checks only and are
+  **not** acceptance evidence. There is no fake WebSocket server and no fake
+  login terminal in the harness; real WS/login acceptance lives only in the
+  conditional live tests and always skips when prerequisites are missing.
+- A **SKIP** is BLOCKED, never PASS. A clean failure from the real CLI is
+  recorded verbatim (redacted) and marked FAIL or BLOCKED as appropriate — it
+  is never converted into a fake pass.
+- The verifier did **not** run live or keychain tests for this task. The lead
+  runs the commands below against the authorized server and records redacted
+  results in the results table.
+
+## Safety, isolation and cleanup
+
+- Live tests are gated by `JMS_E2E=1` plus `JMS_TEST_HOST`,
+  `JMS_TEST_USERNAME`, `JMS_TEST_PASSWORD`, `JMS_TEST_OTP` (base32 TOTP
+  secret) and `JMS_TEST_ASSET` (existing safe POSIX asset that permits an
+  interactive shell). Missing variables skip with variable **names** only;
+  values are never printed.
+- Credentials come only from `JMS_TEST_*` and are written to a temp v1 config
+  under `t.TempDir()` (0600) for login/WS exec; no interactive config prompts
+  are needed and credentials are never placed on argv. The child CLI does not
+  receive `JMS_TEST_*`; its env is the harness temp-HOME env with explicit
+  `--config <temp>`.
+- No keyring is used or touched by any P1 live test. Do not include the CLI
+  keyring test in P1 runs.
+- No real user config or installed CLI config/secret file is read; every
+  command passes `--config` pointing at a temp file created by the harness.
+  The user's real config/keychain is never modified.
+- PTY login tests use bounded timeouts: marker timeout 45s, exit timeout 15s;
+  on failure the child is killed (`wait`/`Kill` and a deferred kill-safe wait)
+  so CI can never hang. Temp dirs are cleaned by `t.TempDir()`.
+- WS exec runs under the noninteractive harness (temp HOME, 90s harness
+  guard); config reads must not mutate the temp config (bytes/0600 checked).
+
+## Environment variables
+
+| Variable | Required for P1 live | Meaning |
+| --- | --- | --- |
+| `JMS_E2E` | yes (`1`) | Enables the e2e package (TestMain gate). Without it `CI=1 go test ./e2e` is inert. |
+| `JMS_TEST_HOST` | yes | Real JumpServer URL/hostname. |
+| `JMS_TEST_USERNAME` | yes | Real login username. |
+| `JMS_TEST_PASSWORD` | yes | Real login password (never printed/forwarded to child env). |
+| `JMS_TEST_OTP` | yes | Base32 TOTP secret (not a one-time code); used in the temp config for MFA. |
+| `JMS_TEST_ASSET` | yes | Existing POSIX asset (e.g. `home_server`) with an interactive shell; used for both WS exec and login. |
+
+## Commands
+
+```bash
+export PATH=/tmp/jms-go-toolchain/go/bin:$PATH GOTOOLCHAIN=local
+
+# 0. Harness compile / inert unit check (no network, no keyring, no live tests):
+go vet ./e2e
+CI=1 go test ./e2e
+
+# 1. Local fake regression checks ONLY (NOT acceptance evidence; no WS fake):
+JMS_E2E=1 go test ./e2e -run '^TestFake' -v -count=1
+
+# 2. P1 live acceptance (REAL JumpServer + REAL local PTY; run by lead only):
+JMS_E2E=1 \
+JMS_TEST_HOST='https://jump.example.com' \
+JMS_TEST_USERNAME='alice' \
+JMS_TEST_PASSWORD='...' \
+JMS_TEST_OTP='...' \
+JMS_TEST_ASSET='home_server' \
+go test ./e2e -run '^TestLive(ExecWS|LoginSSH|LoginWS)$' -v -count=1
+
+# Individual P1 live tests:
+JMS_E2E=1 ...same env... go test ./e2e -run '^TestLiveExecWS$' -v -count=1
+JMS_E2E=1 ...same env... go test ./e2e -run '^TestLiveLoginSSH$' -v -count=1
+JMS_E2E=1 ...same env... go test ./e2e -run '^TestLiveLoginWS$' -v -count=1
+
+# Preserved existing live P0 tests (run separately; not part of this P1 run):
+JMS_E2E=1 ...same env... \
+  go test ./e2e -run '^TestLive(LS|MFAWithOTP|ConfigAddInteractiveAES|ExecSSH)$' -v -count=1
+```
+
+Do not run the CLI keyring live test as part of P1 acceptance; it is gated and
+documented in `e2e/README.md` §3b / `CHECKLIST.md`.
+
+## Skip conditions and expected behavior
+
+| Test | Behavior / expected pass criteria | Skip conditions |
+| --- | --- | --- |
+| `TestLiveExecWS/stdout_marker` | Real `jms exec -b ws <asset>@live <printf marker; sleep 0.3>`. Exit 0; unique marker present in **stdout**; no password/OTP/TOTP code/Bearer/cookie/`enc:v1:` in output; temp config unchanged/0600. Marker is assembled with `printf '%s'` pieces so shell echo cannot contain the full marker. WS output is merged — no stdout/stderr separation assertion. | `JMS_E2E != 1` (inert), missing any of `JMS_TEST_HOST/USERNAME/PASSWORD/OTP/ASSET`. |
+| `TestLiveExecWS/remote_exit_42_immediate` | Real `jms exec -b ws <asset>@live "printf ...; sh -c 'exit 42'"`. A subshell is used instead of a bare `exit 42` because the WS marker protocol appends `; __rc=$?; echo <marker>; echo __JMSRC:...` after the command — a bare `exit` would terminate the interactive shell before the marker/exit capture. Exit code 42; no generic `Error:` line. Immediate non-zero output is best-effort (P0-L1), so the marker is **not required** and stream routing is not asserted for WS. Marker delivery is logged. | same as above |
+| `TestLiveLoginSSH/clean_exit` | Real `jms login --config <temp> -b ssh <asset>@live` under a real PTY. Remote shell marker from split `printf` probe must appear; then `exit` closes the remote shell and CLI exits **0** within the bounded exit timeout; no secrets/credential patterns; temp config unchanged/0600. | `JMS_E2E != 1`, missing `JMS_TEST_*` including OTP/ASSET; non-Linux/macOS build. |
+| `TestLiveLoginSSH/ctrl_bracket_exit` | Same login; after marker, send Ctrl+] (0x1d). CLI must exit **0** within 15s (no hang); marker seen; no secrets. | same |
+| `TestLiveLoginWS/clean_exit` | Same as SSH clean-exit but `-b ws`. WS output is merged; only the shell marker in the combined PTY stream is required. | same |
+| `TestLiveLoginWS/ctrl_bracket_exit` | Same as SSH Ctrl+] exit but `-b ws`; CLI exits 0 within 15s. | same |
+| Fake suite (`TestFake*`) | Regression only (not acceptance): SSH fake exec tests, config/list/auth etc. Obsolete "`-b ws` not implemented" assertions were removed; no fake WS backend is provided. | `JMS_E2E != 1`; port 2222 busy for fake KoKo exec tests (documented skip, not pass). |
+
+### Marker, timeout and failure handling
+
+- Login probe: the driver first waits for the CLI's `Starting interactive
+  session; press Ctrl+] to exit` cue (fallback after 15s if wording changes),
+  then sends `printf '\nJMS-LOGIN-%s\n' <random-tail>`, retrying every 1.5s
+  (up to the 45s marker timeout) to avoid depending on prompt wording or
+  auth/asset timing. The leading newline prevents PTY line-wrap splitting and
+  `%s` keeps the full marker out of shell echo. Only remote `printf` output
+  produces the contiguous marker.
+- After the marker, login exits via `exit\n` or raw Ctrl+] byte `0x1d`; wait is
+  bounded at 15s. Any marker timeout, early CLI exit, exit timeout or nonzero
+  CLI exit kills the child and fails with the redacted PTY output (never
+  hangs, never fakes a result). If the asset/server cannot provide a POSIX
+  interactive shell, record the exact clean failure and mark the item
+  **BLOCKED** instead of substituting fake behavior.
+- WS success adds `sleep 0.3` before exit so KoKo can flush output; WS
+  immediate non-zero exit does not require captured output (P0-L1). WS
+  marker-protocol shell echo is tolerated because the marker is assembled
+  from `%s` pieces; exit code is the reliable non-zero signal.
+- Terminal state restoration is owned by the CLI console relay; from the PTY
+  harness we can only assert bounded exit 0 after clean exit/Ctrl+] and no
+  hang. Raw-mode restoration itself is covered by the CLI/console package
+  tests, not by this black-box PTY check.
+
+## Known limitations / notes
+
+- **WS merged output:** real KoKo WS has no separate remote stderr channel.
+  `TestLiveExecWS` requires the marker in stdout on success and deliberately
+  does not assert stdout/stderr separation or a particular stream for
+  non-zero output. SSH separation assertions remain in `TestLiveExecSSH` and
+  fake/WS protocol tests.
+- **Fast-exit output limitation (P0-L1):** immediate non-zero exit can lose
+  captured stdout/stderr on KoKo; the exit code is reliable. WS success uses a
+  0.3s delay; immediate WS non-zero does not require output.
+- **Login under WS/SSH** requires an asset with a POSIX shell and KoKo
+  interactive support; the remote prompt/banner wording is intentionally not
+  asserted (only the unique marker). Asset `JMS_TEST_ASSET` must be safe for
+  harmless `printf`, `exit`, and interactive login.
+- **CLI/login/WS implementation may still be landing** while this harness is
+  prepared (see mismatch log below). Tests are written against the P1
+  contract; re-inspect and adapt only the harness if actual flags/output
+  differ, and report contract/implementation mismatches.
+
+## Implementation inspection / mismatch log
+
+- **2026-12-27 (harness prep):** `internal/cli/login.go` (`login [flags]
+  <target>`, `-b auto|ssh|ws`, `--account`, `--protocol`, hidden `--config`),
+  `internal/cli/backend.go` (`auto|ssh|ws`, `websocket` alias), `console.Relay`
+  (Ctrl+] 0x1d, raw mode, resize, restore) and SSH interactive support were
+  present. At that check:
+  - `internal/transport/ws` did **not** exist yet, so `exec -b ws` / `login
+    -b ws` could not open a WebSocket terminal.
+  - The CLI binary imported no backend package (no `internal/transport/ssh`
+    or ws import), so the transport registry was empty: `exec` failed with
+    `transport: unknown backend: ssh` / auto `no backend available`. This was
+    reported to the lead; re-run the fake/compile checks after backend
+    registration lands.
+  - Login logs `Starting interactive session; press Ctrl+] to exit` and
+    returns 0 when the relay returns nil; the PTY driver does not depend on the
+    exact wording (it retries the split printf probe).
+- Re-inspect this section and update it once CLI/WS/login are complete. The
+  verifier does not edit production code.
+
+### 2026-12-27 (later inspection — CLI/WS/login landed)
+
+- Backend registration is now wired via `internal/cli/backends.go` (blank
+  imports of `internal/transport/ssh` and `internal/transport/ws`), and
+  `cmd/jms/main_test.go` asserts both are linked. The earlier "unknown
+  backend: ssh / no backend available" failure is resolved in the current
+  worktree.
+- `internal/transport/ws` landed (`ws.go`, `execute.go`, `interactive.go`):
+  WS output is cleaned/merged into `Stdout`; `Execute` appends
+  `; __rc=$?; echo <marker>; echo __JMSRC:${__rc}__` and waits for the marker
+  twice; interactive uses `console.Relay` (Ctrl+], resize, restore).
+  Consistent with this harness: WS success marker is split through `printf %s`
+  (no echo false-positive); non-zero uses `sh -c 'exit 42'` so the shell
+  survives for the marker/exit capture; no stdout/stderr separation assertion
+  is made for real WS.
+- `jms login --help` / `exec --help` in the current build match the contract
+  (`login [flags] <target>`, `-b auto|ssh|ws`, `websocket` alias,
+  `--account`, `--protocol`, hidden `--config`; `exec` flags before target,
+  rest remote command). `cmd/jms` and `internal/cli` unit tests passed locally.
+- **Finding (not e2e scope, later check):** the earlier `ws_test.go:540`
+  compile error is gone, but `go test ./internal/transport/ws` now fails with
+  `TestHeartbeatContinuesDuringLongExecute` panicking (`close of closed
+  channel` at `ws_test.go:925`). `go build ./cmd/jms` and the e2e harness are
+  unaffected; WS package unit tests still need a fix/rerun before claiming WS
+  backend unit-test readiness. Reported to the lead.
+- Real-server P1 behavior (WS exec/login, SSH login, Ctrl+] exit) has **not**
+  been run by the verifier; the items remain NOT RUN below.
+
+## P1 results table (lead updates after real run)
+
+Status values: **PASS** (real run, criteria met), **FAIL** (real run, criteria
+not met; include exact redacted error), **BLOCKED** (could not validate: missing
+prereq/asset interactive limitation; record exact redacted output and reason),
+**NOT RUN** (pending). Never copy fake results into this table.
+
+| ID | Item | Expected evidence | Status | Redacted evidence / notes |
+| --- | --- | --- | --- | --- |
+| P1-0 | Harness compile/inert checks (`go vet ./e2e`, `CI=1 go test ./e2e`) | vet clean; `ok` inert, no network/keyring | **PASS (verifier, 2026-12-27)** | `go vet ./e2e` clean; `CI=1 go test ./e2e` → `ok ... 0.206s` (inert; no CLI build/network/keyring). |
+| P1-1 | `TestLiveExecWS/stdout_marker` | exit 0, marker in stdout, no secret patterns | **NOT RUN** | Lead to run with real env |
+| P1-2 | `TestLiveExecWS/remote_exit_42_immediate` | exit 42, no generic `Error:`; output optional | **NOT RUN** | Lead to run |
+| P1-3 | `TestLiveLoginSSH/clean_exit` | shell marker, `exit`, CLI exit 0 within bounds | **NOT RUN** | Lead to run |
+| P1-4 | `TestLiveLoginSSH/ctrl_bracket_exit` | shell marker, Ctrl+] (0x1d), CLI exit 0 within bounds | **NOT RUN** | Lead to run |
+| P1-5 | `TestLiveLoginWS/clean_exit` | shell marker, `exit`, CLI exit 0 within bounds | **NOT RUN** | Lead to run |
+| P1-6 | `TestLiveLoginWS/ctrl_bracket_exit` | shell marker, Ctrl+] (0x1d), CLI exit 0 within bounds | **NOT RUN** | Lead to run |
+| P1-7 | Existing live SSH/MFA/AES suite preserved | previous P0 live expectations still pass | **NOT RUN in this task** | Recorded in `CHECKLIST.md` from prior runs |
+| P1-8 | Fake protocol/regression suite (not acceptance) | `TestFake*` green once backend registration is wired | **PASS (verifier, regression only)** | `JMS_E2E=1 go test ./e2e -run '^TestFake' -v -count=1` → 54 PASS, 0 FAIL, 3.642s. Full no-cred run: 54 PASS, 8 SKIP, 0 FAIL, 3.579s (P1 live tests skip missing `JMS_TEST_*`; dummy-env run also confirmed P1 tests skip at missing `JMS_TEST_OTP` before any network). **Not acceptance evidence.** |
+
+### Results / blockers record
+
+Append one dated block per real P1 run. Never paste credentials or full
+unredacted config/PTY output. Include the exact command with env values elided,
+exit codes, elapsed time for login marker/exit, and whether the marker/exit
+paths were observed.
+
+- **2026-12-27 — P1 harness prepared (verifier):** tests and this checklist
+  added; no live or keychain tests run. P1 live items are **NOT RUN / pending
+  lead run**. No live pass is claimed.
+- **2026-12-27 — verifier local checks (no live/keychain):** `go vet ./e2e`
+  clean; `CI=1 go test ./e2e` inert `ok`; fake suite 54 PASS / 0 FAIL;
+  full no-cred e2e 54 PASS, 8 SKIP, 0 FAIL; P1 live tests skip at
+  `missing JMS_TEST_OTP` with dummy env and never contact the network. CLI/WS/
+  login code landed and backend registration is wired; `internal/transport/ws`
+  unit tests currently fail (`TestHeartbeatContinuesDuringLongExecute` panic,
+  `ws_test.go:925`), reported. P1 live
+  items remain **NOT RUN**; lead to run the commands above with real
+  `JMS_TEST_*` on a desktop/authorized host and record redacted output.

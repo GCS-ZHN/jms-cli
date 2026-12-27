@@ -30,7 +30,7 @@ var (
 
 func TestMain(m *testing.M) {
 	if os.Getenv("JMS_E2E") != "1" {
-		fmt.Fprintln(os.Stderr, "e2e: skipped (set JMS_E2E=1 to run the P0 black-box harness; see e2e/README.md)")
+		fmt.Fprintln(os.Stderr, "e2e: skipped (set JMS_E2E=1 to run the P0/P1 black-box harness; see e2e/README.md)")
 		os.Exit(0)
 	}
 

@@ -153,6 +153,37 @@ func (p *ptySession) send(line string) error {
 	return err
 }
 
+// writeRaw sends bytes to the PTY without appending a newline. It is used for
+// single control bytes such as Ctrl+] (0x1d) to leave an interactive session.
+func (p *ptySession) writeRaw(data []byte) error {
+	_, err := p.master.Write(data)
+	return err
+}
+
+// waitForOutput waits (bounded) until substr appears anywhere in the captured
+// PTY output. It returns the output so far and whether the marker was found.
+// It returns early if the CLI exits.
+func (p *ptySession) waitForOutput(substr string, timeout time.Duration) (string, bool) {
+	deadline := time.Now().Add(timeout)
+	for {
+		out := p.output()
+		if strings.Contains(out, substr) {
+			return out, true
+		}
+		_, _, _, _, waitDone := p.snapshot()
+		if waitDone || time.Now().After(deadline) {
+			return out, false
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// exited reports whether the child process has exited.
+func (p *ptySession) exited() bool {
+	_, _, _, _, waitDone := p.snapshot()
+	return waitDone
+}
+
 // wait blocks until the child exits (or timeout) and returns the exit code.
 func (p *ptySession) wait(timeout time.Duration) (int, error) {
 	deadline := time.Now().Add(timeout)

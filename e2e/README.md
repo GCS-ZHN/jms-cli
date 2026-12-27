@@ -1,6 +1,7 @@
-# P0 black-box acceptance harness (`e2e/`)
+# P0/P1 black-box acceptance harness (`e2e/`)
 
-Independent verification for the Go rewrite P0 CLI. The harness builds and
+Independent verification for the Go rewrite CLI (P0 commands plus P1 terminal/
+backend: `exec -b ws`, `login -b ssh|ws`). The harness builds and
 invokes the **real CLI binary** as an external process; it never imports
 production packages and never reads the user's installed `jumpserver` CLI
 config, secret files, or production keychain entries.
@@ -16,6 +17,7 @@ blocked item, never a pass.
 | --- | --- | --- | --- |
 | **Local fake (regression/protocol only, NOT acceptance evidence)** | `TestFake*` | The CLI binary implements the documented P0 contract against a local fake JumpServer + fake KoKo SSH server: commands/flags, dual auth, MFA/TOTP, asset selection, token request, SSH exec channel, stdout/stderr, exit codes, config v1 read/v2 write, AES round-trip, 0600, secret hygiene, safe failures. | Real JumpServer/KoKo behavior, network paths, real OS keyring, real server latency/timeouts. |
 | **Live server (real acceptance, conditional)** | `TestLive*` | P0 works against the real JumpServer named by `JMS_TEST_*` when those env vars are supplied. | Anything if `JMS_TEST_*` is absent: those tests **SKIP**; a skip is a blocked item, not a pass. |
+| **P1 terminal/backend live (real acceptance, conditional)** | `TestLiveExecWS`, `TestLiveLoginSSH`, `TestLiveLoginWS` | Real `exec -b ws` against the real JumpServer/KoKo WS terminal, and real interactive `login -b ssh|ws` under a real local PTY (shell marker, clean exit, Ctrl+] exit, bounded timeouts). | Anything when `JMS_E2E=1` + `JMS_TEST_*` (including OTP and asset) are absent: these **SKIP**. No fake WS backend exists; local fake tests are regression only. |
 | **Real OS keyring (real integration, conditional)** | `internal/config TestSystemKeyringIntegration`; `TestLiveConfigAddInteractiveKeyring` | Real OS keyring Store workflow (unique test service) and real CLI keychain flow (real HOME, temp config, unique alias). | Anything when running under CI/CD or without a usable desktop keyring: these **SKIP** before touching the keychain. |
 
 The fake accepts only the documented protocol and records protocol deviations
@@ -53,7 +55,7 @@ building the CLI, touching the network, or reading any config. It prints one
 line to stderr:
 
 ```
-e2e: skipped (set JMS_E2E=1 to run the P0 black-box harness; see e2e/README.md)
+e2e: skipped (set JMS_E2E=1 to run the P0/P1 black-box harness; see e2e/README.md)
 ```
 
 ### 1. Local fake protocol/regression checks (NOT acceptance evidence; no credentials, no network)
@@ -86,8 +88,8 @@ CLI's config, secret files, or keychain:
 | `JMS_TEST_HOST` | yes | JumpServer base URL or hostname (e.g. `https://jump.example.com`). Passed to the temp config as `host`. |
 | `JMS_TEST_USERNAME` | yes | JumpServer login username. |
 | `JMS_TEST_PASSWORD` | yes | JumpServer login password. Only written to the temp config / PTY input; never to CLI argv or child env. |
-| `JMS_TEST_OTP` | optional | Base32 TOTP **secret** (not a 6-digit code). Required for the live `config add` tests and to exercise MFA; `TestLiveMFAWithOTP` skips without it. |
-| `JMS_TEST_ASSET` | required for `TestLiveExecSSH` and the live search subtest; optional for plain `TestLiveLS` | Name of an existing, safe POSIX asset. |
+| `JMS_TEST_OTP` | optional for P0 tests; **required for P1 terminal/backend live tests** | Base32 TOTP **secret** (not a 6-digit code). Required for the live `config add` tests and to exercise MFA; P1 `TestLiveExecWS` / `TestLiveLoginSSH` / `TestLiveLoginWS` skip without it. |
+| `JMS_TEST_ASSET` | required for `TestLiveExecSSH`, all P1 live tests, and the live search subtest; optional for plain `TestLiveLS` | Name of an existing, safe POSIX asset that permits an interactive shell for login tests. |
 
 ```bash
 export PATH=/tmp/jms-go-toolchain/go/bin:$PATH GOTOOLCHAIN=local
@@ -101,6 +103,19 @@ JMS_TEST_ASSET="home_server" \
 JMS_TEST_OTP="..." \
 go test ./e2e -run '^TestLive(LS|MFAWithOTP|ConfigAddInteractiveAES|ExecSSH)$' -v -count=1
 ```
+
+P1 terminal/backend live acceptance (real server and real local PTY; requires
+`JMS_TEST_OTP` and `JMS_TEST_ASSET`; not run by the verifier):
+
+```bash
+JMS_E2E=1 JMS_TEST_HOST=... JMS_TEST_USERNAME=... JMS_TEST_PASSWORD=... \
+JMS_TEST_OTP=... JMS_TEST_ASSET=home_server \
+go test ./e2e -run '^TestLive(ExecWS|LoginSSH|LoginWS)$' -v -count=1
+```
+
+There is no fake WebSocket server or fake login terminal in this harness:
+`TestLiveExecWS` / `TestLiveLogin*` always exercise the real service and skip
+cleanly when P1 prerequisites are missing. See `testdata/acceptance/P1_CHECKLIST.md`.
 
 The command above runs the main live suite only. `TestLiveConfigAddInteractiveKeyring`
 (real OS keychain, §3b) is deliberately separate and gated — it skips cleanly
@@ -370,17 +385,20 @@ verbatim in CLI stdout/stderr.
   [--credential-backend auto|keyring|aes]`, `config list`,
   `config remove <alias> [-y]`, `config set-default <alias>`, `config migrate
   [alias] [--credential-backend ...]`, `ls [server] [-q keyword] [-n N]`,
-  `exec [-b ssh|auto|ws] [-t seconds] [--account ...] <target> <cmd...>`;
+  `exec [-b ssh|auto|ws] [-t seconds] [--account ...] <target> <cmd...>`,
+  `login [-b ssh|auto|ws] [--account ...] [--protocol ...] <target>`;
   hidden `--config PATH` on every command; root `-l|--log-level`. Flags for
-  `exec` appear before `<target>`; every token after the target is remote
-  command text (including leading `-`). Target syntax is `<asset>[@server]`,
+  `exec`/`login` appear before `<target>`; every token after an `exec` target
+  is remote command text (including leading `-`). Target syntax is `<asset>[@server]`,
   last `@` splits, `@server`/`server` for `ls`, leading/trailing `@` treated as
   asset text.
 - **Exit codes:** success `0`; runtime/auth/config/connection errors `1`;
   usage/unknown flag/subcommand `2`; remote non-zero exit `N` propagated as
   `N` (tested with 42, 7 and shell-missing 127). Timeout → `1` and prompt
-  return. `-b ws` must fail cleanly as not implemented in P0 and must not
-  create a connection token.
+  return. `login` returns `0` after a clean remote-shell exit or a Ctrl+]
+  disconnect; a non-TTY stdin is a clean exit-1 error. `-b ws` is a real
+  backend in P1 (no longer "not implemented"); unknown backend names are a
+  usage error (exit 2). `auto` tries SSH then WS only during connection setup.
 - **stdout/stderr:** successful remote stdout goes to stdout (trimmed with one
   trailing newline); remote stderr to stderr; never mixed. On non-zero remote
   exit, captured remote stdout **and** captured stderr are printed to stderr,
@@ -393,6 +411,17 @@ verbatim in CLI stdout/stderr.
   stdout marker and exit code on non-zero exit but do **not** require the
   remote stderr marker to arrive (if it does arrive it must be on stderr only).
   See "Known P0 live limitation (P0-L1)" below.
+- **P1 WebSocket output:** WS terminal output is **merged** (KoKo WS has no
+  separate remote stderr channel); the marker protocol may add shell echo.
+  Real WS exec success requires exit 0 and a unique marker in stdout; stdout/
+  stderr separation is asserted only for SSH and for the WS protocol test
+  server, never for real WS exec. Real WS immediate non-zero exit requires the
+  exit code and no generic `Error:` line, but not captured output (P0-L1).
+- **P1 login (real PTY):** real local PTY drives `login -b ssh|ws`; a split
+  `printf` probe must yield a unique remote-shell marker, then both `exit`
+  (clean remote close) and Ctrl+] (0x1d) must make the CLI exit 0 within
+  bounded timeouts. Marker timeout 45s, exit timeout 15s; on failure the child
+  is killed and the redacted output recorded (never faked, never hung).
 - **Secrets:** configured password, OTP secret, TOTP codes, Bearer token,
   session cookie, CSRF cookie, connection-token IDs/values, and `enc:v1:`
   ciphertext must never appear in stdout or stderr, including at `-l debug`.
@@ -439,8 +468,14 @@ verbatim in CLI stdout/stderr.
   (immediate exit: exit code + empty stdout + no generic `Error:`, captured
   output optional; delayed exit with `sleep 0.3`: captured stdout required on
   stderr exactly once, remote stderr optional but stderr-only if delivered),
-  timeout cleanup, unknown asset, `-b ws` rejection. Real
+  timeout cleanup, unknown asset. Real
   `config add --credential-backend aes` (PTY) persists and is usable.
+- P1 terminal/backend live: `TestLiveExecWS` (`exec -b ws` success marker in
+  stdout; immediate exit 42 with no generic `Error:` but output optional),
+  `TestLiveLoginSSH` and `TestLiveLoginWS` (real PTY: shell marker, clean
+  `exit` → CLI exit 0, Ctrl+] → CLI exit 0, bounded timeouts). These require
+  `JMS_E2E=1` + `JMS_TEST_*` including OTP and asset; **not run by the
+  verifier** — commands and pending results are in `testdata/acceptance/P1_CHECKLIST.md`.
 - Real keychain: the gated CLI live test `TestLiveConfigAddInteractiveKeyring`
   (real HOME, temp config, unique alias, cleanup via `config remove -y`; see
   §3b) and the default-on package integration test
@@ -467,11 +502,17 @@ verbatim in CLI stdout/stderr.
 - `cli_live_keyring_test.go` — carefully gated CLI real-keychain live test
   (real HOME, temp config, unique alias, exact cleanup) plus unique-service
   preflight and exact-account cleanup fallback.
+- `live_p1_test.go` — P1 live `exec -b ws` success/non-zero acceptance and
+  the shared P1 live prerequisite gate (`requireLiveP1`).
+- `live_login_test.go` — P1 live `login -b ssh|ws` real-PTY driver (shell
+  marker, clean exit and Ctrl+] exit, bounded timeouts, kill-on-failure).
 - `crypto_config_test.go` — independent Python-compatible v1 AES implementation
   + YAML reader used to verify CLI-written configs.
 - `make-fixtures.mjs` — regenerates `testdata/acceptance/*.yaml`.
 - `../testdata/acceptance/CHECKLIST.md` — human/agent acceptance checklist,
   fixture data table, results and blockers.
+- `../testdata/acceptance/P1_CHECKLIST.md` — P1 terminal/backend acceptance
+  checklist, skip conditions, live results table (lead updates after real run).
 
 ## Current status
 
@@ -482,9 +523,24 @@ without credentials is **blocked**, not passed.
 
 As of 2026-12-27:
 
+- **P1 terminal/backend harness updated (Task-12; live NOT RUN by verifier):**
+  added `TestLiveExecWS`, `TestLiveLoginSSH`, `TestLiveLoginWS`; removed the
+  obsolete "`-b ws` not implemented" assertions from the fake and live SSH
+  tests. Fake WS/login backends are not implemented and are not required:
+  real WS/login acceptance is live-only and conditional on `JMS_E2E=1` +
+  `JMS_TEST_*` including OTP and asset. The verifier ran no live/keychain
+  tests; the lead runs them and records results in
+  `testdata/acceptance/P1_CHECKLIST.md`.
+  CLI/WS/login code landed and backend registration is wired via
+  `internal/cli/backends.go`; `cmd/jms` builds and its unit tests pass. One
+  out-of-scope finding: `go test ./internal/transport/ws` currently fails with
+  a `TestHeartbeatContinuesDuringLongExecute` panic (`close of closed channel`
+  at `ws_test.go:925`), so WS package unit tests need a fix/rerun (see
+  P1_CHECKLIST). The `cmd/jms` binary builds and the e2e harness is unaffected.
 - Local fake protocol/regression checks (NOT acceptance evidence): **PASS** —
-  `JMS_E2E=1 go test ./e2e -v -count=1` (55 PASS incl. subtests, 5 SKIP
-  [4 live + CLI keyring], 0 FAIL, ~3.8s).
+  `JMS_E2E=1 go test ./e2e -run '^TestFake' -v -count=1` → 54 PASS, 0 FAIL,
+  ~3.6s; full no-credential run `JMS_E2E=1 go test ./e2e -v -count=1` →
+  54 PASS, 8 SKIP (4 P0 live + CLI keyring + 3 P1 live), 0 FAIL, ~3.6s.
 - Live suite: **RUN BY LEAD with transient credentials** — `TestLiveLS`,
   `TestLiveMFAWithOTP`, `TestLiveConfigAddInteractiveAES` and `TestLiveExecSSH`
   passed. A later lead live rerun found that immediate
@@ -578,3 +634,8 @@ The updated fast/delayed live tests were added in the Task-6 follow-up and
 passed in the lead's final rerun against the real server. The primary evidence
 is `testdata/acceptance/CHECKLIST.md`; this README summarizes the gating and
 safety rules.
+
+For P1 WS exec, the same fast-exit output limitation applies: the success case
+in `TestLiveExecWS` delays 0.3s before exiting so KoKo can flush the marker,
+while the immediate non-zero case does not require output. Real WS output is
+merged; stdout/stderr separation is not asserted for real WS.
