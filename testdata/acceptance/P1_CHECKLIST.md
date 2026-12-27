@@ -217,11 +217,11 @@ local engine-test results here.
 
 | ID | Item | Status | Redacted evidence / notes |
 | --- | --- | --- | --- |
-| P1-T1 | `TestLiveSFTPDirectRoundTrip` (default md5) | **NOT RUN** | Lead to run with real env; record exits, byte counts/match, config mode. |
-| P1-T2 | `TestLiveSFTPRecursiveSkipHidden` | **NOT RUN** | Lead to run; record visible file contents match and hidden paths absent. |
-| P1-T3 | `TestLiveSFTPRelay` (same-asset) | **NOT RUN / currently BLOCKED by CLI** | Current CLI `sftp` explicitly reports "remote-to-remote relay not implemented" (help + exit 1); test skips early as BLOCKED with that redacted message. If relay is wired, run real same-asset relay; cross-server relay is out of scope/blocked. |
-| P1-T4 | `TestLiveSSHPipeRsyncUpload` | **NOT RUN** | Lead to run with `/opt/homebrew/bin/rsync` 3.4.4; record rsync exit, verification downloads, stdout-pollution check; if rsync/ssh-pipe missing, record BLOCKED skip. |
-| P1-T5 | Cleanup/config/no-secret checks | **NOT RUN** | Verified within T1–T4; record any cleanup failures explicitly. |
+| P1-T1 | `TestLiveSFTPDirectRoundTrip` (default md5) | **PASS (lead real run, 2026-12-27)** | Real CLI upload+download with default md5 verification passed in ~4.52s; 8 KiB random bytes matched; temp config unchanged/0600; exact remote file cleanup succeeded. |
+| P1-T2 | `TestLiveSFTPRecursiveSkipHidden` | **PASS (lead real run, 2026-12-27)** | Real recursive upload with `--skip-hidden` and recursive download passed in ~4.50s; visible top/nested files matched; hidden files and `.hiddendir` absent; exact remote directory cleanup succeeded. |
+| P1-T3 | `TestLiveSFTPRelay` (same-asset) | **PASS (lead real run, 2026-12-27); cross-server NOT RUN** | CLI relay wired; real same-asset relay (`home_server@live` → `home_server@live`) passed in ~8.80s with downloaded bytes matching and exact cleanup. Cross-server relay remains untested because only one authorized server/asset is configured. |
+| P1-T4 | `TestLiveSSHPipeRsyncUpload` | **PASS (lead real run, 2026-12-27)** | Real local `/opt/homebrew/bin/rsync` 3.4.4 upload via `ssh-pipe` passed in ~5.63s; rsync exit 0; both uploaded files verified by SFTP download byte-for-byte; rsync stdout had no CLI log pollution; cleanup succeeded. rsync DOWNLOAD remains excluded (upstream half-close limitation). |
+| P1-T5 | Cleanup/config/no-secret checks | **PASS (asserted inside T1–T4)** | No secret/credential patterns reported; temp config unchanged and 0600; cleanup failures would fail/log the test; none observed in the final run. |
 
 ### Transfer limitations (recorded)
 
@@ -307,12 +307,13 @@ local engine-test results here.
   `-R/--recursive`, `--skip-hidden`; `<src> <dst>` with direction detected;
   status/verification lines to stderr, completion summary to stdout; remote
   spec `<asset>[@server]:<path>`; default md5 verification.
-- **Relay mismatch (known, not a harness bug):** current `jms sftp` explicitly
-  rejects remote-to-remote specs with exit 1 and the help text "Remote-to-
-  remote relay is not implemented in this build". `TestLiveSFTPRelay` detects
-  this in `sftp --help` and skips early as BLOCKED/NOT RUN (with exact help
-  text), before uploading anything; if relay is wired later the same test runs
-  the real same-asset relay. Cross-server relay remains blocked (one asset).
+- **Relay mismatch (resolved after harness preparation):** at that inspection
+  point `jms sftp` explicitly rejected remote-to-remote specs with exit 1 and
+  the help text "Remote-to-remote relay is not implemented in this build".
+  `TestLiveSFTPRelay` detected this in `sftp --help` and skipped early as
+  BLOCKED/NOT RUN, before uploading anything. Relay was wired afterward and
+  the lead's real same-asset relay run passed (see final results below).
+  Cross-server relay remains untested (one authorized asset).
   The relay engine (`internal/transfer/relay.go`) is committed; its
   local/fake-server tests are regression only, not acceptance.
 - `internal/cli/sshpipe.go` matches the contract: manual flag parsing,
@@ -347,7 +348,7 @@ prereq/asset interactive limitation; record exact redacted output and reason),
 | P1-4 | `TestLiveLoginSSH/ctrl_bracket_exit` | shell marker, Ctrl+] (0x1d), CLI exit 0 within bounds | **PASS (lead real run, 2026-12-27)** | Real PTY login -b ssh: marker_seen=true, exit=0, elapsed 1.23s after Ctrl+]. |
 | P1-5 | `TestLiveLoginWS/clean_exit` | shell marker, `exit`, CLI exit 0 within bounds | **PASS (lead real run, 2026-12-27)** | Real PTY login -b ws: marker_seen=true, exit=0, elapsed 1.42s. |
 | P1-6 | `TestLiveLoginWS/ctrl_bracket_exit` | shell marker, Ctrl+] (0x1d), CLI exit 0 within bounds | **PASS (lead real run, 2026-12-27)** | Real PTY login -b ws: marker_seen=true, exit=0, elapsed 1.33s after Ctrl+]. |
-| P1-7 | Existing live SSH/MFA/AES suite preserved | previous P0 live expectations still pass | **NOT RUN in this task** | Recorded in `CHECKLIST.md` from prior runs |
+| P1-7 | Existing live SSH/MFA/AES suite preserved | previous P0 live expectations still pass | **PASS (lead final integrated run, 2026-12-27)** | Reran live LS, MFA, interactive AES config add, and SSH exec (stdout/stderr, immediate+delayed exit, timeout, unknown asset) after P1 integration; all passed. Prior evidence remains in `CHECKLIST.md`. |
 | P1-8 | Fake protocol/regression suite (not acceptance) | `TestFake*` green; local engine/bridge tests are regression only | **PASS (verifier, regression only)** | `JMS_E2E=1 go test ./e2e -run '^TestFake' -v -count=1` → 54 PASS, 0 FAIL. Full no-cred run after adding transfer tests: 54 PASS, 12 SKIP (8 previous + 4 transfer), 0 FAIL, 3.665s; dummy-env run confirmed transfer tests skip at missing `JMS_TEST_OTP` before any network/rsync. **Not acceptance evidence.** |
 
 ### Results / blockers record
@@ -387,3 +388,14 @@ paths were observed.
   explicitly not implemented in the current CLI (`TestLiveSFTPRelay` skips as
   BLOCKED). No live/rsync/keychain tests run by verifier; transfer items
   remain **NOT RUN** pending lead's real run.
+- **2026-12-27 — lead final real P0+P1 run (excluding keyring):** after relay
+  CLI wiring and the test's whitespace-guard fix, built `bin/jms` and ran:
+  `JMS_E2E=1 JMS_TEST_HOST=... JMS_TEST_USERNAME=... JMS_TEST_PASSWORD=... JMS_TEST_OTP=... JMS_TEST_ASSET=home_server go test ./e2e -run '^TestLive(LS|MFAWithOTP|ConfigAddInteractiveAES|ExecSSH|ExecWS|LoginSSH|LoginWS|SFTPDirectRoundTrip|SFTPRecursiveSkipHidden|SFTPRelay|SSHPipeRsyncUpload)$' -v -count=1`
+  — **PASS** in ~43s. All P0 live tests still passed; WS exec; both SSH and
+  WS interactive login clean-exit and Ctrl+]; direct SFTP binary roundtrip
+  with md5; recursive + hidden exclusion; same-asset relay; and real rsync
+  upload through `ssh-pipe` all passed. Transfer durations in that run:
+  direct 4.52s, recursive 4.50s, relay 8.80s, rsync upload 5.63s. No keyring
+  was touched. Cross-server relay remains untested (one authorized asset).
+  rsync download remains excluded under the documented upstream KoKo
+  half-close limitation.

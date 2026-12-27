@@ -382,7 +382,7 @@ func TestLiveSSHPipeRsyncUpload(t *testing.T) {
 	writeLocalTestFile(t, filepath.Join(localRoot, "sub", nestedName), nestedData)
 
 	sshPipeCmd := jmsBin + " ssh-pipe --config " + e.configPath
-	if strings.ContainsAny(sshPipeCmd, " \t\r\n") {
+	if strings.ContainsAny(jmsBin, " \t\r\n") || strings.ContainsAny(e.configPath, " \t\r\n") {
 		t.Skip("rsync upload test skipped: jms binary/config path contains whitespace, which cannot be safely represented in rsync -e without shell-specific quoting")
 	}
 	// Classic rsync (3.4.4) invokes the -e program as
