@@ -51,7 +51,9 @@ go build -o bin/jms ./cmd/jms
 包还需要 `JMS_E2E=1`，普通单测不会启动真实服务或加载用户配置。
 
 CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在 `main` 推送、Pull
-Request 和手动触发时运行，矩阵为 `ubuntu-latest` 与 `macos-latest`。每个矩阵任务
+Request 和手动触发时运行，矩阵为 `ubuntu-latest` 与 `macos-15-intel`。使用
+Intel macOS runner 以避免 GitHub 托管 arm64 队列的容量波动；发布仍构建 amd64 与
+arm64，arm64 行为另需在本地 macOS 验证。每个矩阵任务
 执行：
 
 1. `gofmt` 检查；

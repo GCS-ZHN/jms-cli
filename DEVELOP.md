@@ -290,7 +290,8 @@ CI（GitHub Actions）不配置任何服务器凭据，`CI=1` 让真实钥匙串
   为 SHA256；仅 GitHub Releases，**不接** Homebrew/Scoop/WinGet/PyPI/npm。`dist/`、`bin/`
   已忽略。
 - CI：`.github/workflows/ci.yml`（名称 `CI`）在 `main` push、Pull Request 和
-  `workflow_dispatch` 上运行，矩阵为 `ubuntu-latest` + `macos-latest`，每任务超时 20 分钟；
+  `workflow_dispatch` 上运行，矩阵为 `ubuntu-latest` + `macos-15-intel`（Intel macOS
+  避免 GitHub 托管 arm64 队列容量抖动；发布仍构建 amd64/arm64），每任务超时 20 分钟；
   同一 ref 的旧运行自动取消。检查 `gofmt`、`go mod tidy` 后 `go.mod`/`go.sum` 无差异、
   `go vet ./...`、`go test -race ./...`（`CI=1`）、`go build -o bin/jms ./cmd/jms`，以及
   `--version`/`--help`/`mcp --help` 冒烟。不配置真实凭据、用户配置或真实钥匙串。

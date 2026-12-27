@@ -21,7 +21,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # GitHub-hosted macOS arm64 runners can be unavailable for long
+        # periods; the Intel macOS image keeps CI dependable. GoReleaser
+        # still builds both amd64 and arm64 release artifacts.
+        os: [ubuntu-latest, macos-15-intel]
 
     steps:
       - name: Check out repository
