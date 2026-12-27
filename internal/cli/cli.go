@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	xssh "golang.org/x/crypto/ssh"
@@ -86,6 +87,9 @@ type Deps struct {
 	// default) and version is the build version. Defaults to serveMCP, which
 	// calls mcp.Serve with production dependencies.
 	RunMCP func(ctx context.Context, configPath, version string) error
+	// Now returns the current time for commands that capture a snapshot
+	// bound. Defaults to time.Now. Tests inject a deterministic clock.
+	Now func() time.Time
 }
 
 // DefaultDeps returns the production dependencies.
@@ -104,6 +108,7 @@ func DefaultDeps() Deps {
 		Dial:          dialSSH,
 		RelayBridge:   bridge.Relay,
 		RunMCP:        serveMCP,
+		Now:           time.Now,
 	}
 }
 
@@ -146,6 +151,9 @@ func (d Deps) withDefaults() Deps {
 	}
 	if d.RunMCP == nil {
 		d.RunMCP = serveMCP
+	}
+	if d.Now == nil {
+		d.Now = time.Now
 	}
 	return d
 }
@@ -355,6 +363,7 @@ Commands:
   sftp [flags] <src> <dst>                     transfer files over SFTP
   ssh-pipe ...                                 rsync/scp stdio bridge (rsync -e)
   mcp                                          start a local MCP stdio server
+  stat [server]                                snapshot this account's audits
 
 Examples:
   jms config add prod
@@ -362,7 +371,8 @@ Examples:
   jms exec -b ssh web-01@prod 'uname -a'
   jms login -b ssh web-01@prod
   jms sftp ./report.pdf web-01@prod:/reports/report.pdf
-  rsync -avz -e 'jms ssh-pipe' ./project/ web-01@prod:/data/`,
+  rsync -avz -e 'jms ssh-pipe' ./project/ web-01@prod:/data/
+  jms stat @prod --since 2026-01-01 --json`,
 		SilenceUsage:      true,
 		SilenceErrors:     true,
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
@@ -397,6 +407,7 @@ Examples:
 		newSFTPCommand(deps, opts),
 		newSSHPipeCommand(deps, opts),
 		newMCPCommand(deps, opts),
+		newStatCommand(deps, opts),
 	)
 	return root, opts
 }
