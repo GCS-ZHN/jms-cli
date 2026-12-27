@@ -18,3 +18,9 @@ config.yaml
 
 # Tooling
 .codegraph
+
+# Go build and test artifacts
+/bin/
+/jms
+*.test
+coverage.out

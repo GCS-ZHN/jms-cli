@@ -1,0 +1,42 @@
+name: Go CI
+
+on:
+  push:
+    branches: [main, rewrite/go]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Check formatting
+        run: |
+          files=$(find . -name '*.go' -type f -not -path './.git/*')
+          if [ -n "$files" ] && [ -n "$(gofmt -l $files)" ]; then
+            gofmt -l $files
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -race ./...
+
+      - name: Build
+        run: go build -o bin/jms ./cmd/jms
