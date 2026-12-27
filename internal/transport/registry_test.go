@@ -84,6 +84,7 @@ func TestRegistryDoesNotHideUnknownOrDuplicate(t *testing.T) {
 func TestRegistryAutoReportsAllFailuresAndHonorsCancellation(t *testing.T) {
 	reg := NewRegistry()
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	calls := 0
 	for _, name := range []string{"ssh", "ws"} {
 		name := name
