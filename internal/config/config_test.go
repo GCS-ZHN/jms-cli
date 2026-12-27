@@ -458,6 +458,46 @@ func TestAddWriteFailureRollsBackNewKeyringEntries(t *testing.T) {
 	}
 }
 
+// Credential operations may only touch the exact accounts named by the current
+// config's opaque server IDs. This guards against broad or by-service cleanup.
+func TestKeyringDeletesOnlyOwnedAccounts(t *testing.T) {
+	keyring := newFakeKeyring()
+	keyring.data["another-user:password"] = "not-ours-password"
+	keyring.data["another-user:otp"] = "not-ours-otp"
+	keyring.data["unrelated-note"] = "keep-me"
+	store, _ := testStore(t, keyring)
+	server := Server{Name: "prod", Host: "host.test", Username: "alice", Password: "ours", OTPSecret: "OURSOTP"}
+	if _, err := store.Add(server, false, BackendAuto); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownID := cfg.Servers["prod"].ID
+	if ownID == "another-user" {
+		t.Fatal("generated id collided with unrelated account")
+	}
+	if _, err := store.Remove("prod"); err != nil {
+		t.Fatal(err)
+	}
+	left := keyring.snapshot()
+	for account, want := range map[string]string{
+		"another-user:password": "not-ours-password",
+		"another-user:otp":      "not-ours-otp",
+		"unrelated-note":        "keep-me",
+	} {
+		if got, ok := left[account]; !ok || got != want {
+			t.Fatalf("unrelated account %q was modified or removed", account)
+		}
+	}
+	for account := range left {
+		if strings.HasPrefix(account, ownID+":") {
+			t.Fatalf("owned account %q survived removal", account)
+		}
+	}
+}
+
 func TestMigrateV1ToKeyringAndBack(t *testing.T) {
 	keyring := newFakeKeyring()
 	path := fixturePath(t, "v1_encrypted_config.yaml")
