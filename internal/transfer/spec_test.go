@@ -1,0 +1,134 @@
+package transfer
+
+import (
+	"errors"
+	"strings"
+	"testing"
+)
+
+func TestParseRemoteSpec(t *testing.T) {
+	tests := []struct {
+		name    string
+		spec    string
+		asset   string
+		server  string
+		path    string
+		wantErr string
+	}{
+		{name: "simple", spec: "host:/tmp/a", asset: "host", path: "/tmp/a"},
+		{name: "server", spec: "host@prod:/data/x", asset: "host", server: "prod", path: "/data/x"},
+		{name: "path at and colon", spec: "host:/var/@weird/a:b", asset: "host", path: "/var/@weird/a:b"},
+		{name: "trailing at is default server", spec: "host@:/p", asset: "host", server: "", path: "/p"},
+		{name: "last at separates server", spec: "a@b@c:/p", asset: "a@b", server: "c", path: "/p"},
+		{name: "leading at is asset text", spec: "@host:/p", asset: "@host", path: "/p"},
+		{name: "first colon wins", spec: "host:a:b", asset: "host", path: "a:b"},
+		{name: "relative path", spec: "host:dir/file", asset: "host", path: "dir/file"},
+		{name: "no colon", spec: "host/tmp", wantErr: "expected <asset>[@<server>]:<path>"},
+		{name: "empty asset", spec: ":/p", wantErr: "asset name is empty"},
+		{name: "empty path", spec: "host:", wantErr: "remote path is empty"},
+		{name: "empty spec", spec: "", wantErr: "expected <asset>[@<server>]:<path>"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			asset, server, path, err := ParseRemoteSpec(tc.spec)
+			if tc.wantErr != "" {
+				if err == nil {
+					t.Fatalf("ParseRemoteSpec(%q) = (%q,%q,%q), want error", tc.spec, asset, server, path)
+				}
+				if !errors.Is(err, ErrInvalidSpec) {
+					t.Errorf("error %v does not wrap ErrInvalidSpec", err)
+				}
+				if !strings.Contains(err.Error(), tc.wantErr) {
+					t.Errorf("error %q does not contain %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ParseRemoteSpec(%q) unexpected error: %v", tc.spec, err)
+			}
+			if asset != tc.asset || server != tc.server || path != tc.path {
+				t.Errorf("ParseRemoteSpec(%q) = (%q,%q,%q), want (%q,%q,%q)",
+					tc.spec, asset, server, path, tc.asset, tc.server, tc.path)
+			}
+		})
+	}
+}
+
+func TestParseTransferSpecUpload(t *testing.T) {
+	parsed, err := ParseTransferSpec("./report.pdf", "my-host:/tmp/report.pdf")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if parsed.Relay != nil || parsed.Direct == nil {
+		t.Fatalf("want direct spec, got %+v", parsed)
+	}
+	spec := parsed.Direct
+	if !spec.IsUpload || spec.Asset != "my-host" || spec.Server != "" ||
+		spec.RemotePath != "/tmp/report.pdf" || spec.LocalPath != "./report.pdf" {
+		t.Errorf("unexpected spec: %+v", spec)
+	}
+}
+
+func TestParseTransferSpecDownloadWithServer(t *testing.T) {
+	parsed, err := ParseTransferSpec("my-host@prod:/data/out.csv", "./out.csv")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if parsed.Direct == nil || parsed.Relay != nil {
+		t.Fatalf("want direct spec, got %+v", parsed)
+	}
+	spec := parsed.Direct
+	if spec.IsUpload || spec.Asset != "my-host" || spec.Server != "prod" ||
+		spec.LocalPath != "./out.csv" || spec.RemotePath != "/data/out.csv" {
+		t.Errorf("unexpected spec: %+v", spec)
+	}
+}
+
+func TestParseTransferSpecRelay(t *testing.T) {
+	parsed, err := ParseTransferSpec("h1@s1:/a.bin", "h2@s2:/b.bin")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if parsed.Direct != nil || parsed.Relay == nil || !parsed.IsRelay() {
+		t.Fatalf("want relay spec, got %+v", parsed)
+	}
+	relay := parsed.Relay
+	if relay.SrcAsset != "h1" || relay.SrcServer != "s1" || relay.SrcPath != "/a.bin" ||
+		relay.DstAsset != "h2" || relay.DstServer != "s2" || relay.DstPath != "/b.bin" {
+		t.Errorf("unexpected relay spec: %+v", relay)
+	}
+}
+
+func TestParseTransferSpecNeitherRemote(t *testing.T) {
+	_, err := ParseTransferSpec("./a.txt", "./b.txt")
+	if err == nil {
+		t.Fatal("want error for two local paths")
+	}
+	if !errors.Is(err, ErrInvalidSpec) {
+		t.Errorf("error %v does not wrap ErrInvalidSpec", err)
+	}
+	if !strings.Contains(err.Error(), "Neither argument") {
+		t.Errorf("error %q does not contain Python's message", err)
+	}
+}
+
+func TestParseTransferSpecLocalPathWithColonIsRemote(t *testing.T) {
+	// Direction detection is purely "contains a colon", like Python.
+	parsed, err := ParseTransferSpec("./local.txt", "host:/p")
+	if err != nil || parsed.Direct == nil {
+		t.Fatalf("unexpected parse: %+v, %v", parsed, err)
+	}
+	// A local side containing ':' is treated as remote by both Python and Go.
+	if _, err := ParseTransferSpec("./a:b", "host:/p"); err != nil {
+		t.Fatalf("two remote-looking specs should parse as relay: %v", err)
+	}
+}
+
+func TestPlanFailuresWrapSentinel(t *testing.T) {
+	if _, err := ParseTransferSpec("host:", "./x"); !errors.Is(err, ErrInvalidSpec) {
+		t.Errorf("empty remote path error not ErrInvalidSpec: %v", err)
+	}
+	if _, err := ParseTransferSpec(":/p", "./x"); !errors.Is(err, ErrInvalidSpec) {
+		t.Errorf("empty asset error not ErrInvalidSpec: %v", err)
+	}
+}
