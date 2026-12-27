@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/GCS-ZHN/jms-cli/internal/jumpserver"
 )
@@ -635,7 +636,7 @@ func FormatSnapshot(snapshot *Snapshot) string {
 	sessions := snapshot.Summary.Sessions
 	logins := snapshot.Summary.Logins
 	var b strings.Builder
-	fmt.Fprintf(&b, "Account: %s @ %s (current user only)\n", snapshot.Server.Username, snapshot.Server.Host)
+	fmt.Fprintf(&b, "Account: %s @ %s (current user only)\n", safeTerminalLabel(snapshot.Server.Username), safeTerminalLabel(snapshot.Server.Host))
 	fmt.Fprintf(&b, "Window: [%s, %s)\n", snapshot.Since, snapshot.Until)
 	fmt.Fprintf(&b, "Asset sessions: %d (command %d, normal %d, sftp %d); unfinished %d\n",
 		sessions.Total,
@@ -652,10 +653,22 @@ func FormatSnapshot(snapshot *Snapshot) string {
 	}
 	sort.Strings(assets)
 	for _, asset := range assets {
-		fmt.Fprintf(&b, "  %s: %d\n", asset, sessions.ByAsset[asset])
+		fmt.Fprintf(&b, "  %s: %d\n", safeTerminalLabel(asset), sessions.ByAsset[asset])
 	}
 	b.WriteString("Audit sessions are not counts of underlying SSH authentications.")
 	return b.String()
+}
+
+// safeTerminalLabel replaces control characters before a server-provided
+// label is written to the user's terminal. JSON output already escapes them.
+// Printable Unicode names remain unchanged.
+func safeTerminalLabel(value string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return '\uFFFD'
+		}
+		return r
+	}, value)
 }
 
 // WriteJSON writes snapshot as indented JSON with a trailing newline,

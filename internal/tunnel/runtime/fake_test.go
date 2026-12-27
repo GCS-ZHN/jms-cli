@@ -197,7 +197,10 @@ func (f *fakeJS) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeTestJSON(w, http.StatusOK, map[string]any{
-		"permed_accounts":  []any{map[string]any{"alias": f.account, "username": "user"}},
+		"permed_accounts": []any{
+			map[string]any{"alias": "@USER", "username": "user"},
+			map[string]any{"alias": "root", "username": "root"},
+		},
 		"permed_protocols": []any{map[string]any{"name": f.protocol}},
 	})
 }

@@ -86,6 +86,9 @@ func TestTunnelStatusViewReportsRequiredFields(t *testing.T) {
 	if view.PID != 1234 || view.ServePID != 5678 || view.Port != 40139 {
 		t.Fatalf("pid/port fields = %+v", view)
 	}
+	if view.HelperProtocol != 2 || view.ProtocolVersion != runtime.ProtocolVersion {
+		t.Fatalf("protocol fields = daemon %d helper %d", view.ProtocolVersion, view.HelperProtocol)
+	}
 	if view.Uptime != "2h 3m 4s" || view.UptimeSeconds != 7384 {
 		t.Fatalf("uptime = %q (%d)", view.Uptime, view.UptimeSeconds)
 	}

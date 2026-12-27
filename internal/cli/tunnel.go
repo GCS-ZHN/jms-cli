@@ -440,6 +440,7 @@ type tunnelStatusView struct {
 	ClientVersion    string   `json:"client_version"`
 	ClientRevision   string   `json:"client_revision,omitempty"`
 	ProtocolVersion  int      `json:"protocol_version"`
+	HelperProtocol   int      `json:"helper_protocol_version"`
 	Compatible       bool     `json:"compatible"`
 	PID              int      `json:"pid"`
 	Uptime           string   `json:"uptime"`
@@ -462,8 +463,9 @@ func tunnelStatusFor(status runtime.Status) tunnelStatusView {
 		DaemonVersion: status.Daemon.Version, DaemonRevision: status.Daemon.Revision,
 		HelperVersion: status.Helper.BuildInfo.Version, HelperRevision: status.Helper.BuildInfo.Revision,
 		ClientVersion: client.Version, ClientRevision: client.Revision,
-		ProtocolVersion: status.ProtocolVersion, Compatible: status.Compatible,
-		PID: status.PID, Uptime: formatUptime(status.Uptime), UptimeSeconds: int64(status.Uptime / time.Second),
+		ProtocolVersion: status.ProtocolVersion, HelperProtocol: status.Helper.Protocol,
+		Compatible: status.Compatible,
+		PID:        status.PID, Uptime: formatUptime(status.Uptime), UptimeSeconds: int64(status.Uptime / time.Second),
 		ServePID: status.Helper.ServePID, Port: status.Helper.ServePort,
 		ActiveOperations: status.ActiveOps, IdleTimeout: formatDuration(status.IdleTimeout),
 		IdleFor: formatDuration(status.IdleFor), Capabilities: append([]string(nil), status.Capabilities...),
@@ -488,10 +490,10 @@ func printTunnelStatus(w io.Writer, status runtime.Status, jsonOut bool) error {
 		target += "@" + view.Server
 	}
 	fmt.Fprintf(w, "%s account=%s protocol=%s state=%s\n", target, displayEmpty(view.Account), displayEmpty(view.Protocol), view.State)
-	fmt.Fprintf(w, "daemon: version=%s revision=%s pid=%d uptime=%s\n",
-		displayEmpty(view.DaemonVersion), displayEmpty(view.DaemonRevision), view.PID, view.Uptime)
+	fmt.Fprintf(w, "daemon: version=%s revision=%s pid=%d uptime=%s protocol=%d\n",
+		displayEmpty(view.DaemonVersion), displayEmpty(view.DaemonRevision), view.PID, view.Uptime, view.ProtocolVersion)
 	fmt.Fprintf(w, "helper: version=%s revision=%s pid=%d port=%d protocol=%d link=%s\n",
-		displayEmpty(view.HelperVersion), displayEmpty(view.HelperRevision), view.ServePID, view.Port, view.ProtocolVersion, view.Link)
+		displayEmpty(view.HelperVersion), displayEmpty(view.HelperRevision), view.ServePID, view.Port, view.HelperProtocol, view.Link)
 	fmt.Fprintf(w, "client: version=%s revision=%s compatible=%t\n",
 		displayEmpty(view.ClientVersion), displayEmpty(view.ClientRevision), view.Compatible)
 	fmt.Fprintf(w, "auth=%s active=%d idle=%s idle_timeout=%s capabilities=%s\n",

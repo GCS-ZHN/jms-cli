@@ -289,7 +289,7 @@ func Run(ctx context.Context, args []string, deps Deps) int {
 	// stdin and reports readiness on inherited fd 3; it must not be parsed as
 	// a normal CLI invocation or write to stdout.
 	if len(args) == 1 && args[0] == runtime.HiddenDaemonCommand {
-		if err := runtime.RunDaemon(); err != nil {
+		if err := runtime.RunDaemon(buildVersion()); err != nil {
 			fmt.Fprintf(deps.Stderr, "Error: tunnel daemon: %v\n", err)
 			return ExitRuntime
 		}

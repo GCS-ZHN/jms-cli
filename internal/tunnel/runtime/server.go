@@ -66,6 +66,7 @@ type daemon struct {
 	authExpired  bool
 	shuttingDown bool
 	activeOps    int
+	pendingOpens int
 	activeByKind map[OpKind]int
 	lastActivity time.Time
 	verifiedLink LinkInfo
@@ -282,6 +283,28 @@ func (d *daemon) opFinished(kind OpKind) {
 	d.signalActivity()
 }
 
+// openPendingStarted marks an accepted operation request as in setup
+// (revalidation, link check, process start). It keeps idle shutdown from
+// racing the request before opStarted, without counting as a business
+// operation or resetting the idle clock.
+func (d *daemon) openPendingStarted() {
+	d.mu.Lock()
+	d.pendingOpens++
+	d.mu.Unlock()
+	d.signalActivity()
+}
+
+// openPendingFinished ends setup. Failed setup does not reset lastActivity;
+// a started operation transitions to activeOps immediately afterwards.
+func (d *daemon) openPendingFinished() {
+	d.mu.Lock()
+	if d.pendingOpens > 0 {
+		d.pendingOpens--
+	}
+	d.mu.Unlock()
+	d.signalActivity()
+}
+
 // signalActivity wakes the idle loop without blocking.
 func (d *daemon) signalActivity() {
 	select {
@@ -308,7 +331,7 @@ func (d *daemon) requestShutdown(reason string) {
 func (d *daemon) idleLoop() {
 	for {
 		d.mu.Lock()
-		active := d.activeOps
+		active := d.activeOps + d.pendingOpens
 		shutting := d.shuttingDown
 		disabled := d.idleDisabled
 		last := d.lastActivity
@@ -369,8 +392,22 @@ func (d *daemon) revalidate(ctx context.Context) (jumpserver.Asset, error) {
 	if d.authExpiredNow() {
 		return jumpserver.Asset{}, fmt.Errorf("%w: restored session can no longer be used", ErrAuthExpired)
 	}
-	asset, err := d.session.ResolveAsset(ctx, d.target.AssetName, d.target.Account, d.target.Protocol)
+	// Revalidation must not simply echo the bound overrides: ResolveAsset
+	// copies non-empty account/protocol overrides into its result, which
+	// cannot prove that the current permissions still grant them. The
+	// concrete session's RevalidateAsset checks the current asset detail
+	// against the bound choices using GET requests only.
+	checker, ok := d.session.(interface {
+		RevalidateAsset(context.Context, string, string, string) (jumpserver.Asset, error)
+	})
+	if !ok {
+		return jumpserver.Asset{}, fmt.Errorf("%w: restored session cannot revalidate account and protocol permissions", ErrUnavailable)
+	}
+	asset, err := checker.RevalidateAsset(ctx, d.target.AssetName, d.target.Account, d.target.Protocol)
 	if err != nil {
+		if errors.Is(err, jumpserver.ErrAssetPermission) {
+			return jumpserver.Asset{}, fmt.Errorf("%w: %w", ErrIdentityChanged, err)
+		}
 		if isAuthError(err) {
 			d.markAuthExpired()
 			return jumpserver.Asset{}, fmt.Errorf("%w: %w", ErrAuthExpired, err)
@@ -628,6 +665,13 @@ func (d *daemon) handleOpen(sc *serverConn) {
 		_ = sc.writeError(fmt.Errorf("%w: helper does not advertise %q capability", ErrUnsupported, string(spec.Kind)))
 		return
 	}
+	d.openPendingStarted()
+	pending := true
+	defer func() {
+		if pending {
+			d.openPendingFinished()
+		}
+	}()
 
 	// Revalidate the asset identity for every new operation using the
 	// restored session. No login and no asset session are created here.
@@ -671,6 +715,8 @@ func (d *daemon) handleOpen(sc *serverConn) {
 	}
 
 	d.opStarted(spec.Kind)
+	pending = false
+	d.openPendingFinished()
 	defer d.opFinished(spec.Kind)
 
 	initialWindow := 0

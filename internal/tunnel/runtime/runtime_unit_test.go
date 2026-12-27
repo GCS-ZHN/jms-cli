@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -609,6 +610,12 @@ func (s *stubSession) ListAssets(context.Context, string, int) ([]jumpserver.Ass
 	return nil, errors.New("not used")
 }
 func (s *stubSession) ResolveAsset(ctx context.Context, name, account, protocol string) (jumpserver.Asset, error) {
+	return s.revalidate(ctx, name, account, protocol)
+}
+func (s *stubSession) RevalidateAsset(ctx context.Context, name, account, protocol string) (jumpserver.Asset, error) {
+	return s.revalidate(ctx, name, account, protocol)
+}
+func (s *stubSession) revalidate(ctx context.Context, name, account, protocol string) (jumpserver.Asset, error) {
 	s.resolveCalls++
 	s.lastName, s.lastAccount, s.lastProtocol = name, account, protocol
 	if s.resolveFn != nil {
@@ -693,6 +700,19 @@ func TestRevalidatePassesBoundOverridesAndDetectsChanges(t *testing.T) {
 	d3 := newRevalDaemon(t, sess3)
 	if _, err := d3.revalidate(context.Background()); !errors.Is(err, ErrAssetNotFound) {
 		t.Fatalf("not found error = %v, want ErrAssetNotFound", err)
+	}
+
+	// A revoked account/protocol permission is an identity change, not an
+	// authentication expiry.
+	sessPerm := &stubSession{baseURL: "https://jump.example.com/", resolveFn: func(context.Context, string, string, string) (jumpserver.Asset, error) {
+		return jumpserver.Asset{}, fmt.Errorf("%w: account removed", jumpserver.ErrAssetPermission)
+	}}
+	dPerm := newRevalDaemon(t, sessPerm)
+	if _, err := dPerm.revalidate(context.Background()); !errors.Is(err, ErrIdentityChanged) {
+		t.Fatalf("permission revocation error = %v, want ErrIdentityChanged", err)
+	}
+	if dPerm.authExpiredNow() {
+		t.Fatal("permission revocation must not latch auth expiry")
 	}
 
 	// Auth rejection latches ErrAuthExpired and prevents further API calls.

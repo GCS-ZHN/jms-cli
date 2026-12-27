@@ -23,6 +23,9 @@ var (
 	// ErrAssetNotFound is matched when asset resolution finds no authorized
 	// asset for the requested name.
 	ErrAssetNotFound = errors.New("jumpserver: asset not found")
+	// ErrAssetPermission is matched when an already bound asset account or
+	// protocol is no longer present in the asset's permitted choices.
+	ErrAssetPermission = errors.New("jumpserver: asset account or protocol is no longer permitted")
 	// ErrConnectionToken is matched by every connection-token creation
 	// failure. The concrete *ConnectionTokenError wraps the underlying
 	// *AuthError or *APIError when the failure came from the API.

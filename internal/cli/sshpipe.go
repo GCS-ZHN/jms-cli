@@ -60,6 +60,11 @@ before the target ends jms option parsing; "-h"/"--help" before the target
 prints this help. Unknown jms options before the target are usage errors
 (exit 2).
 
+Use --via tunnel before the target to run the remote rsync command through a
+live tunnel. stdin is never read for an MFA prompt on this path; when no tunnel
+exists, authentication must be non-interactive (for example a configured OTP
+secret), or create the tunnel first with "jms tunnel up".
+
 stdout carries only the remote command's stdout bytes (the rsync/scp protocol);
 diagnostics and the remote command's stderr go to stderr. No prompt is ever
 shown: stdin is forwarded as the protocol input. A configured OTP secret is
@@ -75,6 +80,7 @@ after "ssh-pipe".
 
 Examples:
   rsync -avz -e 'jms ssh-pipe' ./local/ my-asset@my-server:/data/
+  rsync -avz -e 'jms ssh-pipe --via tunnel' ./local/ my-asset@my-server:/data/
   jms ssh-pipe -l my-asset my-server rsync --server --sender -logDtpre.iLsfx .`,
 		// Remote command arguments carry their own flags (rsync --server ...);
 		// parsing is done manually in parseSSHPipeArgs so nothing is consumed

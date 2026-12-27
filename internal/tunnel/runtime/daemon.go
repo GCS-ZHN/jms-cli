@@ -14,7 +14,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/GCS-ZHN/jms-cli/internal/buildinfo"
 	"github.com/GCS-ZHN/jms-cli/internal/jumpserver"
+	"github.com/GCS-ZHN/jms-cli/internal/tunnel/rpc"
 )
 
 // daemonOptions carries the daemon entry's dependencies. Production uses
@@ -23,6 +25,11 @@ type daemonOptions struct {
 	newOpener OpenerFactory
 	stdin     io.Reader
 	readiness io.Writer
+	// ownBuild is the identity compiled into this executable. Production
+	// RunDaemon always sets it; tests that inject synthetic builds leave it
+	// nil. When set, startup configuration must agree with the executable
+	// rather than merely reporting the build identity supplied by its parent.
+	ownBuild *buildinfo.Info
 }
 
 // RunDaemon runs the hidden tunnel daemon command. The CLI must call it when
@@ -36,10 +43,14 @@ type daemonOptions struct {
 // explicit down request, or SIGINT/SIGTERM. It returns nil after a graceful
 // shutdown and an error (with a non-secret message) on startup failure. It
 // never writes secrets to argv, the environment, files or logs.
-func RunDaemon() error {
+func RunDaemon(version string) error {
 	fd := os.NewFile(ReadinessFD, "readiness")
 	if fd == nil {
 		return fmt.Errorf("%w: readiness descriptor %d is unavailable", ErrStartup, ReadinessFD)
+	}
+	own := buildinfo.Current(version)
+	if err := own.Validate(); err != nil {
+		return fmt.Errorf("%w: daemon build identity: %v", ErrStartup, err)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -47,6 +58,7 @@ func RunDaemon() error {
 		newOpener: newSSHOpener,
 		stdin:     os.Stdin,
 		readiness: fd,
+		ownBuild:  &own,
 	})
 }
 
@@ -86,6 +98,18 @@ func runDaemon(ctx context.Context, opts daemonOptions) error {
 	}
 	if err := cfg.validate(); err != nil {
 		return fail(err)
+	}
+	if opts.ownBuild != nil {
+		own := *opts.ownBuild
+		if err := own.Validate(); err != nil {
+			return fail(fmt.Errorf("%w: daemon build identity: %v", ErrIncompatible, err))
+		}
+		if !own.Equal(cfg.BuildInfo) {
+			return fail(fmt.Errorf("%w: this daemon is build %s but startup requested %s", ErrIncompatible, own, cfg.BuildInfo))
+		}
+		if !own.Equal(cfg.Helper.BuildInfo) || cfg.Helper.Protocol != rpc.ProtocolVersion {
+			return fail(fmt.Errorf("%w: helper expectation does not match this daemon build/protocol", ErrIncompatible))
+		}
 	}
 	target := cfg.Target.normalize()
 	if target.Server.BaseURL == "" {

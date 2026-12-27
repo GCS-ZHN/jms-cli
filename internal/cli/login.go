@@ -43,6 +43,11 @@ Backends:
   -b ws         KoKo WebSocket terminal ("websocket" is accepted as an alias)
   -b auto       SSH first; WebSocket only if SSH setup fails (default)
 
+Use --via tunnel to reuse a live SSH tunnel and its real PTY. The terminal
+type, color capabilities and initial size come from this invocation, not from
+the daemon's startup environment. --via tunnel cannot be combined with an
+explicit --backend.
+
 The transport registry selects the backend; the CLI logs the backend that was
 actually opened. Interactive login requires a terminal on stdin; a non-TTY
 stdin fails cleanly with exit code 1.

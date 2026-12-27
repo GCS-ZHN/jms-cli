@@ -58,6 +58,10 @@ Backends:
   -b ws         KoKo WebSocket terminal ("websocket" is accepted as an alias)
   -b auto       SSH first; WebSocket only if SSH setup fails (default)
 
+Use --via tunnel to reuse a live SSH tunnel instead of opening a direct
+connection. --via tunnel cannot be combined with an explicit --backend:
+the tunnel owns the transport.
+
 The transport registry selects the backend and the CLI logs the backend that
 was actually opened. With -b ws, KoKo's WebSocket terminal merges remote stdout
 and stderr into one stream: that output is returned as stdout and written to

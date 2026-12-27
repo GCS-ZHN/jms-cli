@@ -76,16 +76,67 @@ func (s *session) ResolveAsset(ctx context.Context, name, account, protocol stri
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	asset, perms, protocols, err := s.fetchAsset(ctx, name)
+	if err != nil {
+		return Asset{}, err
+	}
+	selectedAccount := account
+	if selectedAccount == "" {
+		selectedAccount = selectAccount(perms)
+	}
+	selectedProtocol := protocol
+	if selectedProtocol == "" {
+		selectedProtocol = selectProtocol(protocols)
+	}
+	asset.Account = selectedAccount
+	asset.Protocol = selectedProtocol
+	return asset, nil
+}
+
+// RevalidateAsset checks that account and protocol remain permitted choices
+// for the named asset. Unlike ResolveAsset, a non-empty account or protocol
+// is not accepted merely because it was requested: the current asset detail
+// must still list it in permed_accounts/permed_protocols. A missing list
+// keeps the historical fallbacks (@INPUT account, ssh protocol).
+//
+// It performs only authenticated GETs and returns ErrAssetPermission (plus a
+// secret-free explanation) when a previously bound choice was removed.
+func (s *session) RevalidateAsset(ctx context.Context, name, account, protocol string) (Asset, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if account == "" || protocol == "" {
+		return s.ResolveAsset(ctx, name, account, protocol)
+	}
+	asset, perms, protocols, err := s.fetchAsset(ctx, name)
+	if err != nil {
+		return Asset{}, err
+	}
+	if !permittedAccount(perms, account) {
+		return Asset{}, fmt.Errorf("%w: asset %q no longer permits account %q", ErrAssetPermission, name, account)
+	}
+	if !permittedProtocol(protocols, protocol) {
+		return Asset{}, fmt.Errorf("%w: asset %q no longer permits protocol %q", ErrAssetPermission, name, protocol)
+	}
+	asset.Account = account
+	asset.Protocol = protocol
+	return asset, nil
+}
+
+// fetchAsset performs the exact-name search and detail lookup shared by
+// ResolveAsset and RevalidateAsset. The returned asset has no account or
+// protocol selected yet.
+func (s *session) fetchAsset(ctx context.Context, name string) (Asset, []map[string]any, []map[string]any, error) {
 	matches := make([]map[string]any, 0)
 	err := s.walkPages(ctx, assetsPath, url.Values{"search": {name}}, func(raw map[string]any) bool {
 		matches = append(matches, raw)
 		return true
 	})
 	if err != nil {
-		return Asset{}, err
+		return Asset{}, nil, nil, err
 	}
 	if len(matches) == 0 {
-		return Asset{}, &AssetNotFoundError{Name: name}
+		return Asset{}, nil, nil, &AssetNotFoundError{Name: name}
 	}
 
 	// An exact name match wins over the first search hit.
@@ -99,7 +150,7 @@ func (s *session) ResolveAsset(ctx context.Context, name, account, protocol stri
 
 	assetID := scalarString(target["id"])
 	if assetID == "" {
-		return Asset{}, &AssetError{
+		return Asset{}, nil, nil, &AssetError{
 			Name:    name,
 			Message: fmt.Sprintf("Asset %q is missing an id in the search result.", name),
 		}
@@ -108,11 +159,11 @@ func (s *session) ResolveAsset(ctx context.Context, name, account, protocol stri
 	detailPath := assetsPath + url.PathEscape(assetID) + "/"
 	data, status, err := s.apiCall(ctx, http.MethodGet, detailPath, nil, nil)
 	if err != nil {
-		return Asset{}, err
+		return Asset{}, nil, nil, err
 	}
 	detail, ok := data.(map[string]any)
 	if !ok {
-		return Asset{}, &APIError{
+		return Asset{}, nil, nil, &APIError{
 			Method:     http.MethodGet,
 			Path:       detailPath,
 			StatusCode: status,
@@ -121,7 +172,7 @@ func (s *session) ResolveAsset(ctx context.Context, name, account, protocol stri
 	}
 	perms, err := objectArray(detail, "permed_accounts")
 	if err != nil {
-		return Asset{}, &APIError{
+		return Asset{}, nil, nil, &APIError{
 			Method:     http.MethodGet,
 			Path:       detailPath,
 			StatusCode: status,
@@ -130,7 +181,7 @@ func (s *session) ResolveAsset(ctx context.Context, name, account, protocol stri
 	}
 	protocols, err := objectArray(detail, "permed_protocols")
 	if err != nil {
-		return Asset{}, &APIError{
+		return Asset{}, nil, nil, &APIError{
 			Method:     http.MethodGet,
 			Path:       detailPath,
 			StatusCode: status,
@@ -138,19 +189,37 @@ func (s *session) ResolveAsset(ctx context.Context, name, account, protocol stri
 		}
 	}
 
-	selectedAccount := account
-	if selectedAccount == "" {
-		selectedAccount = selectAccount(perms)
-	}
-	selectedProtocol := protocol
-	if selectedProtocol == "" {
-		selectedProtocol = selectProtocol(protocols)
-	}
-
 	asset := assetFromRaw(target, name)
-	asset.Account = selectedAccount
-	asset.Protocol = selectedProtocol
-	return asset, nil
+	return asset, perms, protocols, nil
+}
+
+// permittedAccount reports whether selected is still listed by alias or
+// username. An empty permitted-account list retains the @INPUT fallback used
+// by selectAccount.
+func permittedAccount(perms []map[string]any, selected string) bool {
+	if len(perms) == 0 {
+		return selected == "@INPUT"
+	}
+	for _, account := range perms {
+		if scalarString(account["alias"]) == selected || scalarString(account["username"]) == selected {
+			return true
+		}
+	}
+	return false
+}
+
+// permittedProtocol reports whether selected is still listed. Assets without
+// a protocol list retain the ssh fallback used by selectProtocol.
+func permittedProtocol(protocols []map[string]any, selected string) bool {
+	if len(protocols) == 0 {
+		return strings.EqualFold(selected, "ssh")
+	}
+	for _, protocol := range protocols {
+		if strings.EqualFold(scalarString(protocol["name"]), selected) {
+			return true
+		}
+	}
+	return false
 }
 
 // selectAccount chooses the connection-token account alias. The connection
