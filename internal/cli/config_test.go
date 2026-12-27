@@ -878,7 +878,7 @@ func TestHelpAndUsage(t *testing.T) {
 		h := newHarness(t)
 		code := h.run("--help")
 		h.requireExit(code, 0)
-		for _, want := range []string{"config", "ls", "exec", "login", "Usage:", "config add"} {
+		for _, want := range []string{"config", "ls", "exec", "login", "sftp", "ssh-pipe", "Usage:", "config add"} {
 			requireContains(t, "help", h.out(), want)
 		}
 		requireNotContains(t, "help", h.out(), "--config")
@@ -923,6 +923,40 @@ func TestHelpAndUsage(t *testing.T) {
 		h.requireExit(code, 0)
 		for _, want := range []string{"ws", "WebSocket", "merges remote stdout", "stderr"} {
 			requireContains(t, "exec help", h.out(), want)
+		}
+	})
+
+	t.Run("sftp_help", func(t *testing.T) {
+		h := newHarness(t)
+		code := h.run("sftp", "--help")
+		h.requireExit(code, 0)
+		for _, want := range []string{
+			"<src> <dst>", "parallel", "policy", "split-policy", "chroot",
+			"no-verify", "recursive", "skip-hidden", "account", "relay", "Usage:",
+		} {
+			requireContains(t, "sftp help", h.out(), want)
+		}
+		requireNotContains(t, "sftp help", h.out(), "--config")
+		if h.errOut() != "" {
+			t.Errorf("sftp help wrote to stderr: %q", h.errOut())
+		}
+		if h.loginCalls != 0 {
+			t.Error("sftp --help contacted the server")
+		}
+	})
+
+	t.Run("ssh_pipe_help", func(t *testing.T) {
+		h := newHarness(t)
+		code := h.run("ssh-pipe", "--help")
+		h.requireExit(code, 0)
+		for _, want := range []string{"classic rsync", "openrsync", "-l <asset>", "<asset>@<server>"} {
+			requireContains(t, "ssh-pipe help", h.out(), want)
+		}
+		if h.errOut() != "" {
+			t.Errorf("ssh-pipe help wrote to stderr: %q", h.errOut())
+		}
+		if h.loginCalls != 0 {
+			t.Error("ssh-pipe --help contacted the server")
 		}
 	})
 

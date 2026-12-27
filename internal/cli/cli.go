@@ -15,10 +15,14 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	xssh "golang.org/x/crypto/ssh"
 
+	"github.com/GCS-ZHN/jms-cli/internal/bridge"
 	"github.com/GCS-ZHN/jms-cli/internal/config"
 	"github.com/GCS-ZHN/jms-cli/internal/jumpserver"
+	"github.com/GCS-ZHN/jms-cli/internal/transfer"
 	"github.com/GCS-ZHN/jms-cli/internal/transport"
+	transportssh "github.com/GCS-ZHN/jms-cli/internal/transport/ssh"
 )
 
 // Exit codes returned by Run.
@@ -62,6 +66,16 @@ type Deps struct {
 	// implementation. Tests inject a channel so they never install real signal
 	// handlers.
 	NotifySignals func() (<-chan os.Signal, func())
+	// RunDirect executes a direct local<->remote SFTP transfer for the sftp
+	// command. Defaults to transfer.Direct (production SSHConnector).
+	RunDirect func(ctx context.Context, session jumpserver.Session, asset jumpserver.Asset, spec transfer.TransferSpec, opts transfer.Options) (transfer.Summary, error)
+	// Dial opens the raw authenticated SSH connection used by ssh-pipe.
+	// Defaults to dialSSH, which calls internal/transport/ssh.Dial and adapts
+	// *ssh.Conn to SSHConn. Tests inject a fake to observe Close.
+	Dial func(ctx context.Context, session jumpserver.Session, asset jumpserver.Asset, opts transportssh.DialOptions) (SSHConn, error)
+	// RelayBridge relays ssh-pipe's stdio to the remote command and returns
+	// its exit status. Defaults to bridge.Relay.
+	RelayBridge func(ctx context.Context, client *xssh.Client, remoteCommand string, stdin io.Reader, stdout, stderr io.Writer) (int, error)
 }
 
 // DefaultDeps returns the production dependencies.
@@ -75,6 +89,9 @@ func DefaultDeps() Deps {
 		OpenBackend:   transport.OpenBackend,
 		OpenStore:     config.Open,
 		NotifySignals: notifyTerminationSignals,
+		RunDirect:     transfer.Direct,
+		Dial:          dialSSH,
+		RelayBridge:   bridge.Relay,
 	}
 }
 
@@ -102,6 +119,15 @@ func (d Deps) withDefaults() Deps {
 	}
 	if d.NotifySignals == nil {
 		d.NotifySignals = notifyTerminationSignals
+	}
+	if d.RunDirect == nil {
+		d.RunDirect = transfer.Direct
+	}
+	if d.Dial == nil {
+		d.Dial = dialSSH
+	}
+	if d.RelayBridge == nil {
+		d.RelayBridge = bridge.Relay
 	}
 	return d
 }
@@ -135,6 +161,83 @@ type rootOptions struct {
 	configPath string
 }
 
+// rootFlagPresets carries root persistent flags found before the subcommand by
+// splitLeadingRootFlags.
+type rootFlagPresets struct {
+	logLevel      string
+	hasLogLevel   bool
+	configPath    string
+	hasConfigPath bool
+}
+
+// apply sets any pre-scanned root flag values on the root options.
+func (o *rootOptions) apply(p rootFlagPresets) {
+	if p.hasLogLevel {
+		o.logLevel = p.logLevel
+	}
+	if p.hasConfigPath {
+		o.configPath = p.configPath
+	}
+}
+
+// splitLeadingRootFlags extracts root persistent flags that appear before the
+// subcommand and returns the remaining arguments.
+//
+// Cobra hands flags that precede a DisableFlagParsing command (ssh-pipe)
+// through to that command's argument list and never parses them on the root,
+// so the CLI consumes them up front. This makes `jms -l debug ssh-pipe ...`
+// work while `-l` after `ssh-pipe` still means rsync's asset flag. For every
+// other command the result is equivalent to Cobra's normal parsing: flags
+// after the subcommand are left untouched. Unknown flags and -h/--help are
+// left for Cobra to handle; parsing also stops at "--" and at the first
+// non-flag token (the subcommand).
+func splitLeadingRootFlags(args []string) ([]string, rootFlagPresets) {
+	var presets rootFlagPresets
+	for i := 0; i < len(args); {
+		tok := args[i]
+		switch {
+		case tok == "--":
+			return args[i:], presets
+		case tok == "-l" || tok == "--log-level":
+			if i+1 >= len(args) {
+				// Missing value: leave it for Cobra to report as a usage
+				// error on the root command.
+				return args[i:], presets
+			}
+			presets.logLevel = args[i+1]
+			presets.hasLogLevel = true
+			i += 2
+		case strings.HasPrefix(tok, "--log-level="):
+			presets.logLevel = strings.TrimPrefix(tok, "--log-level=")
+			presets.hasLogLevel = true
+			i++
+		case strings.HasPrefix(tok, "-l") && len(tok) > 2:
+			// pflag-style attached value: -ldebug or -l=debug.
+			presets.logLevel = strings.TrimPrefix(tok[2:], "=")
+			presets.hasLogLevel = true
+			i++
+		case tok == "--config":
+			if i+1 >= len(args) {
+				return args[i:], presets
+			}
+			presets.configPath = args[i+1]
+			presets.hasConfigPath = true
+			i += 2
+		case strings.HasPrefix(tok, "--config="):
+			presets.configPath = strings.TrimPrefix(tok, "--config=")
+			presets.hasConfigPath = true
+			i++
+		case strings.HasPrefix(tok, "-"):
+			// -h/--help or an unknown root flag: let Cobra decide.
+			return args[i:], presets
+		default:
+			// First non-flag token is the subcommand.
+			return args[i:], presets
+		}
+	}
+	return nil, presets
+}
+
 // Run executes the jms CLI with args (the arguments after the program name)
 // and returns the process exit code. Usage errors return ExitUsage, runtime
 // failures return ExitRuntime, and a remote exec exit status is propagated
@@ -148,8 +251,10 @@ func Run(ctx context.Context, args []string, deps Deps) int {
 		args = []string{}
 	}
 
-	root := newRoot(deps)
-	root.SetArgs(args)
+	remaining, presets := splitLeadingRootFlags(args)
+	root, opts := newRoot(deps)
+	opts.apply(presets)
+	root.SetArgs(remaining)
 	cmd, err := root.ExecuteContextC(ctx)
 	if err == nil {
 		return ExitOK
@@ -163,6 +268,12 @@ func Run(ctx context.Context, args []string, deps Deps) int {
 		if remote.Code > 0 && remote.Code <= 255 {
 			return remote.Code
 		}
+		return ExitRuntime
+	}
+	// A command may already have written its own diagnostic (for example
+	// ssh-pipe's "jms ssh-pipe: fatal: ..." line). Do not print it twice.
+	var reported *reportedError
+	if errors.As(err, &reported) {
 		return ExitRuntime
 	}
 
@@ -194,8 +305,9 @@ func isUnknownCommandError(err error) bool {
 	return err != nil && strings.HasPrefix(err.Error(), "unknown command ")
 }
 
-// newRoot builds the full command tree for one invocation.
-func newRoot(deps Deps) *cobra.Command {
+// newRoot builds the full command tree for one invocation. The returned
+// options are the values bound to the root persistent flags.
+func newRoot(deps Deps) (*cobra.Command, *rootOptions) {
 	opts := &rootOptions{}
 	root := &cobra.Command{
 		Use:   "jms",
@@ -211,12 +323,16 @@ Commands:
   ls [server]                                  list available assets
   exec [flags] <target> <command...>           run a command on an asset
   login [flags] <target>                       open an interactive terminal
+  sftp [flags] <src> <dst>                     transfer files over SFTP
+  ssh-pipe ...                                 rsync/scp stdio bridge (rsync -e)
 
 Examples:
   jms config add prod
   jms ls @prod
   jms exec -b ssh web-01@prod 'uname -a'
-  jms login -b ssh web-01@prod`,
+  jms login -b ssh web-01@prod
+  jms sftp ./report.pdf web-01@prod:/reports/report.pdf
+  rsync -avz -e 'jms ssh-pipe' ./project/ web-01@prod:/data/`,
 		SilenceUsage:      true,
 		SilenceErrors:     true,
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
@@ -246,8 +362,10 @@ Examples:
 		newLSCommand(deps, opts),
 		newExecCommand(deps, opts),
 		newLoginCommand(deps, opts),
+		newSFTPCommand(deps, opts),
+		newSSHPipeCommand(deps, opts),
 	)
-	return root
+	return root, opts
 }
 
 // parseLogLevel parses the case-insensitive --log-level value.

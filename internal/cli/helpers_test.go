@@ -13,9 +13,13 @@ import (
 	"testing"
 	"time"
 
+	xssh "golang.org/x/crypto/ssh"
+
 	"github.com/GCS-ZHN/jms-cli/internal/config"
 	"github.com/GCS-ZHN/jms-cli/internal/jumpserver"
+	"github.com/GCS-ZHN/jms-cli/internal/transfer"
 	"github.com/GCS-ZHN/jms-cli/internal/transport"
+	transportssh "github.com/GCS-ZHN/jms-cli/internal/transport/ssh"
 )
 
 // defaultTestConfig is a v1 plaintext config, which the config package
@@ -154,10 +158,20 @@ func (f *fakeSession) ResolveAsset(_ context.Context, name, account, protocol st
 		asset.Name = name
 	}
 	if asset.Account == "" {
-		asset.Account = "@USER"
+		// Mirror jumpserver.Session.ResolveAsset: an explicit account override
+		// wins; otherwise the fake selects @USER.
+		if account != "" {
+			asset.Account = account
+		} else {
+			asset.Account = "@USER"
+		}
 	}
 	if asset.Protocol == "" {
-		asset.Protocol = "ssh"
+		if protocol != "" {
+			asset.Protocol = protocol
+		} else {
+			asset.Protocol = "ssh"
+		}
 	}
 	return asset, nil
 }
@@ -246,6 +260,47 @@ func (t *fakeInteractiveTerminal) Interactive(ctx context.Context) error {
 	return nil
 }
 
+// fakeSSHConn is an SSHConn fake for ssh-pipe tests. It records Close so the
+// tests can prove the connection is released on every path.
+type fakeSSHConn struct {
+	client     *xssh.Client
+	closeErr   error
+	closed     bool
+	closeCalls int
+}
+
+func (c *fakeSSHConn) Client() *xssh.Client { return c.client }
+
+func (c *fakeSSHConn) Close() error {
+	c.closed = true
+	c.closeCalls++
+	return c.closeErr
+}
+
+// directCall records one injected transfer.Direct invocation.
+type directCall struct {
+	session jumpserver.Session
+	asset   jumpserver.Asset
+	spec    transfer.TransferSpec
+	opts    transfer.Options
+}
+
+// dialCall records one injected ssh-pipe Dial invocation.
+type dialCall struct {
+	session jumpserver.Session
+	asset   jumpserver.Asset
+	opts    transportssh.DialOptions
+}
+
+// relayCall records one injected ssh-pipe bridge invocation.
+type relayCall struct {
+	client        *xssh.Client
+	remoteCommand string
+	stdin         io.Reader
+	stdout        io.Writer
+	stderr        io.Writer
+}
+
 // testHarness bundles a temp config path, captured streams, injectable fakes
 // and recorded call information for one CLI test.
 type testHarness struct {
@@ -274,6 +329,13 @@ type testHarness struct {
 	// signal source that never fires; a buffered channel lets tests trigger
 	// graceful cancellation deterministically.
 	signalCh chan os.Signal
+	// sftp injection.
+	runDirect func(ctx context.Context, session jumpserver.Session, asset jumpserver.Asset, spec transfer.TransferSpec, opts transfer.Options) (transfer.Summary, error)
+	// ssh-pipe injection.
+	dialFn  func(ctx context.Context, session jumpserver.Session, asset jumpserver.Asset, opts transportssh.DialOptions) (SSHConn, error)
+	dialErr error
+	relayFn func(ctx context.Context, client *xssh.Client, remoteCommand string, stdin io.Reader, stdout, stderr io.Writer) (int, error)
+	sshConn *fakeSSHConn
 
 	// recorded calls
 	loginCalls           int
@@ -288,6 +350,9 @@ type testHarness struct {
 	openedSessions       []jumpserver.Session
 	signalRegistrations  int
 	signalStops          int
+	directCalls          []directCall
+	dialCalls            []dialCall
+	relayCalls           []relayCall
 }
 
 func newHarness(t *testing.T) *testHarness {
@@ -304,6 +369,7 @@ func newHarness(t *testing.T) *testHarness {
 		interactive: &fakeInteractiveTerminal{
 			fakeTerminal: &fakeTerminal{},
 		},
+		sshConn: &fakeSSHConn{client: &xssh.Client{}},
 	}
 }
 
@@ -364,6 +430,46 @@ func (h *testHarness) deps() Deps {
 			return h.signalCh, func() {
 				h.signalStops++
 			}
+		},
+		RunDirect: func(ctx context.Context, session jumpserver.Session, asset jumpserver.Asset, spec transfer.TransferSpec, opts transfer.Options) (transfer.Summary, error) {
+			h.directCalls = append(h.directCalls, directCall{session: session, asset: asset, spec: spec, opts: opts})
+			if h.runDirect != nil {
+				return h.runDirect(ctx, session, asset, spec, opts)
+			}
+			direction := "download"
+			if spec.IsUpload {
+				direction = "upload"
+			}
+			return transfer.Summary{
+				Direction:  direction,
+				Files:      1,
+				Tasks:      1,
+				Workers:    opts.Workers,
+				TotalBytes: 42,
+			}, nil
+		},
+		Dial: func(ctx context.Context, session jumpserver.Session, asset jumpserver.Asset, opts transportssh.DialOptions) (SSHConn, error) {
+			h.dialCalls = append(h.dialCalls, dialCall{session: session, asset: asset, opts: opts})
+			if h.dialFn != nil {
+				return h.dialFn(ctx, session, asset, opts)
+			}
+			if h.dialErr != nil {
+				return nil, h.dialErr
+			}
+			return h.sshConn, nil
+		},
+		RelayBridge: func(ctx context.Context, client *xssh.Client, remoteCommand string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+			h.relayCalls = append(h.relayCalls, relayCall{
+				client:        client,
+				remoteCommand: remoteCommand,
+				stdin:         stdin,
+				stdout:        stdout,
+				stderr:        stderr,
+			})
+			if h.relayFn != nil {
+				return h.relayFn(ctx, client, remoteCommand, stdin, stdout, stderr)
+			}
+			return 0, nil
 		},
 	}
 }

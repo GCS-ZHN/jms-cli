@@ -188,3 +188,97 @@ func TestProductionRegistryRoutesExecAndLogin(t *testing.T) {
 		})
 	}
 }
+
+// TestProductionSftpAndSSHPipeWiring exercises the real DefaultDeps wiring for
+// the two P1 transfer commands with only the network-facing Login faked:
+//
+//   - sftp: cli -> transfer.Direct -> transfer.SSHConnector -> ssh.Dial
+//   - ssh-pipe: cli -> dialSSH -> ssh.Dial
+//
+// Both real paths stop at connection-token creation against the refusing test
+// session, so no network, real server or credentials are involved. Reaching a
+// token error proves the production dependencies (not just injected test
+// fakes) are wired all the way to the SSH transport stack.
+func TestProductionSftpAndSSHPipeWiring(t *testing.T) {
+	configPath := writeTempConfig(t)
+	localFile := filepath.Join(t.TempDir(), "local.bin")
+	if err := os.WriteFile(localFile, []byte("test payload"), 0o600); err != nil {
+		t.Fatalf("write local transfer file: %v", err)
+	}
+	session := &tokenRefusingSession{}
+
+	run := func(args ...string) (code int, stdout, stderr string, mfaProvided bool) {
+		var outBuf, errBuf bytes.Buffer
+		deps := cli.DefaultDeps()
+		deps.Stdin = strings.NewReader("")
+		deps.StdinFile = nil
+		deps.Stdout = &outBuf
+		deps.Stderr = &errBuf
+		// Only Login and signals are faked; RunDirect, Dial and RelayBridge
+		// keep their production defaults.
+		deps.Login = func(_ context.Context, _ config.Server, opts jumpserver.LoginOptions) (jumpserver.Session, error) {
+			mfaProvided = opts.MFA != nil
+			return session, nil
+		}
+		deps.NotifySignals = func() (<-chan os.Signal, func()) { return nil, func() {} }
+		code = cli.Run(context.Background(), args, deps)
+		return code, outBuf.String(), errBuf.String(), mfaProvided
+	}
+
+	t.Run("sftp_reaches_transfer_engine_and_ssh_dial", func(t *testing.T) {
+		session.tokenCalls = 0
+		code, stdout, stderr, mfaProvided := run(
+			"sftp", "--config", configPath, localFile, "web-01@fake:/remote/local.bin")
+		if code != cli.ExitRuntime {
+			t.Fatalf("exit code = %d, want %d\nstdout:\n%s\nstderr:\n%s", code, cli.ExitRuntime, stdout, stderr)
+		}
+		if stdout != "" {
+			t.Errorf("failed sftp transfer wrote to stdout: %q", stdout)
+		}
+		if !strings.Contains(stderr, "Error:") {
+			t.Errorf("stderr missing the Error line:\n%s", stderr)
+		}
+		if !strings.Contains(stderr, "connection token failed") {
+			t.Errorf("sftp did not reach the real SSH transfer connector (no token failure):\n%s", stderr)
+		}
+		lower := strings.ToLower(stderr)
+		for _, bad := range []string{"unknown backend", "no backend available", "no such file"} {
+			if strings.Contains(lower, bad) {
+				t.Errorf("unexpected production wiring error %q:\n%s", bad, stderr)
+			}
+		}
+		if !mfaProvided {
+			t.Error("sftp login was not given the normal MFA prompt callback")
+		}
+		if session.tokenCalls == 0 {
+			t.Error("sftp never attempted to create a connection token")
+		}
+	})
+
+	t.Run("ssh_pipe_reaches_ssh_dial_without_mfa_prompt", func(t *testing.T) {
+		session.tokenCalls = 0
+		code, stdout, stderr, mfaProvided := run(
+			"ssh-pipe", "--config", configPath, "-l", "web-01", "fake", "echo", "hi")
+		if code != cli.ExitRuntime {
+			t.Fatalf("exit code = %d, want %d\nstdout:\n%s\nstderr:\n%s", code, cli.ExitRuntime, stdout, stderr)
+		}
+		if stdout != "" {
+			t.Errorf("failed ssh-pipe wrote to stdout: %q", stdout)
+		}
+		if !strings.HasPrefix(stderr, "jms ssh-pipe: fatal: ") {
+			t.Errorf("ssh-pipe setup failure did not use the single fatal line:\n%s", stderr)
+		}
+		if strings.Contains(stderr, "Error:") {
+			t.Errorf("ssh-pipe setup failure printed a generic Error line:\n%s", stderr)
+		}
+		if !strings.Contains(stderr, "connection token failed") {
+			t.Errorf("ssh-pipe did not reach the real SSH dial path (no token failure):\n%s", stderr)
+		}
+		if mfaProvided {
+			t.Error("ssh-pipe login was given an MFA prompt callback; stdin must stay protocol-only")
+		}
+		if session.tokenCalls == 0 {
+			t.Error("ssh-pipe never attempted to create a connection token")
+		}
+	})
+}
