@@ -1,0 +1,546 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/GCS-ZHN/jms-cli/internal/buildinfo"
+	"github.com/GCS-ZHN/jms-cli/internal/config"
+	"github.com/GCS-ZHN/jms-cli/internal/jumpserver"
+	"github.com/GCS-ZHN/jms-cli/internal/tunnel/rpc"
+	"github.com/GCS-ZHN/jms-cli/internal/tunnel/runtime"
+)
+
+const (
+	// viaTunnel is the only accepted value of --via.
+	viaTunnel = "tunnel"
+	// defaultServeCommand is the asset helper name looked up in the asset
+	// account's login PATH. Deployments with another path use
+	// `jms tunnel up --serve-command PATH`.
+	defaultServeCommand = "jms"
+	// tunnelHelperMaxConnections leaves room for parallel SFTP clients and
+	// their verification/merge exec commands on one helper.
+	tunnelHelperMaxConnections = 64
+)
+
+// tunnelOptions holds flags shared by `tunnel up`/`status`/`down`.
+type tunnelOptions struct {
+	account      string
+	protocol     string
+	jsonOut      bool
+	all          bool
+	serveCommand string
+	sftpServer   string
+	idleTimeout  time.Duration
+}
+
+// tunnelStart controls owner creation from a command invocation.
+type tunnelStart struct {
+	Account      string
+	Protocol     string
+	ServeCommand string
+	SFTPPath     string
+	Required     []string
+	IdleTimeout  time.Duration
+	DisableIdle  bool
+	// Interactive permits an MFA prompt through deps.Stdin. Commands whose
+	// stdin is protocol data (ssh-pipe) must leave this false.
+	Interactive bool
+}
+
+// tunnelManager returns the production manager for this build. The daemon
+// re-executes the current binary and writes only non-secret diagnostics to
+// stderr.
+func tunnelManager(deps Deps) *runtime.Manager {
+	return &runtime.Manager{
+		BuildInfo:    buildinfo.Current(buildVersion()),
+		DaemonStderr: deps.Stderr,
+	}
+}
+
+// metadataServer loads only non-secret server metadata. Unlike resolveServer
+// it never resolves credentials or touches the keyring, so an existing tunnel
+// can be found without any JumpServer API activity.
+func metadataServer(store *config.Store, alias string) (config.Server, error) {
+	cfg, err := store.Load()
+	if err != nil {
+		return config.Server{}, fmt.Errorf("load server metadata: %w", err)
+	}
+	if alias == "" {
+		if cfg.Default == "" {
+			return config.Server{}, fmt.Errorf(
+				"no default server is configured in %s; add one with 'jms config add <alias>'",
+				store.Path())
+		}
+		alias = cfg.Default
+	}
+	server, ok := cfg.Servers[alias]
+	if !ok {
+		return config.Server{}, fmt.Errorf("unknown server alias %q in %s", alias, store.Path())
+	}
+	return server, nil
+}
+
+// serverIdentity returns the non-secret identity used to match local owners.
+func serverIdentity(server config.Server) runtime.ServerIdentity {
+	return runtime.ServerIdentity{ID: server.ID, Name: server.Name, BaseURL: server.BaseURL()}
+}
+
+// helperConfig builds the command and expected identity for the asset helper.
+// The build must match this binary exactly; protocol version is checked
+// separately by the runtime/helper startup handshake.
+func helperConfig(serveCommand, sftpServer string, required []string) runtime.HelperConfig {
+	if strings.TrimSpace(serveCommand) == "" {
+		serveCommand = defaultServeCommand
+	}
+	args := []string{
+		"serve",
+		"--listen", "127.0.0.1:0",
+		"--protocol", strconv.Itoa(rpc.ProtocolVersion),
+		"--max-connections", strconv.Itoa(tunnelHelperMaxConnections),
+	}
+	if sftpServer != "" {
+		args = append(args, "--sftp-server", sftpServer)
+	}
+	caps := append([]string(nil), required...)
+	sort.Strings(caps)
+	return runtime.HelperConfig{
+		Command:              serveCommand,
+		Args:                 args,
+		BuildInfo:            buildinfo.Current(buildVersion()),
+		Protocol:             rpc.ProtocolVersion,
+		RequiredCapabilities: caps,
+	}
+}
+
+// findOrStartTunnel returns a live owner without logging in when one matches,
+// or logs in once and starts a new owner when none exists. A matching owner
+// with a different build is never taken over.
+func findOrStartTunnel(
+	ctx context.Context,
+	deps Deps,
+	configPath, targetSpec string,
+	start tunnelStart,
+) (*runtime.Client, error) {
+	target := ParseTarget(targetSpec)
+	if target.Asset == "" {
+		return nil, usagef("tunnel target must not be empty")
+	}
+	store, err := openStore(deps, configPath)
+	if err != nil {
+		return nil, err
+	}
+	meta, err := metadataServer(store, target.Server)
+	if err != nil {
+		return nil, err
+	}
+	manager := tunnelManager(deps)
+	query := runtime.Query{
+		Server:    serverIdentity(meta),
+		AssetName: target.Asset,
+		Account:   start.Account,
+		Protocol:  start.Protocol,
+		BuildInfo: manager.BuildInfo,
+	}
+	client, err := manager.Find(ctx, query)
+	if err == nil {
+		return client, nil
+	}
+	if !errors.Is(err, runtime.ErrNotFound) {
+		if errors.Is(err, runtime.ErrAmbiguous) {
+			return nil, fmt.Errorf("%w; specify --account or --protocol to select one tunnel", err)
+		}
+		return nil, fmt.Errorf("find tunnel for %s: %w", targetSpec, err)
+	}
+
+	// No live owner: perform the normal foreground authentication. Only this
+	// creation path logs in; reused operations never call the login API.
+	server, err := resolveServer(store, target.Server)
+	if err != nil {
+		return nil, err
+	}
+	var session jumpserver.Session
+	if start.Interactive {
+		session, err = authenticate(ctx, deps, server, newPrompter(deps))
+	} else {
+		session, err = deps.Login(ctx, server, jumpserver.LoginOptions{})
+	}
+	if err != nil {
+		return nil, fmt.Errorf("authenticate to server %q: %w", server.Name, err)
+	}
+	asset, err := session.ResolveAsset(ctx, target.Asset, start.Account, start.Protocol)
+	if err != nil {
+		if errors.Is(err, jumpserver.ErrAssetNotFound) {
+			return nil, fmt.Errorf("asset %q not found on server %q: %w", target.Asset, server.Name, err)
+		}
+		return nil, fmt.Errorf("resolve asset %q on server %q: %w", target.Asset, server.Name, err)
+	}
+	if !strings.EqualFold(asset.Protocol, "ssh") {
+		return nil, fmt.Errorf("asset %q resolves to protocol %q; --via tunnel requires SSH", target.Asset, asset.Protocol)
+	}
+	state, err := jumpserver.ExportSession(session)
+	if err != nil {
+		return nil, fmt.Errorf("hand off authenticated session: %w", err)
+	}
+	req := runtime.StartRequest{
+		Target: runtime.Target{
+			Server:    serverIdentity(server),
+			AssetName: target.Asset,
+			AssetID:   asset.ID,
+			Account:   asset.Account,
+			Protocol:  asset.Protocol,
+		},
+		SessionState: state,
+		BuildInfo:    manager.BuildInfo,
+		Helper:       helperConfig(start.ServeCommand, start.SFTPPath, start.Required),
+		IdleTimeout:  start.IdleTimeout,
+		DisableIdle:  start.DisableIdle,
+	}
+	client, err = manager.Start(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("start tunnel for %s: %w", targetSpec, err)
+	}
+	return client, nil
+}
+
+// newTunnelCommand builds the `tunnel` management group.
+func newTunnelCommand(deps Deps, rootOpts *rootOptions) *cobra.Command {
+	group := &cobra.Command{
+		Use:   "tunnel",
+		Short: "Manage persistent, reused SSH tunnels to assets",
+		Long: `Manage persistent tunnels to SSH assets through KoKo's VS Code-style
+tunnel support and the compatible ` + "`jms serve`" + ` helper on the asset.
+
+All of the participating jms executables (the local CLI, the local tunnel
+process and the asset helper) must be the same build. A mismatched build is
+reported and never silently reused.
+
+An owner holds one authenticated KoKo SSH connection and its JumpServer API
+session. Commands using --via tunnel borrow that connection without logging in
+again. The daemon revalidates the bound asset before each operation. The
+default idle timeout is 30m; active operations do not count as idle.`,
+	}
+	group.AddCommand(
+		newTunnelUpCommand(deps, rootOpts),
+		newTunnelStatusCommand(deps, rootOpts),
+		newTunnelDownCommand(deps, rootOpts),
+	)
+	return group
+}
+
+func newTunnelUpCommand(deps Deps, rootOpts *rootOptions) *cobra.Command {
+	opts := &tunnelOptions{}
+	cmd := &cobra.Command{
+		Use:   "up [flags] <asset>[@<server>]",
+		Short: "Establish or reuse a persistent tunnel to an asset",
+		Args:  exactlyOneTunnelTarget("tunnel up"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			client, err := findOrStartTunnel(cmd.Context(), deps, rootOpts.configPath, args[0], tunnelStart{
+				Account:      opts.account,
+				Protocol:     opts.protocol,
+				ServeCommand: opts.serveCommand,
+				SFTPPath:     opts.sftpServer,
+				Required:     rpc.Capabilities(),
+				IdleTimeout:  opts.idleTimeout,
+				DisableIdle:  opts.idleTimeout == 0,
+				Interactive:  true,
+			})
+			if err != nil {
+				return err
+			}
+			status, err := client.Status(cmd.Context())
+			if err != nil {
+				return fmt.Errorf("query tunnel status: %w", err)
+			}
+			return printTunnelStatus(deps.Stdout, status, opts.jsonOut)
+		},
+	}
+	cmd.Flags().StringVar(&opts.account, "account", "", "account alias for target lookup")
+	cmd.Flags().StringVar(&opts.protocol, "protocol", "", "asset protocol override (must resolve to ssh)")
+	cmd.Flags().StringVar(&opts.serveCommand, "serve-command", defaultServeCommand,
+		"asset-side jms executable used as the tunnel helper")
+	cmd.Flags().StringVar(&opts.sftpServer, "sftp-server", "",
+		"absolute sftp-server path on the asset (default: trusted system paths)")
+	cmd.Flags().DurationVar(&opts.idleTimeout, "idle-timeout", runtime.DefaultIdleTimeout,
+		"retire after this much idle time; 0 means never")
+	cmd.Flags().BoolVar(&opts.jsonOut, "json", false, "emit status as JSON")
+	return cmd
+}
+
+func newTunnelStatusCommand(deps Deps, rootOpts *rootOptions) *cobra.Command {
+	opts := &tunnelOptions{}
+	cmd := &cobra.Command{
+		Use:   "status [target]",
+		Short: "Show live tunnel process, helper and protocol information",
+		Long: `Show one live tunnel, or every live tunnel when no target is given.
+
+This local query does not log in to JumpServer, create an asset session or
+reset any tunnel's idle timer. Reported helper PIDs and ports belong to the
+asset namespace/loopback; the port is not a local listener.`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			manager := tunnelManager(deps)
+			if len(args) == 0 {
+				statuses, err := manager.List(cmd.Context())
+				if err != nil {
+					return fmt.Errorf("list tunnels: %w", err)
+				}
+				if opts.jsonOut {
+					views := make([]tunnelStatusView, 0, len(statuses))
+					for _, status := range statuses {
+						views = append(views, tunnelStatusFor(status))
+					}
+					return writeJSON(deps.Stdout, views)
+				}
+				if len(statuses) == 0 {
+					_, err := fmt.Fprintln(deps.Stdout, "No active tunnels.")
+					return err
+				}
+				for i, status := range statuses {
+					if i > 0 {
+						fmt.Fprintln(deps.Stdout)
+					}
+					if err := printTunnelStatus(deps.Stdout, status, false); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
+			store, err := openStore(deps, rootOpts.configPath)
+			if err != nil {
+				return err
+			}
+			target := ParseTarget(args[0])
+			if target.Asset == "" {
+				return usagef("tunnel status target must not be empty")
+			}
+			meta, err := metadataServer(store, target.Server)
+			if err != nil {
+				return err
+			}
+			status, err := manager.Status(cmd.Context(), runtime.Query{
+				Server: serverIdentity(meta), AssetName: target.Asset,
+				Account: opts.account, Protocol: opts.protocol,
+				BuildInfo: manager.BuildInfo,
+			})
+			if err != nil {
+				return fmt.Errorf("tunnel status for %s: %w", args[0], err)
+			}
+			return printTunnelStatus(deps.Stdout, status, opts.jsonOut)
+		},
+	}
+	cmd.Flags().StringVar(&opts.account, "account", "", "account alias used to choose an ambiguous tunnel")
+	cmd.Flags().StringVar(&opts.protocol, "protocol", "", "protocol used to choose an ambiguous tunnel")
+	cmd.Flags().BoolVar(&opts.jsonOut, "json", false, "emit status as JSON")
+	return cmd
+}
+
+func newTunnelDownCommand(deps Deps, rootOpts *rootOptions) *cobra.Command {
+	opts := &tunnelOptions{}
+	cmd := &cobra.Command{
+		Use:   "down [flags] [target]",
+		Short: "Stop a Go tunnel and its active operations",
+		Long: `Stop one selected Go tunnel, or every Go tunnel with --all.
+
+Stopping does not log in to JumpServer. Active operations using the selected
+owner are interrupted explicitly; they are not replayed. Python tunnel owners
+are never touched. If a target matches more than one owner, specify --account.`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if opts.all && len(args) > 0 {
+				return usagef("tunnel down accepts either a target or --all, not both")
+			}
+			if !opts.all && len(args) == 0 {
+				return usagef("tunnel down requires a target or --all")
+			}
+			manager := tunnelManager(deps)
+			if opts.all {
+				statuses, err := manager.List(cmd.Context())
+				if err != nil {
+					return fmt.Errorf("list tunnels: %w", err)
+				}
+				for _, status := range statuses {
+					if err := manager.Down(cmd.Context(), runtime.Query{
+						Server: status.Target.Server, AssetName: status.Target.AssetName,
+						Account: status.Target.Account, Protocol: status.Target.Protocol,
+						BuildInfo: manager.BuildInfo,
+					}); err != nil {
+						return fmt.Errorf("stop tunnel for %s on %s: %w", status.Target.AssetName, status.Target.Server.Name, err)
+					}
+				}
+				_, err = fmt.Fprintf(deps.Stdout, "Stopped %d tunnel(s).\n", len(statuses))
+				return err
+			}
+			store, err := openStore(deps, rootOpts.configPath)
+			if err != nil {
+				return err
+			}
+			target := ParseTarget(args[0])
+			if target.Asset == "" {
+				return usagef("tunnel down target must not be empty")
+			}
+			meta, err := metadataServer(store, target.Server)
+			if err != nil {
+				return err
+			}
+			if err := manager.Down(cmd.Context(), runtime.Query{
+				Server: serverIdentity(meta), AssetName: target.Asset,
+				Account: opts.account, Protocol: opts.protocol,
+				BuildInfo: manager.BuildInfo,
+			}); err != nil {
+				return fmt.Errorf("stop tunnel for %s: %w", args[0], err)
+			}
+			_, err = fmt.Fprintf(deps.Stdout, "Tunnel for %s stopped.\n", args[0])
+			return err
+		},
+	}
+	cmd.Flags().BoolVar(&opts.all, "all", false, "stop every Go tunnel owned by this user")
+	cmd.Flags().StringVar(&opts.account, "account", "", "account alias used to choose an ambiguous tunnel")
+	cmd.Flags().StringVar(&opts.protocol, "protocol", "", "protocol used to choose an ambiguous tunnel")
+	return cmd
+}
+
+func exactlyOneTunnelTarget(what string) cobra.PositionalArgs {
+	return func(cmd *cobra.Command, args []string) error {
+		if len(args) != 1 {
+			return usagef("%s requires exactly one target <asset>[@<server>] (got %d)", what, len(args))
+		}
+		if ParseTarget(args[0]).Asset == "" {
+			return usagef("%s target must not be empty", what)
+		}
+		return nil
+	}
+}
+
+// tunnelStatusView is the stable JSON/human projection of runtime.Status.
+// Durations are exposed as both seconds and a human-readable string; uptime is
+// the daemon's monotonic uptime, not a wall-clock difference.
+type tunnelStatusView struct {
+	Asset            string   `json:"asset"`
+	Server           string   `json:"server"`
+	Account          string   `json:"account"`
+	Protocol         string   `json:"protocol"`
+	State            string   `json:"state"`
+	Link             string   `json:"link"`
+	Auth             string   `json:"auth"`
+	DaemonVersion    string   `json:"daemon_version"`
+	DaemonRevision   string   `json:"daemon_revision,omitempty"`
+	HelperVersion    string   `json:"helper_version"`
+	HelperRevision   string   `json:"helper_revision,omitempty"`
+	ClientVersion    string   `json:"client_version"`
+	ClientRevision   string   `json:"client_revision,omitempty"`
+	ProtocolVersion  int      `json:"protocol_version"`
+	Compatible       bool     `json:"compatible"`
+	PID              int      `json:"pid"`
+	Uptime           string   `json:"uptime"`
+	UptimeSeconds    int64    `json:"uptime_seconds"`
+	ServePID         int      `json:"serve_pid"`
+	Port             int      `json:"port"`
+	ActiveOperations int      `json:"active_operations"`
+	IdleTimeout      string   `json:"idle_timeout"`
+	IdleDisabled     bool     `json:"idle_disabled"`
+	IdleFor          string   `json:"idle_for"`
+	Capabilities     []string `json:"capabilities"`
+}
+
+func tunnelStatusFor(status runtime.Status) tunnelStatusView {
+	client := buildinfo.Current(buildVersion())
+	view := tunnelStatusView{
+		Asset: status.Target.AssetName, Server: status.Target.Server.Name,
+		Account: status.Target.Account, Protocol: status.Target.Protocol,
+		State: string(status.State), Link: string(status.Link), Auth: string(status.Auth),
+		DaemonVersion: status.Daemon.Version, DaemonRevision: status.Daemon.Revision,
+		HelperVersion: status.Helper.BuildInfo.Version, HelperRevision: status.Helper.BuildInfo.Revision,
+		ClientVersion: client.Version, ClientRevision: client.Revision,
+		ProtocolVersion: status.ProtocolVersion, Compatible: status.Compatible,
+		PID: status.PID, Uptime: formatUptime(status.Uptime), UptimeSeconds: int64(status.Uptime / time.Second),
+		ServePID: status.Helper.ServePID, Port: status.Helper.ServePort,
+		ActiveOperations: status.ActiveOps, IdleTimeout: formatDuration(status.IdleTimeout),
+		IdleFor: formatDuration(status.IdleFor), Capabilities: append([]string(nil), status.Capabilities...),
+	}
+	view.IdleDisabled = status.IdleDisabled
+	if status.IdleDisabled {
+		view.IdleTimeout = "never"
+	}
+	if view.Capabilities == nil {
+		view.Capabilities = []string{}
+	}
+	return view
+}
+
+func printTunnelStatus(w io.Writer, status runtime.Status, jsonOut bool) error {
+	view := tunnelStatusFor(status)
+	if jsonOut {
+		return writeJSON(w, view)
+	}
+	target := view.Asset
+	if view.Server != "" {
+		target += "@" + view.Server
+	}
+	fmt.Fprintf(w, "%s account=%s protocol=%s state=%s\n", target, displayEmpty(view.Account), displayEmpty(view.Protocol), view.State)
+	fmt.Fprintf(w, "daemon: version=%s revision=%s pid=%d uptime=%s\n",
+		displayEmpty(view.DaemonVersion), displayEmpty(view.DaemonRevision), view.PID, view.Uptime)
+	fmt.Fprintf(w, "helper: version=%s revision=%s pid=%d port=%d protocol=%d link=%s\n",
+		displayEmpty(view.HelperVersion), displayEmpty(view.HelperRevision), view.ServePID, view.Port, view.ProtocolVersion, view.Link)
+	fmt.Fprintf(w, "client: version=%s revision=%s compatible=%t\n",
+		displayEmpty(view.ClientVersion), displayEmpty(view.ClientRevision), view.Compatible)
+	fmt.Fprintf(w, "auth=%s active=%d idle=%s idle_timeout=%s capabilities=%s\n",
+		view.Auth, view.ActiveOperations, view.IdleFor, view.IdleTimeout, strings.Join(view.Capabilities, ","))
+	return nil
+}
+
+func displayEmpty(value string) string {
+	if value == "" {
+		return "-"
+	}
+	return value
+}
+
+// formatUptime renders a duration with days, hours, minutes and seconds,
+// omitting leading zero units while retaining seconds.
+func formatUptime(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	total := int64(d / time.Second)
+	days := total / 86400
+	total %= 86400
+	hours := total / 3600
+	total %= 3600
+	minutes := total / 60
+	seconds := total % 60
+	var parts []string
+	if days > 0 {
+		parts = append(parts, fmt.Sprintf("%dd", days))
+	}
+	if hours > 0 || days > 0 {
+		parts = append(parts, fmt.Sprintf("%dh", hours))
+	}
+	if minutes > 0 || hours > 0 || days > 0 {
+		parts = append(parts, fmt.Sprintf("%dm", minutes))
+	}
+	parts = append(parts, fmt.Sprintf("%ds", seconds))
+	return strings.Join(parts, " ")
+}
+
+func formatDuration(d time.Duration) string {
+	if d <= 0 {
+		return "0s"
+	}
+	return formatUptime(d)
+}
+
+func writeJSON(w io.Writer, value any) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(value)
+}

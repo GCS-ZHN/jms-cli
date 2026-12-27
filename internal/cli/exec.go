@@ -35,6 +35,7 @@ type execOptions struct {
 	timeout  int
 	account  string
 	protocol string
+	via      string
 }
 
 // newExecCommand builds `jms exec [flags] <target> [command...]`.
@@ -82,6 +83,9 @@ Exit status:
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateVia(opts.via, cmd.Flags().Changed("backend")); err != nil {
+				return err
+			}
 			return runExec(cmd.Context(), deps, rootOpts.configPath, args[0], args[1:], opts)
 		},
 	}
@@ -90,6 +94,7 @@ Exit status:
 	cmd.Flags().IntVarP(&opts.timeout, "timeout", "t", 30, "command timeout in seconds")
 	cmd.Flags().StringVar(&opts.account, "account", "", "account alias override")
 	cmd.Flags().StringVar(&opts.protocol, "protocol", "", "protocol override")
+	cmd.Flags().StringVar(&opts.via, "via", "", "transport route: tunnel (reuse a persistent SSH tunnel)")
 	// Remote command tokens must never be consumed as exec flags: parsing
 	// stops at the first positional argument (the target).
 	cmd.Flags().SetInterspersed(false)
@@ -115,6 +120,9 @@ func runExec(
 	target := ParseTarget(targetSpec)
 	if target.Asset == "" {
 		return usagef("exec target must not be empty")
+	}
+	if opts.via == viaTunnel {
+		return runExecTunnel(ctx, deps, configPath, target, commandArgs, opts)
 	}
 
 	store, err := openStore(deps, configPath)

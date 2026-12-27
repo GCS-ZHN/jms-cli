@@ -26,6 +26,9 @@ type sshPipeRequest struct {
 	// ConfigPath is the explicit config path; empty selects the platform
 	// default.
 	ConfigPath string
+	// Via selects an explicitly requested transport route. Empty is the
+	// normal direct KoKo SSH connection; "tunnel" reuses a persistent tunnel.
+	Via string
 	// Help requests usage output instead of running the bridge.
 	Help bool
 	// logLevel is an optional --log-level given after `ssh-pipe`.
@@ -128,6 +131,15 @@ func parseSSHPipeArgs(args []string, defaultConfigPath string) (sshPipeRequest, 
 		case strings.HasPrefix(tok, "--log-level="):
 			req.logLevel = strings.TrimPrefix(tok, "--log-level=")
 			req.hasLogLevel = true
+			i++
+		case tok == "--via":
+			if i+1 >= len(args) {
+				return req, usagef("ssh-pipe: --via requires a value")
+			}
+			req.Via = args[i+1]
+			i += 2
+		case strings.HasPrefix(tok, "--via="):
+			req.Via = strings.TrimPrefix(tok, "--via=")
 			i++
 		case tok == "--config":
 			if i+1 >= len(args) {
@@ -302,6 +314,12 @@ func runSSHPipe(ctx context.Context, deps Deps, req sshPipeRequest) error {
 			return &UsageError{Err: err}
 		}
 		setupLogger(deps.Stderr, level)
+	}
+	if req.Via != "" && req.Via != viaTunnel {
+		return &UsageError{Err: fmt.Errorf("ssh-pipe: unsupported --via %q: only \"tunnel\" is supported", req.Via)}
+	}
+	if req.Via == viaTunnel {
+		return runSSHPipeTunnel(ctx, deps, req)
 	}
 
 	store, err := openStore(deps, req.ConfigPath)

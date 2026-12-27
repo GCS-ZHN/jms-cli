@@ -25,6 +25,7 @@ import (
 	"github.com/GCS-ZHN/jms-cli/internal/transfer"
 	"github.com/GCS-ZHN/jms-cli/internal/transport"
 	transportssh "github.com/GCS-ZHN/jms-cli/internal/transport/ssh"
+	"github.com/GCS-ZHN/jms-cli/internal/tunnel/runtime"
 )
 
 // Exit codes returned by Run.
@@ -283,6 +284,17 @@ func Run(ctx context.Context, args []string, deps Deps) int {
 	if args == nil {
 		args = []string{}
 	}
+	// The local tunnel owner re-executes this binary with a single internal
+	// daemon argument. It reads secret startup state only from inherited
+	// stdin and reports readiness on inherited fd 3; it must not be parsed as
+	// a normal CLI invocation or write to stdout.
+	if len(args) == 1 && args[0] == runtime.HiddenDaemonCommand {
+		if err := runtime.RunDaemon(); err != nil {
+			fmt.Fprintf(deps.Stderr, "Error: tunnel daemon: %v\n", err)
+			return ExitRuntime
+		}
+		return ExitOK
+	}
 
 	remaining, presets := splitLeadingRootFlags(args)
 	root, opts := newRoot(deps)
@@ -364,6 +376,7 @@ Commands:
   ssh-pipe ...                                 rsync/scp stdio bridge (rsync -e)
   mcp                                          start a local MCP stdio server
   stat [server]                                snapshot this account's audits
+  tunnel up|status|down                        manage reused SSH tunnels
 
 Examples:
   jms config add prod
@@ -408,6 +421,8 @@ Examples:
 		newSSHPipeCommand(deps, opts),
 		newMCPCommand(deps, opts),
 		newStatCommand(deps, opts),
+		newTunnelCommand(deps, opts),
+		newServeCommand(deps),
 	)
 	return root, opts
 }

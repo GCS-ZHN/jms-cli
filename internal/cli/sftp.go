@@ -24,6 +24,7 @@ type sftpOptions struct {
 	noVerify    bool
 	recursive   bool
 	skipHidden  bool
+	via         string
 }
 
 // newSFTPCommand builds `jms sftp [flags] <src> <dst>`.
@@ -82,6 +83,7 @@ an interactive MFA prompt when the server requires one.`,
 		"recurse into directories")
 	cmd.Flags().BoolVar(&opts.skipHidden, "skip-hidden", false,
 		"skip hidden files and directories (names starting with '.')")
+	cmd.Flags().StringVar(&opts.via, "via", "", "transport route: tunnel (reuse persistent SSH tunnels for both remote endpoints)")
 	return cmd
 }
 
@@ -205,6 +207,12 @@ func runSFTP(ctx context.Context, deps Deps, configPath, src, dst string, opts *
 	}
 	if parsed.Direct == nil && parsed.Relay == nil {
 		return fmt.Errorf("could not determine transfer direction for %q -> %q", src, dst)
+	}
+	if opts.via != "" && opts.via != viaTunnel {
+		return usagef("sftp: unsupported --via %q: only \"tunnel\" is supported", opts.via)
+	}
+	if opts.via == viaTunnel {
+		return runSFTPTunnel(ctx, deps, configPath, parsed, opts, policy, splitPolicy)
 	}
 
 	store, err := openStore(deps, configPath)
