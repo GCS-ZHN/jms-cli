@@ -217,6 +217,35 @@ func (t *fakeTerminal) BackendName() string {
 	return "ssh"
 }
 
+// fakeInteractiveTerminal is a fakeTerminal that also implements
+// transport.InteractiveTerminal. Login tests use it for the happy path and for
+// injected interactive errors; leaving openResult at a plain fakeTerminal
+// exercises a backend that cannot run interactive sessions.
+type fakeInteractiveTerminal struct {
+	*fakeTerminal
+
+	interactiveErr   error
+	waitForCtx       bool
+	interactiveCalls int
+	ctxErrAtCall     error
+}
+
+func (t *fakeInteractiveTerminal) Interactive(ctx context.Context) error {
+	t.mu.Lock()
+	t.interactiveCalls++
+	t.ctxErrAtCall = ctx.Err()
+	t.mu.Unlock()
+
+	if t.waitForCtx {
+		<-ctx.Done()
+		return fmt.Errorf("ssh: command execution failed: interactive relay: %w", ctx.Err())
+	}
+	if t.interactiveErr != nil {
+		return t.interactiveErr
+	}
+	return nil
+}
+
 // testHarness bundles a temp config path, captured streams, injectable fakes
 // and recorded call information for one CLI test.
 type testHarness struct {
@@ -228,14 +257,23 @@ type testHarness struct {
 	stdout bytes.Buffer
 	stderr bytes.Buffer
 
-	keyring  *fakeKeyring
-	session  *fakeSession
-	terminal *fakeTerminal
+	keyring     *fakeKeyring
+	session     *fakeSession
+	terminal    *fakeTerminal
+	interactive *fakeInteractiveTerminal
 
 	// configurable fake behaviour
-	loginErr   error
-	openErr    error
-	requireMFA bool
+	loginErr       error
+	openBackendErr error
+	requireMFA     bool
+	// openResult is what the injected OpenBackend returns. Nil means the
+	// exec-only fakeTerminal; set it to h.interactive (or another fake) to
+	// model an interactive or otherwise custom backend.
+	openResult transport.Terminal
+	// signalCh is delivered by the injected NotifySignals. Nil models a
+	// signal source that never fires; a buffered channel lets tests trigger
+	// graceful cancellation deterministically.
+	signalCh chan os.Signal
 
 	// recorded calls
 	loginCalls           int
@@ -245,7 +283,11 @@ type testHarness struct {
 	mfaCalls             int
 	mfaCodeSeen          string
 	openCalls            int
+	openBackends         []string
 	openedAssets         []jumpserver.Asset
+	openedSessions       []jumpserver.Session
+	signalRegistrations  int
+	signalStops          int
 }
 
 func newHarness(t *testing.T) *testHarness {
@@ -259,6 +301,9 @@ func newHarness(t *testing.T) *testHarness {
 		keyring:    newFakeKeyring(),
 		session:    &fakeSession{baseURL: "https://fake.invalid", sessionID: "fake-session"},
 		terminal:   &fakeTerminal{},
+		interactive: &fakeInteractiveTerminal{
+			fakeTerminal: &fakeTerminal{},
+		},
 	}
 }
 
@@ -298,16 +343,27 @@ func (h *testHarness) deps() Deps {
 			}
 			return h.session, nil
 		},
-		OpenTerminal: func(ctx context.Context, session jumpserver.Session, asset jumpserver.Asset) (transport.Terminal, error) {
+		OpenBackend: func(ctx context.Context, backend string, session jumpserver.Session, asset jumpserver.Asset) (transport.Terminal, error) {
 			h.openCalls++
+			h.openBackends = append(h.openBackends, backend)
 			h.openedAssets = append(h.openedAssets, asset)
-			if h.openErr != nil {
-				return nil, h.openErr
+			h.openedSessions = append(h.openedSessions, session)
+			if h.openBackendErr != nil {
+				return nil, h.openBackendErr
+			}
+			if h.openResult != nil {
+				return h.openResult, nil
 			}
 			return h.terminal, nil
 		},
 		OpenStore: func(path string) (*config.Store, error) {
 			return config.OpenWithKeyring(path, h.keyring)
+		},
+		NotifySignals: func() (<-chan os.Signal, func()) {
+			h.signalRegistrations++
+			return h.signalCh, func() {
+				h.signalStops++
+			}
 		},
 	}
 }

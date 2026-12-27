@@ -19,7 +19,6 @@ import (
 	"github.com/GCS-ZHN/jms-cli/internal/config"
 	"github.com/GCS-ZHN/jms-cli/internal/jumpserver"
 	"github.com/GCS-ZHN/jms-cli/internal/transport"
-	"github.com/GCS-ZHN/jms-cli/internal/transport/ssh"
 )
 
 // Exit codes returned by Run.
@@ -49,24 +48,33 @@ type Deps struct {
 	StdinFile *os.File
 	// Login authenticates against a JumpServer. Defaults to jumpserver.Login.
 	Login func(ctx context.Context, server config.Server, opts jumpserver.LoginOptions) (jumpserver.Session, error)
-	// OpenTerminal connects a terminal backend for an asset. Defaults to
-	// ssh.Open.
-	OpenTerminal func(ctx context.Context, session jumpserver.Session, asset jumpserver.Asset) (transport.Terminal, error)
+	// OpenBackend opens a terminal through the transport backend registry.
+	// backend is the normalized backend name ("auto", "ssh", or "ws"); "auto"
+	// selection and fallback are the registry's responsibility, not the CLI's.
+	// Defaults to transport.OpenBackend.
+	OpenBackend func(ctx context.Context, backend string, session jumpserver.Session, asset jumpserver.Asset) (transport.Terminal, error)
 	// OpenStore opens the config store at path; an empty path selects the
 	// platform default. Defaults to config.Open.
 	OpenStore func(path string) (*config.Store, error)
+	// NotifySignals registers the termination signals that gracefully cancel an
+	// interactive login session and returns the receiving channel plus a stop
+	// function that unregisters them. Nil selects the default os/signal based
+	// implementation. Tests inject a channel so they never install real signal
+	// handlers.
+	NotifySignals func() (<-chan os.Signal, func())
 }
 
 // DefaultDeps returns the production dependencies.
 func DefaultDeps() Deps {
 	return Deps{
-		Stdin:        os.Stdin,
-		Stdout:       os.Stdout,
-		Stderr:       os.Stderr,
-		StdinFile:    os.Stdin,
-		Login:        jumpserver.Login,
-		OpenTerminal: ssh.Open,
-		OpenStore:    config.Open,
+		Stdin:         os.Stdin,
+		Stdout:        os.Stdout,
+		Stderr:        os.Stderr,
+		StdinFile:     os.Stdin,
+		Login:         jumpserver.Login,
+		OpenBackend:   transport.OpenBackend,
+		OpenStore:     config.Open,
+		NotifySignals: notifyTerminationSignals,
 	}
 }
 
@@ -86,11 +94,14 @@ func (d Deps) withDefaults() Deps {
 	if d.Login == nil {
 		d.Login = jumpserver.Login
 	}
-	if d.OpenTerminal == nil {
-		d.OpenTerminal = ssh.Open
+	if d.OpenBackend == nil {
+		d.OpenBackend = transport.OpenBackend
 	}
 	if d.OpenStore == nil {
 		d.OpenStore = config.Open
+	}
+	if d.NotifySignals == nil {
+		d.NotifySignals = notifyTerminationSignals
 	}
 	return d
 }
@@ -199,11 +210,13 @@ Commands:
   config add|list|remove|set-default|migrate   manage server configurations
   ls [server]                                  list available assets
   exec [flags] <target> <command...>           run a command on an asset
+  login [flags] <target>                       open an interactive terminal
 
 Examples:
   jms config add prod
   jms ls @prod
-  jms exec -b ssh web-01@prod 'uname -a'`,
+  jms exec -b ssh web-01@prod 'uname -a'
+  jms login -b ssh web-01@prod`,
 		SilenceUsage:      true,
 		SilenceErrors:     true,
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
@@ -232,6 +245,7 @@ Examples:
 		newConfigCommand(deps, opts),
 		newLSCommand(deps, opts),
 		newExecCommand(deps, opts),
+		newLoginCommand(deps, opts),
 	)
 	return root
 }

@@ -878,7 +878,7 @@ func TestHelpAndUsage(t *testing.T) {
 		h := newHarness(t)
 		code := h.run("--help")
 		h.requireExit(code, 0)
-		for _, want := range []string{"config", "ls", "exec", "Usage:", "config add"} {
+		for _, want := range []string{"config", "ls", "exec", "login", "Usage:", "config add"} {
 			requireContains(t, "help", h.out(), want)
 		}
 		requireNotContains(t, "help", h.out(), "--config")
@@ -902,6 +902,28 @@ func TestHelpAndUsage(t *testing.T) {
 			requireContains(t, "exec help", h.out(), want)
 		}
 		requireNotContains(t, "exec help", h.out(), "--config")
+	})
+
+	t.Run("login_help", func(t *testing.T) {
+		h := newHarness(t)
+		code := h.run("login", "--help")
+		h.requireExit(code, 0)
+		for _, want := range []string{"<target>", "backend", "account", "protocol", "Ctrl+]", "auto", "websocket", "Usage:"} {
+			requireContains(t, "login help", h.out(), want)
+		}
+		requireNotContains(t, "login help", h.out(), "--config")
+		if h.errOut() != "" {
+			t.Errorf("login help wrote to stderr: %q", h.errOut())
+		}
+	})
+
+	t.Run("exec_help_documents_ws_merged_streams", func(t *testing.T) {
+		h := newHarness(t)
+		code := h.run("exec", "--help")
+		h.requireExit(code, 0)
+		for _, want := range []string{"ws", "WebSocket", "merges remote stdout", "stderr"} {
+			requireContains(t, "exec help", h.out(), want)
+		}
 	})
 
 	t.Run("config_help_lists_subcommands", func(t *testing.T) {

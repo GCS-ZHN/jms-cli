@@ -80,26 +80,51 @@ func TestExecDashDashBeforeTarget(t *testing.T) {
 
 func TestExecBackends(t *testing.T) {
 	cases := []struct {
-		name string
-		args []string
+		name           string
+		args           []string
+		wantBackend    string
+		terminalName   string
+		wantLoggedName string
 	}{
-		{name: "default_is_auto", args: []string{"web-01@fake", "echo hi"}},
-		{name: "ssh", args: []string{"-b", "ssh", "web-01@fake", "echo hi"}},
-		{name: "auto", args: []string{"-b", "auto", "web-01@fake", "echo hi"}},
-		{name: "long_ssh", args: []string{"--backend", "ssh", "web-01@fake", "echo hi"}},
-		{name: "case_insensitive", args: []string{"-b", "SSH", "web-01@fake", "echo hi"}},
+		{name: "default_is_auto", args: []string{"web-01@fake", "echo hi"}, wantBackend: "auto", wantLoggedName: "ssh"},
+		{name: "ssh", args: []string{"-b", "ssh", "web-01@fake", "echo hi"}, wantBackend: "ssh", wantLoggedName: "ssh"},
+		{name: "auto", args: []string{"-b", "auto", "web-01@fake", "echo hi"}, wantBackend: "auto", wantLoggedName: "ssh"},
+		{name: "long_ssh", args: []string{"--backend", "ssh", "web-01@fake", "echo hi"}, wantBackend: "ssh", wantLoggedName: "ssh"},
+		{name: "case_insensitive_ssh", args: []string{"-b", "SSH", "web-01@fake", "echo hi"}, wantBackend: "ssh", wantLoggedName: "ssh"},
+		{name: "ws", args: []string{"-b", "ws", "web-01@fake", "echo hi"}, wantBackend: "ws", terminalName: "ws", wantLoggedName: "ws"},
+		{name: "case_insensitive_ws", args: []string{"-b", "WS", "web-01@fake", "echo hi"}, wantBackend: "ws", terminalName: "ws", wantLoggedName: "ws"},
+		{name: "websocket_alias", args: []string{"-b", "websocket", "web-01@fake", "echo hi"}, wantBackend: "ws", terminalName: "ws", wantLoggedName: "ws"},
+		{name: "long_ws", args: []string{"--backend", "ws", "web-01@fake", "echo hi"}, wantBackend: "ws", terminalName: "ws", wantLoggedName: "ws"},
+		// "auto" is forwarded verbatim to the registry. When the registry's
+		// outcome is ws (SSH setup failed and WS succeeded), the CLI logs the
+		// backend that actually opened.
+		{name: "auto_resolved_to_ws", args: []string{"-b", "auto", "web-01@fake", "echo hi"}, wantBackend: "auto", terminalName: "ws", wantLoggedName: "ws"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			h.writeDefaultConfig()
 			h.terminal.result = transport.ExecResult{Stdout: []byte("ok\n")}
+			h.terminal.name = tc.terminalName
 			args := append([]string{"exec", "--config", h.configPath}, tc.args...)
 			code := h.run(args...)
 			h.requireExit(code, 0)
+			if h.openCalls != 1 || len(h.openBackends) != 1 || h.openBackends[0] != tc.wantBackend {
+				t.Errorf("OpenBackend calls = %d backends=%q, want exactly one with %q", h.openCalls, h.openBackends, tc.wantBackend)
+			}
+			if len(h.openedSessions) != 1 || h.openedSessions[0] != h.session {
+				t.Errorf("OpenBackend did not receive the authenticated session")
+			}
 			if len(h.terminal.commands) != 1 || h.terminal.commands[0] != "echo hi" {
 				t.Errorf("remote command = %q, want echo hi", h.terminal.commands)
 			}
+			if h.out() != "ok\n" {
+				t.Errorf("stdout = %q, want %q", h.out(), "ok\n")
+			}
+			// The actual backend from Terminal.BackendName() is logged after
+			// opening, never an assumed backend before opening.
+			requireContains(t, "stderr", h.errOut(), "backend="+tc.wantLoggedName)
+			requireNotContains(t, "stderr", h.errOut(), "not implemented")
 			if !h.terminal.closed {
 				t.Error("terminal was not closed after a successful exec")
 			}
@@ -107,38 +132,78 @@ func TestExecBackends(t *testing.T) {
 	}
 }
 
-func TestExecWSNotImplemented(t *testing.T) {
-	for _, backend := range []string{"ws", "WS", "websocket"} {
-		t.Run(backend, func(t *testing.T) {
-			h := newHarness(t)
-			h.writeDefaultConfig()
-			code := h.run("exec", "--config", h.configPath, "-b", backend, "web-01@fake", "echo hi")
-			h.requireExit(code, 1)
-			if h.out() != "" {
-				t.Errorf("-b %s wrote to stdout: %q", backend, h.out())
-			}
-			low := strings.ToLower(h.errOut())
-			requireContains(t, "stderr", low, "not implemented")
-			requireContains(t, "stderr", low, "websocket")
-			if strings.Contains(h.errOut(), "panic:") || strings.Contains(h.errOut(), "goroutine ") {
-				t.Errorf("-b %s crashed:\n%s", backend, h.errOut())
-			}
-			if h.loginCalls != 0 || h.openCalls != 0 || len(h.session.resolveCalls) != 0 || h.session.tokenCalls != 0 {
-				t.Errorf("-b %s contacted the server: login=%d open=%d resolve=%d token=%d",
-					backend, h.loginCalls, h.openCalls, len(h.session.resolveCalls), h.session.tokenCalls)
-			}
-		})
+func TestExecWSMergedStreamRouting(t *testing.T) {
+	t.Run("success_prints_merged_stream_to_stdout", func(t *testing.T) {
+		h := newHarness(t)
+		h.writeDefaultConfig()
+		h.terminal.name = "ws"
+		h.terminal.result = transport.ExecResult{Stdout: []byte("ws-out-marker\nws-err-marker\n")}
+		code := h.run("exec", "--config", h.configPath, "-b", "ws", "web-01@fake", "echo hi")
+		h.requireExit(code, 0)
+		// WS merges remote stdout and stderr into one terminal stream. The CLI
+		// must not try to split it: everything lands on stdout on success.
+		if h.out() != "ws-out-marker\nws-err-marker\n" {
+			t.Errorf("stdout = %q, want the merged terminal stream", h.out())
+		}
+		requireNotContains(t, "stdout", h.out(), "level=")
+		requireNotContains(t, "stderr", h.errOut(), "ws-out-marker")
+		requireNotContains(t, "stderr", h.errOut(), "ws-err-marker")
+	})
+
+	t.Run("nonzero_moves_merged_stream_to_stderr", func(t *testing.T) {
+		h := newHarness(t)
+		h.writeDefaultConfig()
+		h.terminal.name = "ws"
+		h.terminal.result = transport.ExecResult{
+			Stdout:   []byte("ws-out-42\nws-err-42\n"),
+			ExitCode: 42,
+		}
+		code := h.run("exec", "--config", h.configPath, "-b", "ws", "web-01@fake", "exit 42")
+		h.requireExit(code, 42)
+		if h.out() != "" {
+			t.Errorf("non-zero WS exit wrote to stdout: %q", h.out())
+		}
+		requireContains(t, "stderr", h.errOut(), "ws-out-42")
+		requireContains(t, "stderr", h.errOut(), "ws-err-42")
+		requireNotContains(t, "stderr", h.errOut(), "Error:")
+	})
+}
+
+func TestExecWSBackendSetupErrorIsRuntimeError(t *testing.T) {
+	h := newHarness(t)
+	h.writeDefaultConfig()
+	h.openBackendErr = errors.New("ws: websocket handshake failed")
+	code := h.run("exec", "--config", h.configPath, "-b", "ws", "web-01@fake", "echo hi")
+	h.requireExit(code, 1)
+	if h.out() != "" {
+		t.Errorf("WS setup error wrote to stdout: %q", h.out())
+	}
+	requireContains(t, "stderr", h.errOut(), "Error:")
+	requireContains(t, "stderr", h.errOut(), "ws: websocket handshake failed")
+	requireNotContains(t, "stderr", h.errOut(), "not implemented")
+	if h.openBackends[0] != "ws" {
+		t.Errorf("OpenBackend backend = %q, want ws", h.openBackends)
+	}
+	if len(h.terminal.commands) != 0 {
+		t.Error("WS setup failure still ran a command")
 	}
 }
 
-func TestExecWSRejectedBeforeConfigLoad(t *testing.T) {
+func TestExecAutoBackendSetupError(t *testing.T) {
 	h := newHarness(t)
-	missing := h.configPath // never created
-	code := h.run("exec", "--config", missing, "-b", "ws", "web-01@fake", "echo hi")
+	h.writeDefaultConfig()
+	h.openBackendErr = errors.New("transport: all AUTO backends failed: ssh: connect failed; ws: dial failed")
+	code := h.run("exec", "--config", h.configPath, "-b", "auto", "web-01@fake", "echo hi")
 	h.requireExit(code, 1)
-	requireContains(t, "stderr", strings.ToLower(h.errOut()), "not implemented")
-	if h.loginCalls != 0 {
-		t.Errorf("-b ws triggered a login attempt")
+	if h.out() != "" {
+		t.Errorf("auto setup error wrote to stdout: %q", h.out())
+	}
+	requireContains(t, "stderr", h.errOut(), "Error:")
+	requireContains(t, "stderr", h.errOut(), "all AUTO backends failed")
+	// The CLI forwards auto once; fallback and its error aggregation belong to
+	// the registry, not to a CLI-side retry loop.
+	if len(h.openBackends) != 1 || h.openBackends[0] != "auto" {
+		t.Errorf("OpenBackend backends = %q, want exactly [auto]", h.openBackends)
 	}
 }
 
@@ -166,6 +231,11 @@ func TestExecUsageErrors(t *testing.T) {
 		{
 			name:    "invalid_backend",
 			args:    []string{"-b", "bogus", "web-01@fake", "echo", "hi"},
+			wantErr: "invalid backend",
+		},
+		{
+			name:    "empty_backend",
+			args:    []string{"-b", "", "web-01@fake", "echo", "hi"},
 			wantErr: "invalid backend",
 		},
 		{
@@ -457,7 +527,7 @@ func TestExecAssetAndServerErrors(t *testing.T) {
 	t.Run("open_error", func(t *testing.T) {
 		h := newHarness(t)
 		h.writeDefaultConfig()
-		h.openErr = errors.New("dial failed")
+		h.openBackendErr = errors.New("dial failed")
 		code := h.run("exec", "--config", h.configPath, "web-01@fake", "echo", "hi")
 		h.requireExit(code, 1)
 		if h.out() != "" {

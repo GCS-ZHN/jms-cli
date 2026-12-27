@@ -37,27 +37,6 @@ type execOptions struct {
 	protocol string
 }
 
-// backendKind is the resolved terminal backend for exec.
-type backendKind string
-
-// backendSSH is the only backend implemented in P0; "auto" resolves to it.
-const backendSSH backendKind = "ssh"
-
-// resolveBackend validates -b. "ws" is a known backend that is not implemented
-// in P0 and is therefore a runtime error; any other value is a usage error.
-func resolveBackend(value string) (backendKind, error) {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "", "auto", "ssh":
-		return backendSSH, nil
-	case "ws", "websocket":
-		return "", fmt.Errorf(
-			"backend %q is not implemented in P0: WebSocket support is unavailable in this build; use -b ssh or -b auto",
-			value)
-	default:
-		return "", usagef("invalid backend %q: must be ssh, auto, or ws", value)
-	}
-}
-
 // newExecCommand builds `jms exec [flags] <target> [command...]`.
 func newExecCommand(deps Deps, rootOpts *rootOptions) *cobra.Command {
 	opts := &execOptions{}
@@ -72,6 +51,17 @@ the server alias, and an omitted server uses the default server.
 Flags for exec must appear before the target. Every token after the target is
 part of the remote command, verbatim — including tokens that start with "-"
 and "--". Use "--" before the target to end exec's own flags explicitly.
+
+Backends:
+  -b ssh        KoKo SSH terminal (separate stdout and stderr streams)
+  -b ws         KoKo WebSocket terminal ("websocket" is accepted as an alias)
+  -b auto       SSH first; WebSocket only if SSH setup fails (default)
+
+The transport registry selects the backend and the CLI logs the backend that
+was actually opened. With -b ws, KoKo's WebSocket terminal merges remote stdout
+and stderr into one stream: that output is returned as stdout and written to
+stdout on success (or to stderr when the remote command exits non-zero, like
+all captured output). WebSocket output cannot be split into separate streams.
 
 Exit status:
   0    the remote command succeeded
@@ -96,7 +86,7 @@ Exit status:
 		},
 	}
 	cmd.Flags().StringVarP(&opts.backend, "backend", "b", "auto",
-		"terminal backend: ssh or auto (ws is not implemented in P0)")
+		"terminal backend: auto, ssh, or ws (websocket is an alias for ws)")
 	cmd.Flags().IntVarP(&opts.timeout, "timeout", "t", 30, "command timeout in seconds")
 	cmd.Flags().StringVar(&opts.account, "account", "", "account alias override")
 	cmd.Flags().StringVar(&opts.protocol, "protocol", "", "protocol override")
@@ -115,7 +105,7 @@ func runExec(
 	commandArgs []string,
 	opts *execOptions,
 ) error {
-	backend, err := resolveBackend(opts.backend)
+	backend, err := parseBackend(opts.backend)
 	if err != nil {
 		return err
 	}
@@ -149,16 +139,18 @@ func runExec(
 		return fmt.Errorf("resolve asset %q on server %q: %w", target.Asset, server.Name, err)
 	}
 
-	slog.Info("Connecting", "asset", asset.Name, "backend", string(backend))
-	terminal, err := deps.OpenTerminal(ctx, session, asset)
+	terminal, err := deps.OpenBackend(ctx, backend, session, asset)
 	if err != nil {
-		return fmt.Errorf("connect to asset %q on server %q: %w", target.Asset, server.Name, err)
+		return fmt.Errorf("open %s terminal for asset %q on server %q: %w", backend, target.Asset, server.Name, err)
 	}
 	defer func() {
 		if closeErr := terminal.Close(); closeErr != nil {
 			slog.Debug("closing terminal failed", "error", closeErr)
 		}
 	}()
+	// Log the backend that actually opened (auto may have fallen back), never
+	// the requested name. Backend names are not secrets.
+	slog.Info("Connected", "asset", asset.Name, "backend", terminal.BackendName())
 
 	command := strings.Join(commandArgs, " ")
 	timeout := time.Duration(opts.timeout) * time.Second

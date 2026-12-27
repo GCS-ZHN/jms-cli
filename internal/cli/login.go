@@ -1,0 +1,145 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+
+	"github.com/spf13/cobra"
+
+	"github.com/GCS-ZHN/jms-cli/internal/jumpserver"
+	"github.com/GCS-ZHN/jms-cli/internal/transport"
+)
+
+// loginOptions holds the flags of `login`.
+type loginOptions struct {
+	backend  string
+	account  string
+	protocol string
+}
+
+// newLoginCommand builds `jms login [flags] <target>`.
+func newLoginCommand(deps Deps, rootOpts *rootOptions) *cobra.Command {
+	opts := &loginOptions{}
+	cmd := &cobra.Command{
+		Use:   "login [flags] <target>",
+		Short: "Open an interactive terminal session on an asset (Ctrl+] to exit)",
+		Long: `Open an interactive terminal session on an asset.
+
+The target is <asset> or <asset>@<server>; the last "@" splits the asset from
+the server alias, and an omitted server uses the default server. login takes
+exactly one target and no remote command arguments.
+
+The session runs until you press Ctrl+] or the remote shell closes. Ctrl+C is
+forwarded to the remote shell; use Ctrl+] to disconnect. The console relay owns
+raw mode, resize handling and Ctrl+] and restores the local terminal state
+before the command exits. SIGTERM/SIGHUP (and an external SIGINT) cancel the
+session gracefully so that restoration still happens.
+
+Backends:
+  -b ssh        KoKo SSH terminal
+  -b ws         KoKo WebSocket terminal ("websocket" is accepted as an alias)
+  -b auto       SSH first; WebSocket only if SSH setup fails (default)
+
+The transport registry selects the backend; the CLI logs the backend that was
+actually opened. Interactive login requires a terminal on stdin; a non-TTY
+stdin fails cleanly with exit code 1.
+
+Examples:
+  jms login web-01@prod
+  jms login -b ws my-host
+  jms login -b ssh --account root my-host@prod`,
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				return usagef("login requires a target: jms login [flags] <target>")
+			}
+			if len(args) > 1 {
+				return usagef("login accepts exactly one target and no remote command, got %d arguments", len(args))
+			}
+			if args[0] == "" {
+				return usagef("login target must not be empty")
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runLogin(cmd.Context(), deps, rootOpts.configPath, args[0], opts)
+		},
+	}
+	cmd.Flags().StringVarP(&opts.backend, "backend", "b", backendAuto,
+		"terminal backend: auto, ssh, or ws (websocket is an alias for ws)")
+	cmd.Flags().StringVar(&opts.account, "account", "", "account alias override")
+	cmd.Flags().StringVar(&opts.protocol, "protocol", "", "protocol override")
+	return cmd
+}
+
+// runLogin resolves the target, opens a terminal through the registry and
+// hands control to its interactive relay.
+//
+// The terminal is closed on every path. Error values are returned only after
+// Interactive has restored local terminal state and Close has run, so Run
+// prints the error on a sane terminal. Signal notification is stopped when the
+// command returns.
+func runLogin(ctx context.Context, deps Deps, configPath, targetSpec string, opts *loginOptions) error {
+	backend, err := parseBackend(opts.backend)
+	if err != nil {
+		return err
+	}
+	target := ParseTarget(targetSpec)
+	if target.Asset == "" {
+		return usagef("login target must not be empty")
+	}
+
+	store, err := openStore(deps, configPath)
+	if err != nil {
+		return err
+	}
+	server, err := resolveServer(store, target.Server)
+	if err != nil {
+		return err
+	}
+	session, err := authenticate(ctx, deps, server, newPrompter(deps))
+	if err != nil {
+		return err
+	}
+
+	slog.Info("Resolving asset", "asset", target.Asset, "server", server.Name)
+	asset, err := session.ResolveAsset(ctx, target.Asset, opts.account, opts.protocol)
+	if err != nil {
+		if errors.Is(err, jumpserver.ErrAssetNotFound) {
+			return fmt.Errorf("asset %q not found on server %q: %w", target.Asset, server.Name, err)
+		}
+		return fmt.Errorf("resolve asset %q on server %q: %w", target.Asset, server.Name, err)
+	}
+
+	// Watch termination signals from terminal setup through the interactive
+	// session, so the console relay can restore local terminal state before
+	// the process exits. stop is deferred so notification is always released.
+	interactiveCtx, stopSignals := interactiveContext(ctx, deps.NotifySignals)
+	defer stopSignals()
+
+	terminal, err := deps.OpenBackend(interactiveCtx, backend, session, asset)
+	if err != nil {
+		return fmt.Errorf("open %s terminal for asset %q on server %q: %w", backend, target.Asset, server.Name, err)
+	}
+	defer func() {
+		if closeErr := terminal.Close(); closeErr != nil {
+			slog.Debug("closing terminal failed", "error", closeErr)
+		}
+	}()
+	// Log the backend that actually opened (relevant for auto), never the
+	// requested name. Backend names are not secrets.
+	slog.Info("Connected", "asset", asset.Name, "backend", terminal.BackendName())
+
+	interactive, ok := terminal.(transport.InteractiveTerminal)
+	if !ok {
+		return fmt.Errorf("backend %q does not support interactive sessions", terminal.BackendName())
+	}
+	slog.Info("Starting interactive session; press Ctrl+] to exit")
+
+	if err := interactive.Interactive(interactiveCtx); err != nil {
+		return fmt.Errorf("interactive session on %q: %w", target.Asset, err)
+	}
+	slog.Info("Interactive session ended")
+	return nil
+}
