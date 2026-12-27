@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/GCS-ZHN/jms-cli/actions/workflows/go.yml/badge.svg)](https://github.com/GCS-ZHN/jms-cli/actions/workflows/go.yml)
 [![Release](https://github.com/GCS-ZHN/jms-cli/actions/workflows/release.yml/badge.svg)](https://github.com/GCS-ZHN/jms-cli/actions/workflows/release.yml)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
 
 `jms` is a personal command-line client, Go library, and local MCP server for
 accessing assets behind a [JumpServer v4](https://docs.jumpserver.org/zh/v4/)
