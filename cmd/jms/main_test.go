@@ -329,15 +329,10 @@ func TestProductionSftpAndSSHPipeWiring(t *testing.T) {
 	})
 }
 
-// TestDefaultDepsVersionAndMCPHelp checks the production DefaultDeps wiring
-// for the P2 command additions without starting a real MCP server or touching
-// any config/keyring: --version comes from the public jms.Version variable and
-// `mcp --help` prints usage without invoking RunMCP.
-func TestDefaultDepsVersionAndMCPHelp(t *testing.T) {
-	if cli.DefaultDeps().RunMCP == nil {
-		t.Fatal("DefaultDeps().RunMCP is nil")
-	}
-
+// TestDefaultDepsVersion checks the production DefaultDeps wiring without
+// touching any config/keyring: --version comes from the public jms.Version
+// variable.
+func TestDefaultDepsVersion(t *testing.T) {
 	run := func(args ...string) (code int, stdout, stderr string) {
 		var outBuf, errBuf bytes.Buffer
 		deps := cli.DefaultDeps()
@@ -355,21 +350,6 @@ func TestDefaultDepsVersionAndMCPHelp(t *testing.T) {
 		if code != cli.ExitOK || stdout != want || stderr != "" {
 			t.Errorf("--version = exit %d stdout %q stderr %q, want exit 0 stdout %q and empty stderr",
 				code, stdout, stderr, want)
-		}
-	})
-
-	t.Run("mcp_help_does_not_start_server", func(t *testing.T) {
-		code, stdout, stderr := run("mcp", "--help")
-		if code != cli.ExitOK {
-			t.Fatalf("mcp --help exit code = %d, want 0 (stderr=%q)", code, stderr)
-		}
-		for _, want := range []string{"Model Context Protocol", "stdin/stdout", "JMS_CONFIG", "Usage:"} {
-			if !strings.Contains(stdout, want) {
-				t.Errorf("mcp --help stdout missing %q:\n%s", want, stdout)
-			}
-		}
-		if stderr != "" {
-			t.Errorf("mcp --help wrote to stderr: %q", stderr)
 		}
 	})
 }

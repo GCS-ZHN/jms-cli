@@ -1,5 +1,5 @@
-// Package transport defines the common terminal contract used by CLI, MCP and
-// the transfer engine. Concrete backends live in subpackages.
+// Package transport defines the common terminal contract used by CLI and the
+// transfer engine. Concrete backends live in subpackages.
 package transport
 
 import (

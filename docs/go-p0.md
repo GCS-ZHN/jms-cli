@@ -2,12 +2,12 @@
 
 > 阶段记录：本文写于 P0 完成时，保留为迁移历史。后续 P1/P2 已完成，Python
 > v0.2.0 源码已归档到既有标签并从当前主线移除；本文中“尚未实现”的 WS、交互
-> PTY、SFTP、ssh-pipe、MCP 现已实现，详见 [go-p1.md](go-p1.md) 与 README。
+> PTY、SFTP、ssh-pipe 现已实现，详见 [go-p1.md](go-p1.md) 与 README。
 
 本次记录时 P0 已实现并通过真机验收。范围是 Linux 和 macOS，Windows 明确不在
 范围内。P0 只交付最基础的闭环：
 凭据存储、登录/MFA、资产与 token、KoKo SSH exec、`config` / `ls` / `exec`。
-WS、交互 PTY、SFTP、ssh-pipe 和 MCP 尚未实现。
+WS、交互 PTY、SFTP 和 ssh-pipe 尚未实现。
 
 ## 构建与测试
 
@@ -161,7 +161,7 @@ keyring` 验证登录并只写元数据，`config list`、`ls` 和 SSH exec 使�
 
 ## 已知限制
 
-- 只有 P0 能力；WS、交互终端、SFTP、中继、ssh-pipe、MCP 尚未开始。
+- 只有 P0 能力；WS、交互终端、SFTP、中继、ssh-pipe 尚未开始。
 - 不支持 Windows。
 - 对于立即退出的非零命令，KoKo 的上游 stdout/stderr 转发可能丢失，如上；
   退出码仍可靠。需要保留输出时可在远端命令结束前加短暂延迟，或显式在远端

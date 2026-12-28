@@ -82,12 +82,6 @@ type Deps struct {
 	// RelayBridge relays ssh-pipe's stdio to the remote command and returns
 	// its exit status. Defaults to bridge.Relay.
 	RelayBridge func(ctx context.Context, client *xssh.Client, remoteCommand string, stdin io.Reader, stdout, stderr io.Writer) (int, error)
-	// RunMCP serves the local MCP stdio protocol until ctx is cancelled or the
-	// client disconnects. configPath has already been resolved with the
-	// mcp-only precedence (explicit --config > nonempty JMS_CONFIG > platform
-	// default) and version is the build version. Defaults to serveMCP, which
-	// calls mcp.Serve with production dependencies.
-	RunMCP func(ctx context.Context, configPath, version string) error
 	// Now returns the current time for commands that capture a snapshot
 	// bound. Defaults to time.Now. Tests inject a deterministic clock.
 	Now func() time.Time
@@ -108,7 +102,6 @@ func DefaultDeps() Deps {
 		RunRelay:      transfer.Relay,
 		Dial:          dialSSH,
 		RelayBridge:   bridge.Relay,
-		RunMCP:        serveMCP,
 		Now:           time.Now,
 	}
 }
@@ -150,18 +143,15 @@ func (d Deps) withDefaults() Deps {
 	if d.RelayBridge == nil {
 		d.RelayBridge = bridge.Relay
 	}
-	if d.RunMCP == nil {
-		d.RunMCP = serveMCP
-	}
 	if d.Now == nil {
 		d.Now = time.Now
 	}
 	return d
 }
 
-// buildVersion returns the build version reported by --version and passed to
-// the MCP server implementation. It reads the ldflags-injectable
-// github.com/GCS-ZHN/jms-cli.Version at call time so tests can inject a value.
+// buildVersion returns the build version reported by --version. It reads the
+// ldflags-injectable github.com/GCS-ZHN/jms-cli.Version at call time so tests
+// can inject a value.
 func buildVersion() string {
 	return jms.Version
 }
@@ -358,8 +348,7 @@ func newRoot(deps Deps) (*cobra.Command, *rootOptions) {
 		Use:   "jms",
 		Short: "SSH-style access to JumpServer v4 bastion assets",
 		// Version backs `jms --version`; it comes from the public root package
-		// so -ldflags "-X github.com/GCS-ZHN/jms-cli.Version=x.y.z" controls
-		// both the CLI and the MCP server version.
+		// so -ldflags "-X github.com/GCS-ZHN/jms-cli.Version=x.y.z" controls it.
 		Version: buildVersion(),
 		Long: `jms — SSH-style access to JumpServer v4 bastion assets.
 
@@ -374,7 +363,6 @@ Commands:
   login [flags] <target>                       open an interactive terminal
   sftp [flags] <src> <dst>                     transfer files over SFTP
   ssh-pipe ...                                 rsync/scp stdio bridge (rsync -e)
-  mcp                                          start a local MCP stdio server
   stat [server]                                snapshot this account's audits
   tunnel up|status|down                        manage reused SSH tunnels
   cache status|clear [server]                  inspect or clear cached login state
@@ -420,7 +408,6 @@ Examples:
 		newLoginCommand(deps, opts),
 		newSFTPCommand(deps, opts),
 		newSSHPipeCommand(deps, opts),
-		newMCPCommand(deps, opts),
 		newCacheCommand(deps),
 		newStatCommand(deps, opts),
 		newTunnelCommand(deps, opts),

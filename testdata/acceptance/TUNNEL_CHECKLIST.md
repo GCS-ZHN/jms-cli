@@ -10,8 +10,8 @@ audit snapshots:
 
 Companion records: [e2e/README.md](../../e2e/README.md) (black-box harness and
 gates), [CHECKLIST.md](CHECKLIST.md) (P0), [P1_CHECKLIST.md](P1_CHECKLIST.md)
-(P1 terminal/transfer), [P2_CHECKLIST.md](P2_CHECKLIST.md) (P2 MCP). Design and
-protocol details are in [docs/go-tunnel.md](../../docs/go-tunnel.md).
+(P1 terminal/transfer). Design and protocol details are in
+[docs/go-tunnel.md](../../docs/go-tunnel.md).
 
 The runs below predate the persistent Web authentication cache. A later build
 may reuse cached Bearer/cookie state when `Login` creates a tunnel owner, so

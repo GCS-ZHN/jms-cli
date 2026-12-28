@@ -1,8 +1,7 @@
 # Go 重写 P1 说明：终端补齐与文件传输
 
-> 阶段记录：本文写于 P1 完成时，保留为迁移历史。后续 P2 的 Go 公共库、MCP、
-> 发布配置、真机 MCP 验收与 Python 主线清理均已完成，详见 README、DEVELOP.md
-> 与 `testdata/acceptance/P2_CHECKLIST.md`。
+> 阶段记录：本文写于 P1 完成时，保留为迁移历史。后续 P2 的 Go 公共库、
+> 发布配置与 Python 主线清理均已完成，详见 README 与 DEVELOP.md。
 
 P1 已实现，并在授权真实 JumpServer 上通过终端、直接传输、同资产中继和 rsync
 上传验收。跨服务器中继因当前只有一台已授权服务器，尚未做真机双端验证（两套
