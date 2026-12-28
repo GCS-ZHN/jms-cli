@@ -134,6 +134,9 @@ KoKo SSH 连接上，以无 PTY 登录 shell 运行匹配版本的 helper，并�
 `--via` 只接受 `tunnel`；其他值是用法错误（exit 2）。
 `exec`/`login` 上 `--via tunnel` 不能与显式 `-b/--backend` 组合（tunnel 自己拥有传输），
 `ssh-pipe` 的 `--via` 只在第一个位置参数前解析（和其余 jms 选项一样）。
+openrsync 目标的 `<asset>@<server>` 或单个 `<asset>` 与 login 一样解析：省略 `@<server>`
+时使用配置的默认 JumpServer alias，`<asset>@<server>` 显式选择服务器；classic
+`-l <asset> <server>` 仍由独立 server 参数指定。
 当前 CLI 帮助已显式说明这些规则：`exec --help`/`login --help` 说明 `--via tunnel` 与
 `--backend` 的冲突以及 login 的 PTY 环境来自本次调用；`ssh-pipe --help` 说明
 `--via tunnel` 必须放在目标前且该路径不读 MFA 输入。

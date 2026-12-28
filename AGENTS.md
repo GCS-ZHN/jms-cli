@@ -111,6 +111,8 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
 - `ssh-pipe`：jms 选项只在第一个位置参数前解析；`-l` 是资产 flag（全局日志级别放在
   `ssh-pipe` 之前或用 `--log-level`）；`--via tunnel` 必须在目标前；stdout 只承载 rsync
   协议字节；不注入 MFA 提示回调（首次创建 tunnel 也不弹 MFA，仅用已配置 OTP）。
+  openrsync 目标的 `[<asset>@]<server>` 与 login 一致：单个 `<asset>` 使用默认 JumpServer
+  alias，`<asset>@<server>` 才显式指定；classic `-l <asset> <server>` 仍带独立 server 参数。
 - `mcp`：无位置参数；`JMS_CONFIG` 只被 `mcp` 读取，优先级 `--config` > `JMS_CONFIG` > 平台默认；
   `--help` 不启动 server；正常 EOF/取消退出 0。
 - `--version` 输出 `jms version <value>`，值来自根包 `jms.Version`（默认 `dev`）。Tunnel 还需

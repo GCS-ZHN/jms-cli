@@ -300,7 +300,8 @@ graph TD
   chroot 规则，同资产中继复用 owner，跨服务器中继两端各一 owner。tunnel SFTP 直接运行资产
   sftp-server，权限/审计可能不同于 KoKo 原生 SFTP。当前 `exec --help`/`login --help` 已
   明示 `--via tunnel` 与 `--backend` 的冲突（以及 login 的环境来自本次调用），
-  `ssh-pipe --help` 已说明 `--via tunnel` 须在目标前且该路径不读 MFA 提示。
+  `ssh-pipe --help` 已说明 `--via tunnel` 须在目标前且该路径不读 MFA 提示；openrsync 的
+  单目标 `<asset>` 与 login 一致使用默认 server alias，`<asset>@<server>` 才显式选择。
 - **状态**：`tunnelStatusView` 是稳定投影，含 `state`/`link`/`auth`、三方版本+revision、
   `protocol_version`、`helper_protocol_version`、`compatible`、本地 `pid`、单调 `uptime` 与
   `uptime_seconds`、资产侧 `serve_pid`/`port`、`active_operations`、`idle_*`、`capabilities`；

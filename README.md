@@ -400,10 +400,24 @@ jms ssh-pipe [--via tunnel] [--config PATH] [-l <asset>] <args...>
 ```
 
 Stdio bridge used as rsync's `-e` transport. rsync invokes it in one of two
-forms (`target = <asset>@<server>`):
+forms:
 
 - classic rsync: `jms ssh-pipe -l <asset> <server> <remote command...>`
-- openrsync: `jms ssh-pipe <asset>@<server> <remote command...>`
+- openrsync: `jms ssh-pipe <asset>[@<server>] <remote command...>`
+
+In the openrsync form, `<asset>` without `@<server>` uses the configured
+default JumpServer alias, exactly like `jms login <asset>`. Add
+`@<server>` only when the asset belongs to another configured server:
+
+```bash
+rsync -avz -e 'jms ssh-pipe --via tunnel' ./file web-01:/tmp/file   # default alias
+rsync -avz -e 'jms ssh-pipe --via tunnel' ./file web-01@prod:/tmp/file
+```
+
+An address accepted by JumpServer asset resolution (for example
+`192.168.31.78:/tmp/file`) also works as the host-only target under the default
+alias. The classic `-l` form is generated differently by rsync and keeps its
+explicit `<server>` argument.
 
 jms options (`--config PATH`, `-l <asset>`, `--log-level LEVEL`, `--via tunnel`
 or `--via=tunnel`) are parsed only before the first positional token;
@@ -431,6 +445,9 @@ interactive-MFA-only server fails cleanly.
 ```bash
 # Upload directory over rsync using the bridge (verified direction):
 rsync -avz -e 'jms ssh-pipe' ./project/ web-01@prod:/data/
+
+# Default configured server alias, matching login's target syntax:
+rsync -avz -e 'jms ssh-pipe --via tunnel' ./project/ web-01:/data/
 
 # Upload through a reused persistent tunnel:
 rsync -avz -e 'jms ssh-pipe --via tunnel' ./project/ web-01@prod:/data/
