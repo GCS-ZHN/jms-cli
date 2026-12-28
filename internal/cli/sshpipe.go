@@ -26,6 +26,9 @@ type sshPipeRequest struct {
 	// ConfigPath is the explicit config path; empty selects the platform
 	// default.
 	ConfigPath string
+	// Via selects an explicitly requested transport route. Empty is the
+	// normal direct KoKo SSH connection; "tunnel" reuses a persistent tunnel.
+	Via string
 	// Help requests usage output instead of running the bridge.
 	Help bool
 	// logLevel is an optional --log-level given after `ssh-pipe`.
@@ -45,10 +48,14 @@ func newSSHPipeCommand(deps Deps, rootOpts *rootOptions) *cobra.Command {
 		Short: "Stdio bridge used as rsync/scp's -e transport",
 		Long: `Stdio bridge used as rsync/scp's -e transport.
 
-rsync invokes it in one of two forms (target = <asset>@<server>):
+rsync invokes it in one of two forms:
 
   classic rsync:  jms ssh-pipe -l <asset> <server> <remote command...>
-  openrsync:      jms ssh-pipe <asset>@<server> <remote command...>
+  openrsync:      jms ssh-pipe <asset>[@<server>] <remote command...>
+
+In the openrsync form, omitting @<server> uses the configured default
+JumpServer alias, just like "jms login <asset>". The optional @<server> form
+selects another configured alias.
 
 jms options (--config PATH, -l <asset>, --log-level LEVEL) are only parsed
 before the first positional token; everything from the target onward is passed
@@ -56,6 +63,11 @@ to the remote command verbatim, with tokens joined by single spaces. "--"
 before the target ends jms option parsing; "-h"/"--help" before the target
 prints this help. Unknown jms options before the target are usage errors
 (exit 2).
+
+Use --via tunnel before the target to run the remote rsync command through a
+live tunnel. stdin is never read for an MFA prompt on this path; when no tunnel
+exists, authentication must be non-interactive (for example a configured OTP
+secret), or create the tunnel first with "jms tunnel up".
 
 stdout carries only the remote command's stdout bytes (the rsync/scp protocol);
 diagnostics and the remote command's stderr go to stderr. No prompt is ever
@@ -72,6 +84,8 @@ after "ssh-pipe".
 
 Examples:
   rsync -avz -e 'jms ssh-pipe' ./local/ my-asset@my-server:/data/
+  rsync -avz -e 'jms ssh-pipe --via tunnel' ./local/ my-asset:/data/
+  rsync -avz -e 'jms ssh-pipe --via tunnel' ./local/ my-asset@my-server:/data/
   jms ssh-pipe -l my-asset my-server rsync --server --sender -logDtpre.iLsfx .`,
 		// Remote command arguments carry their own flags (rsync --server ...);
 		// parsing is done manually in parseSSHPipeArgs so nothing is consumed
@@ -128,6 +142,15 @@ func parseSSHPipeArgs(args []string, defaultConfigPath string) (sshPipeRequest, 
 		case strings.HasPrefix(tok, "--log-level="):
 			req.logLevel = strings.TrimPrefix(tok, "--log-level=")
 			req.hasLogLevel = true
+			i++
+		case tok == "--via":
+			if i+1 >= len(args) {
+				return req, usagef("ssh-pipe: --via requires a value")
+			}
+			req.Via = args[i+1]
+			i += 2
+		case strings.HasPrefix(tok, "--via="):
+			req.Via = strings.TrimPrefix(tok, "--via=")
 			i++
 		case tok == "--config":
 			if i+1 >= len(args) {
@@ -194,20 +217,30 @@ func parseSSHPipeArgs(args []string, defaultConfigPath string) (sshPipeRequest, 
 		return req, nil
 	}
 
-	// Openrsync form: <asset>@<server> <remote command...>. The last "@"
-	// splits the target; both sides must be non-empty.
+	// Openrsync form: <asset>[@<server>] <remote command...>. The last "@"
+	// splits an explicit server alias; without "@" the asset uses the
+	// configured default server alias, matching login's target syntax.
 	target := positional[0]
-	at := strings.LastIndex(target, "@")
-	if at <= 0 || at == len(target)-1 {
+	if target == "" {
 		return req, usagef(
-			"ssh-pipe: expected '-l <asset> <server> <remote command...>' or '<asset>@<server> <remote command...>' from rsync (got target %q)",
+			"ssh-pipe: expected '-l <asset> <server> <remote command...>' or '<asset>[@<server>] <remote command...>' from rsync (got an empty target)")
+	}
+	at := strings.LastIndex(target, "@")
+	if (at == 0 || at == len(target)-1) && at >= 0 {
+		return req, usagef(
+			"ssh-pipe: expected '-l <asset> <server> <remote command...>' or '<asset>[@<server>] <remote command...>' from rsync (got target %q)",
 			target)
 	}
 	if len(positional) < 2 {
 		return req, usagef("ssh-pipe: no remote command in args")
 	}
-	req.Asset = target[:at]
-	req.Server = target[at+1:]
+	if at < 0 {
+		req.Asset = target
+		req.Server = ""
+	} else {
+		req.Asset = target[:at]
+		req.Server = target[at+1:]
+	}
 	req.RemoteCommand = strings.Join(positional[1:], " ")
 	if req.RemoteCommand == "" {
 		return req, usagef("ssh-pipe: no remote command in args")
@@ -302,6 +335,12 @@ func runSSHPipe(ctx context.Context, deps Deps, req sshPipeRequest) error {
 			return &UsageError{Err: err}
 		}
 		setupLogger(deps.Stderr, level)
+	}
+	if req.Via != "" && req.Via != viaTunnel {
+		return &UsageError{Err: fmt.Errorf("ssh-pipe: unsupported --via %q: only \"tunnel\" is supported", req.Via)}
+	}
+	if req.Via == viaTunnel {
+		return runSSHPipeTunnel(ctx, deps, req)
 	}
 
 	store, err := openStore(deps, req.ConfigPath)

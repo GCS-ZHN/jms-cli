@@ -89,6 +89,16 @@ func TestParseSSHPipeArgs(t *testing.T) {
 			want: sshPipeRequest{Asset: "web-01", Server: "fake", RemoteCommand: "rsync --server --sender -logDtpre.iLsfx ."},
 		},
 		{
+			name: "openrsync_without_at_uses_default_server",
+			args: []string{"web-01", "rsync", "--server", "--sender", "-logDtpre.iLsfx", "."},
+			want: sshPipeRequest{Asset: "web-01", Server: "", RemoteCommand: "rsync --server --sender -logDtpre.iLsfx ."},
+		},
+		{
+			name: "openrsync_ip_target_with_via_uses_default_server",
+			args: []string{"--via", "tunnel", "192.0.2.10", "rsync", "--server", "."},
+			want: sshPipeRequest{Asset: "192.0.2.10", Server: "", RemoteCommand: "rsync --server .", Via: "tunnel"},
+		},
+		{
 			name: "openrsync_last_at_splits",
 			args: []string{"a@b@fake", "echo", "hi"},
 			want: sshPipeRequest{Asset: "a@b", Server: "fake", RemoteCommand: "echo hi"},
@@ -165,11 +175,6 @@ func TestParseSSHPipeArgs(t *testing.T) {
 			wantErr: "server alias after -l <asset> must not be empty",
 		},
 		{
-			name:    "openrsync_no_at",
-			args:    []string{"web-01", "echo", "hi"},
-			wantErr: "expected '-l <asset> <server>",
-		},
-		{
 			name:    "openrsync_empty_asset",
 			args:    []string{"@fake", "echo", "hi"},
 			wantErr: "expected '-l <asset> <server>",
@@ -183,6 +188,11 @@ func TestParseSSHPipeArgs(t *testing.T) {
 			name:    "openrsync_only_at",
 			args:    []string{"@", "echo", "hi"},
 			wantErr: "expected '-l <asset> <server>",
+		},
+		{
+			name:    "openrsync_empty_target",
+			args:    []string{"", "echo", "hi"},
+			wantErr: "got an empty target",
 		},
 		{
 			name:    "openrsync_no_command",
@@ -472,6 +482,30 @@ func TestSSHPipeOpenrsyncRuns(t *testing.T) {
 	requireNotContains(t, "combined", h.combined(), "secret-password-value")
 }
 
+func TestSSHPipeOpenrsyncHostUsesDefaultServerAlias(t *testing.T) {
+	h := newHarness(t)
+	h.writeDefaultConfig() // default alias is "fake"
+	h.relayFn = protocolRelay("HOST-ONLY-PROTO", "", 0)
+
+	// rsync's openrsync form passes just the remote host. Like login, a
+	// target without "@server" must use the configured default alias.
+	code := h.run("ssh-pipe", "--config", h.configPath, "web-01", "echo", "hi")
+	h.requireExit(code, 0)
+
+	if h.out() != "HOST-ONLY-PROTO" {
+		t.Fatalf("stdout = %q", h.out())
+	}
+	if h.loginCalls != 1 || len(h.loginServers) != 1 || h.loginServers[0].Name != "fake" {
+		t.Fatalf("login servers = %+v, want default fake", h.loginServers)
+	}
+	if len(h.session.resolveCalls) != 1 || h.session.resolveCalls[0].name != "web-01" {
+		t.Fatalf("resolve calls = %+v, want web-01", h.session.resolveCalls)
+	}
+	if len(h.dialCalls) != 1 || h.dialCalls[0].asset.Name != "web-01" {
+		t.Fatalf("dial calls = %+v, want one dial to web-01", h.dialCalls)
+	}
+}
+
 func TestSSHPipeRemoteExitStatus(t *testing.T) {
 	cases := []struct {
 		name         string
@@ -719,7 +753,6 @@ func TestSSHPipeUsageErrors(t *testing.T) {
 		{name: "classic_empty_asset", args: []string{"-l", "", "fake", "echo"}, wantErr: "non-empty asset name"},
 		{name: "classic_empty_server", args: []string{"-l", "web-01", "", "echo"}, wantErr: "server alias after -l <asset> must not be empty"},
 		{name: "classic_empty_command_token", args: []string{"-l", "web-01", "fake", ""}, wantErr: "no remote command in args"},
-		{name: "openrsync_no_at", args: []string{"web-01", "echo"}, wantErr: "expected '-l <asset> <server>"},
 		{name: "openrsync_empty_asset", args: []string{"@fake", "echo"}, wantErr: "expected '-l <asset> <server>"},
 		{name: "openrsync_empty_server", args: []string{"web@", "echo"}, wantErr: "expected '-l <asset> <server>"},
 		{name: "openrsync_no_command", args: []string{"web@fake"}, wantErr: "no remote command in args"},
@@ -774,7 +807,7 @@ func TestSSHPipeHelp(t *testing.T) {
 		h.requireExit(code, 0)
 		out := h.out()
 		for _, want := range []string{
-			"classic rsync", "openrsync", "-l <asset>", "<asset>@<server>",
+			"classic rsync", "openrsync", "-l <asset>", "<asset>[@<server>]", "default",
 			"stdout", "--config", "--log-level",
 		} {
 			requireContains(t, "ssh-pipe help", out, want)

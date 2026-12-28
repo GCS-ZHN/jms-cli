@@ -6,8 +6,6 @@ import (
 	"path"
 	"strings"
 
-	"github.com/pkg/sftp"
-
 	"github.com/GCS-ZHN/jms-cli/internal/jumpserver"
 )
 
@@ -75,13 +73,14 @@ func Relay(
 		return Summary{}, specErrorf("relay destination path is empty")
 	}
 
-	// Source endpoint: exactly one connector dial (one SSH connection/token).
-	srcConn, srcCleanup, err := dial(ctx, srcSession, srcAsset, opts)
+	// Source endpoint: exactly one connector dial (one SSH connection/token, or
+	// one tunnel transport from Options.TransportConnector).
+	srcTransport, srcCleanup, err := dial(ctx, srcSession, srcAsset, opts)
 	if err != nil {
 		return Summary{}, err
 	}
 	defer srcCleanup()
-	srcBase, err := sftp.NewClient(srcConn.Client())
+	srcBase, err := srcTransport.NewSFTPClient(ctx)
 	if err != nil {
 		return Summary{}, wrapWithContext(ctx, wrapSFTPError("open source subsystem", "", err))
 	}
@@ -102,12 +101,12 @@ func Relay(
 	// Destination endpoint: exactly one connector dial. Dialing before the
 	// empty-source check keeps Python's behavior of connecting both endpoints
 	// even when there is nothing to transfer.
-	dstConn, dstCleanup, err := dial(ctx, dstSession, dstAsset, opts)
+	dstTransport, dstCleanup, err := dial(ctx, dstSession, dstAsset, opts)
 	if err != nil {
 		return Summary{}, err
 	}
 	defer dstCleanup()
-	dstBase, err := sftp.NewClient(dstConn.Client())
+	dstBase, err := dstTransport.NewSFTPClient(ctx)
 	if err != nil {
 		return Summary{}, wrapWithContext(ctx, wrapSFTPError("open destination subsystem", "", err))
 	}
@@ -134,10 +133,10 @@ func Relay(
 		}
 	}
 
-	srcFactory := newSFTPFactory(srcConn.Client(), func() { _ = srcConn.Close() })
-	dstFactory := newSFTPFactory(dstConn.Client(), func() { _ = dstConn.Close() })
-	srcRunner := NewSSHCommandRunner(srcConn.Client())
-	dstRunner := NewSSHCommandRunner(dstConn.Client())
+	srcFactory := newSFTPFactoryFromTransport(srcTransport)
+	dstFactory := newSFTPFactoryFromTransport(dstTransport)
+	srcRunner := srcTransport.CommandRunner()
+	dstRunner := dstTransport.CommandRunner()
 	var srcHasher, dstHasher Hasher
 	if !opts.NoVerify {
 		srcHasher = NewRemoteHasher(srcRunner, opts.Chroot)

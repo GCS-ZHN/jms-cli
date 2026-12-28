@@ -17,6 +17,7 @@ type loginOptions struct {
 	backend  string
 	account  string
 	protocol string
+	via      string
 }
 
 // newLoginCommand builds `jms login [flags] <target>`.
@@ -42,6 +43,11 @@ Backends:
   -b ws         KoKo WebSocket terminal ("websocket" is accepted as an alias)
   -b auto       SSH first; WebSocket only if SSH setup fails (default)
 
+Use --via tunnel to reuse a live SSH tunnel and its real PTY. The terminal
+type, color capabilities and initial size come from this invocation, not from
+the daemon's startup environment. --via tunnel cannot be combined with an
+explicit --backend.
+
 The transport registry selects the backend; the CLI logs the backend that was
 actually opened. Interactive login requires a terminal on stdin; a non-TTY
 stdin fails cleanly with exit code 1.
@@ -63,6 +69,9 @@ Examples:
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateVia(opts.via, cmd.Flags().Changed("backend")); err != nil {
+				return err
+			}
 			return runLogin(cmd.Context(), deps, rootOpts.configPath, args[0], opts)
 		},
 	}
@@ -70,6 +79,7 @@ Examples:
 		"terminal backend: auto, ssh, or ws (websocket is an alias for ws)")
 	cmd.Flags().StringVar(&opts.account, "account", "", "account alias override")
 	cmd.Flags().StringVar(&opts.protocol, "protocol", "", "protocol override")
+	cmd.Flags().StringVar(&opts.via, "via", "", "transport route: tunnel (reuse a persistent SSH tunnel)")
 	return cmd
 }
 
@@ -88,6 +98,9 @@ func runLogin(ctx context.Context, deps Deps, configPath, targetSpec string, opt
 	target := ParseTarget(targetSpec)
 	if target.Asset == "" {
 		return usagef("login target must not be empty")
+	}
+	if opts.via == viaTunnel {
+		return runLoginTunnel(ctx, deps, configPath, target, opts)
 	}
 
 	store, err := openStore(deps, configPath)

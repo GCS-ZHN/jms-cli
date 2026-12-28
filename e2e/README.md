@@ -18,7 +18,7 @@ blocked item, never a pass.
 | --- | --- | --- | --- |
 | **Local fake (regression/protocol only, NOT acceptance evidence)** | `TestFake*` | The CLI binary implements the documented P0 contract against a local fake JumpServer + fake KoKo SSH server: commands/flags, dual auth, MFA/TOTP, asset selection, token request, SSH exec channel, stdout/stderr, exit codes, config v1 read/v2 write, AES round-trip, 0600, secret hygiene, safe failures. | Real JumpServer/KoKo behavior, network paths, real OS keyring, real server latency/timeouts. |
 | **Live server (real acceptance, conditional)** | `TestLive*` | P0 works against the real JumpServer named by `JMS_TEST_*` when those env vars are supplied. | Anything if `JMS_TEST_*` is absent: those tests **SKIP**; a skip is a blocked item, not a pass. |
-| **P1 terminal/backend live (real acceptance, conditional)** | `TestLiveExecWS`, `TestLiveLoginSSH`, `TestLiveLoginWS` | Real `exec -b ws` against the real JumpServer/KoKo WS terminal, and real interactive `login -b ssh|ws` under a real local PTY (shell marker, clean exit, Ctrl+] exit, bounded timeouts). | Anything when `JMS_E2E=1` + `JMS_TEST_*` (including OTP and asset) are absent: these **SKIP**. No fake WS backend exists; local fake tests are regression only. |
+| **P1 terminal/backend live (real acceptance, conditional)** | `TestLiveExecWS`, `TestLiveLoginSSH`, `TestLiveLoginWS` | Real `exec -b ws` against the real JumpServer/KoKo WS terminal, and real interactive `login -b ssh`/`-b ws` under a real local PTY (shell marker, clean exit, Ctrl+] exit, bounded timeouts). | Anything when `JMS_E2E=1` + `JMS_TEST_*` (including OTP and asset) are absent: these **SKIP**. No fake WS backend exists; local fake tests are regression only. |
 | **P1 transfer live (real acceptance, conditional)** | `TestLiveSFTPDirectRoundTrip`, `TestLiveSFTPRecursiveSkipHidden`, `TestLiveSFTPRelay`, `TestLiveSSHPipeRsyncUpload` | Real SFTP upload/download with md5, recursive `--skip-hidden`, same-asset relay (when CLI supports it), and real local rsync upload via `jms ssh-pipe`. Remote cleanup only exact generated `jms-p1-xfer-*` paths. | Anything when `JMS_E2E=1` + `JMS_TEST_*` (including OTP and asset) are absent, or when local rsync/`ssh-pipe`/CLI relay is unavailable (clean skip = BLOCKED). Cross-server relay and rsync download are out of scope. |
 | **P2 MCP live (real acceptance, conditional)** | `TestLiveMCP` | Real `jms mcp --config <temp>` child over stdio driven by the official MCP Go SDK client: initialize, exactly 7 tools/schemas, no resources/prompts, and real calls to config list, ls, resolve asset, exec, SFTP upload/download and same-asset relay. | Anything when `JMS_E2E=1` + `JMS_TEST_*` (including OTP and asset) are absent: skips before starting the child/network. In-memory MCP tests are regression only. |
 | **Real OS keyring (real integration, conditional)** | `internal/config TestSystemKeyringIntegration`; `TestLiveConfigAddInteractiveKeyring` | Real OS keyring Store workflow (unique test service) and real CLI keychain flow (real HOME, temp config, unique alias). | Anything when running under CI/CD or without a usable desktop keyring: these **SKIP** before touching the keychain. |
@@ -26,6 +26,44 @@ blocked item, never a pass.
 The fake accepts only the documented protocol and records protocol deviations
 as failures. It is deliberately strict, so a fake-test failure is either a CLI
 regression or a contract/implementation mismatch to resolve with the lead.
+
+## Tunnel, `serve` and `stat` (not covered by this harness)
+
+The harness above covers P0/P1/P2 only. It contains **no** `TestLiveTunnel*`
+or `TestLiveStat*` tests and no fake tunnel/stat scenarios. Do not add fake
+results to acceptance records.
+
+Real tunnel/`serve`/`stat` acceptance is recorded separately in
+[`testdata/acceptance/TUNNEL_CHECKLIST.md`](../testdata/acceptance/TUNNEL_CHECKLIST.md);
+implementation details and the limits of the local tests are in
+[`docs/go-tunnel.md`](../docs/go-tunnel.md). Those real runs used the user's
+authorized installed configuration and a matching Linux helper on the asset
+(macOS arm64 local CLI), plus a real local PTY and rsync; they were run by the
+lead, not by this harness and not by the docs author. Earlier runs were on
+`27f72d4`; the final real reverification was on clean commit `fb69299`
+(TUN-12, including live permission-list revalidation for a reused `exec`).
+The final reviewed tree is `93a46dc`, which adds only the helper ready-ordering
+fix (stress/race tested; no live rerun needed). Cross-server tunnel relay,
+Linux local CLI, live auth-expiry
+transitions, live revoked-permission rejection, natural 30-minute idle
+expiry, and `down --all` with live Python owners remain NOT RUN (see the
+checklist).
+
+Package-level tunnel/stat tests are offline regression only (not acceptance
+evidence):
+
+```bash
+CI=1 go test ./internal/stat ./internal/cli
+CI=1 go test ./internal/tunnel/...
+```
+
+`internal/tunnel/runtime`'s `ssh_e2e_test.go` binds loopback
+`127.0.0.1:2222` for a local fake KoKo and skips if that port is unavailable;
+`internal/tunnel/rpc` PTY tests use a real local PTY on Linux/macOS. No new
+environment variable is needed or honored by these package tests, and no
+`JMS_TEST_*` credential is used. Tunnel security regression also includes
+`internal/jumpserver/revalidate_test.go` (live permission-list checks) and
+`internal/tunnel/runtime/daemon_identity_test.go` (daemon self-build check).
 
 ## Prerequisites
 
@@ -403,6 +441,10 @@ real-keyring checks are the gated package/CLI tests in 3a and 3b.
 | `JMS_E2E_BIN` | unset | Path to a prebuilt `jms` binary. When unset, `TestMain` runs `go build -o <tmp>/jms ./cmd/jms` from the repo root. |
 | `JMS_TEST_*` | unset | Live-server inputs; see table above. Never forwarded to the CLI child. |
 
+No e2e env var exists for tunnel/`serve`/`stat`; there are no e2e tests for
+them. The real tunnel/stat acceptance runs recorded in `TUNNEL_CHECKLIST.md`
+used the user's installed config, not `JMS_TEST_*`.
+
 Real-keychain tests are conditional, with **no** dedicated opt-in env variable:
 the package integration test (3a) runs by default on a desktop and skips under
 CI/CD or without a usable keyring; the CLI keychain live test (3b) requires
@@ -614,6 +656,11 @@ verbatim in CLI stdout/stderr.
 - `../testdata/acceptance/P2_CHECKLIST.md` — P2 real stdio MCP acceptance
   checklist, gates, commands, expected evidence, cleanup/safety rules,
   placement for release/version checks and results table (lead updates).
+- `../testdata/acceptance/TUNNEL_CHECKLIST.md` — tunnel/`serve`/`--via tunnel`/
+  `stat` real-run evidence, temporary helper/test-artifact cleanup rules and
+  NOT RUN list; not produced by this harness.
+- `../docs/go-tunnel.md` — tunnel/`serve`/`stat` design and protocol details
+  (Chinese), including package-test coverage and limitations.
 
 ## Current status
 
@@ -707,6 +754,53 @@ As of 2026-12-27:
 - If `TestFakeExecSSH` SKIPs with "cannot bind 127.0.0.1:2222", another process
   briefly held the hard-coded KoKo port; free it and rerun. A skip is not a
   pass for exec.
+
+As of 2026-12-28 (tunnel/`serve`/`stat`; **no new e2e tests**):
+
+- The Go `e2e` harness is unchanged: no `TestLiveTunnel*`, `TestLiveStat*`,
+  fake tunnel/stat tests, or new env vars were added. The docs author did not
+  re-run the full historical suite above; it ran only `CI=1 go test ./e2e`
+  (inert, `ok` 0.377s) and `JMS_E2E=1 go test ./e2e -run '^TestFake'`
+  (`ok` 3.357s, existing P0/P1/P2 fake tests only).
+- The lead's real runs on the earlier matching build (`dev` + revision
+  `27f72d4...`)
+  are recorded in
+  [`testdata/acceptance/TUNNEL_CHECKLIST.md`](../testdata/acceptance/TUNNEL_CHECKLIST.md):
+  pre-created `tunnel up --serve-command` helper, `tunnel status`/`down`,
+  two reused `exec --via tunnel` processes (separate stdout/stderr and remote
+  exit 7), fixed-window `stat` (0 sessions/0 logins with complete page chain),
+  raw PTY `login --via tunnel` (`TERM=xterm-256color`, `COLORTERM=truecolor`,
+  truecolor SGR, resize, Ctrl+] exit 0), rsync upload via
+  `ssh-pipe --via tunnel`, SFTP upload/download/same-asset relay with MD5
+  match and exact cleanup, mismatched-helper rejection, `--idle-timeout 0` and
+  clean `down`, and auto-start with the helper temporarily installed as `jms`
+  on the asset login `PATH`. Cross-server tunnel relay, Linux local CLI,
+  live auth-expiry, natural 30-minute idle, and `down --all` with Python owners
+  were NOT RUN. Those `27f72d4` runs remain evidence for that revision.
+- The final real reverification build is clean commit `fb69299` (local CLI and
+  asset helper both `dev` + `fb69299...`). TUN-12 records its final real
+  reverification:
+  `tunnel up --json` reported `state: ready`, `compatible: true`,
+  `protocol_version: 1`, `helper_protocol_version: 2`, daemon PID 34945,
+  helper PID 2571497 and asset port 34659; reused `exec --via tunnel`
+  returned `final-revalidation-ok` (exit 0) after the new live permission-list
+  revalidation; SFTP upload/download matched MD5 and `cmp` OK; a fixed-window
+  `stat` around another reuse exec returned 0 sessions/0 logins with complete
+  `crossed_since` page evidence; `tunnel down` succeeded. The temporary helper
+  `/tmp/jms-tunnel-e2e-final` is being removed after verification by the lead.
+  Earlier temporary helper paths/PATH install are also test artifacts, not
+  product paths. The final reviewed tree is `93a46dc`, which adds only the
+  helper ready-ordering fix (publish in-process ready state before the ready
+  line, rollback on write failure); it was verified by helper stress
+  (`TestHelperStartupSequenceAndShutdown -count=20`) and helper race
+  (`-count=2`) tests, not by rerunning live acceptance (the `fb69299` real flow
+  already succeeded).
+- Package tests for tunnel/stat (`internal/tunnel/...`, `internal/stat`,
+  `internal/cli`, plus `internal/jumpserver` revalidation tests) are local
+  regression only and are not copied into acceptance results. The lead reports
+  full `go test ./...` and `CI=1 go test -race ./...` pass at `fb69299`, and
+  helper stress/race pass after `93a46dc` (docs author also ran the helper
+  stress and race commands on `93a46dc`: both ok).
 
 ## Known P0 live limitation (P0-L1): fast non-zero exit output is best-effort
 

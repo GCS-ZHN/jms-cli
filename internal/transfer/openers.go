@@ -90,10 +90,14 @@ func (LocalFactory) ReleaseOpener(opener Opener) {
 	}
 }
 
-// SFTPFactory creates independent SFTP clients (one subsystem channel each)
-// on a single shared SSH connection. It implements OpenerFactory and Aborter.
+// SFTPFactory creates independent SFTP clients (one subsystem channel or
+// tunnel stream each) for one remote endpoint. It implements OpenerFactory
+// and Aborter. NewSFTPFactory builds one over a single shared SSH connection;
+// Direct and Relay build one from a RemoteTransport (see
+// newSFTPFactoryFromTransport), so a tunnel adapter supplies the SFTP clients.
 type SFTPFactory struct {
 	client *xssh.Client
+	open   func(ctx context.Context) (*sftp.Client, error)
 	abort  func()
 
 	mu      sync.Mutex
@@ -111,7 +115,20 @@ func newSFTPFactory(client *xssh.Client, abort func()) *SFTPFactory {
 	return &SFTPFactory{client: client, abort: abort}
 }
 
-// NewOpener opens a new SFTP subsystem channel on the shared SSH connection.
+// newSFTPFactoryFromTransport returns a factory whose SFTP clients come from
+// transport. Abort closes the transport, unblocking in-flight SFTP I/O on all
+// workers; production wiring passes the same transport whose Close Direct and
+// Relay also call on cleanup.
+func newSFTPFactoryFromTransport(transport RemoteTransport) *SFTPFactory {
+	return &SFTPFactory{
+		open:  transport.NewSFTPClient,
+		abort: func() { _ = transport.Close() },
+	}
+}
+
+// NewOpener opens a new SFTP client: a subsystem channel on the shared SSH
+// connection for NewSFTPFactory, or one session from the RemoteTransport the
+// factory was built from.
 func (f *SFTPFactory) NewOpener(ctx context.Context) (Opener, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("%w: %w", err, ErrSFTP)
@@ -122,10 +139,18 @@ func (f *SFTPFactory) NewOpener(ctx context.Context) (Opener, error) {
 	if aborted {
 		return nil, fmt.Errorf("%w: SFTP connection was aborted", ErrSFTP)
 	}
-	if f.client == nil {
-		return nil, fmt.Errorf("%w: nil SSH client", ErrSFTP)
+	var (
+		client *sftp.Client
+		err    error
+	)
+	if f.open != nil {
+		client, err = f.open(ctx)
+	} else {
+		if f.client == nil {
+			return nil, fmt.Errorf("%w: nil SSH client", ErrSFTP)
+		}
+		client, err = sftp.NewClient(f.client)
 	}
-	client, err := sftp.NewClient(f.client)
 	if err != nil {
 		return nil, wrapSFTPError("open subsystem", "", err)
 	}

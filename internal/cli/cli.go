@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	xssh "golang.org/x/crypto/ssh"
@@ -24,6 +25,7 @@ import (
 	"github.com/GCS-ZHN/jms-cli/internal/transfer"
 	"github.com/GCS-ZHN/jms-cli/internal/transport"
 	transportssh "github.com/GCS-ZHN/jms-cli/internal/transport/ssh"
+	"github.com/GCS-ZHN/jms-cli/internal/tunnel/runtime"
 )
 
 // Exit codes returned by Run.
@@ -86,6 +88,9 @@ type Deps struct {
 	// default) and version is the build version. Defaults to serveMCP, which
 	// calls mcp.Serve with production dependencies.
 	RunMCP func(ctx context.Context, configPath, version string) error
+	// Now returns the current time for commands that capture a snapshot
+	// bound. Defaults to time.Now. Tests inject a deterministic clock.
+	Now func() time.Time
 }
 
 // DefaultDeps returns the production dependencies.
@@ -104,6 +109,7 @@ func DefaultDeps() Deps {
 		Dial:          dialSSH,
 		RelayBridge:   bridge.Relay,
 		RunMCP:        serveMCP,
+		Now:           time.Now,
 	}
 }
 
@@ -146,6 +152,9 @@ func (d Deps) withDefaults() Deps {
 	}
 	if d.RunMCP == nil {
 		d.RunMCP = serveMCP
+	}
+	if d.Now == nil {
+		d.Now = time.Now
 	}
 	return d
 }
@@ -275,6 +284,17 @@ func Run(ctx context.Context, args []string, deps Deps) int {
 	if args == nil {
 		args = []string{}
 	}
+	// The local tunnel owner re-executes this binary with a single internal
+	// daemon argument. It reads secret startup state only from inherited
+	// stdin and reports readiness on inherited fd 3; it must not be parsed as
+	// a normal CLI invocation or write to stdout.
+	if len(args) == 1 && args[0] == runtime.HiddenDaemonCommand {
+		if err := runtime.RunDaemon(buildVersion()); err != nil {
+			fmt.Fprintf(deps.Stderr, "Error: tunnel daemon: %v\n", err)
+			return ExitRuntime
+		}
+		return ExitOK
+	}
 
 	remaining, presets := splitLeadingRootFlags(args)
 	root, opts := newRoot(deps)
@@ -355,6 +375,8 @@ Commands:
   sftp [flags] <src> <dst>                     transfer files over SFTP
   ssh-pipe ...                                 rsync/scp stdio bridge (rsync -e)
   mcp                                          start a local MCP stdio server
+  stat [server]                                snapshot this account's audits
+  tunnel up|status|down                        manage reused SSH tunnels
 
 Examples:
   jms config add prod
@@ -362,7 +384,8 @@ Examples:
   jms exec -b ssh web-01@prod 'uname -a'
   jms login -b ssh web-01@prod
   jms sftp ./report.pdf web-01@prod:/reports/report.pdf
-  rsync -avz -e 'jms ssh-pipe' ./project/ web-01@prod:/data/`,
+  rsync -avz -e 'jms ssh-pipe' ./project/ web-01@prod:/data/
+  jms stat @prod --since 2026-01-01 --json`,
 		SilenceUsage:      true,
 		SilenceErrors:     true,
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
@@ -397,6 +420,9 @@ Examples:
 		newSFTPCommand(deps, opts),
 		newSSHPipeCommand(deps, opts),
 		newMCPCommand(deps, opts),
+		newStatCommand(deps, opts),
+		newTunnelCommand(deps, opts),
+		newServeCommand(deps),
 	)
 	return root, opts
 }

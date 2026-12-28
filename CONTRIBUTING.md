@@ -2,7 +2,9 @@
 
 本文规定 `jms-cli` Go 主线上的开发、评审、发布与维护规则。架构与实现细节见
 [DEVELOP.md](DEVELOP.md)；自动化编码代理还必须遵守 [AGENTS.md](AGENTS.md)；
-真机验收的夹具、门控与命令见 [e2e/README.md](e2e/README.md)。
+tunnel/`serve`/`stat` 实现说明见 [docs/go-tunnel.md](docs/go-tunnel.md)；真机验收的夹具、
+门控与命令见 [e2e/README.md](e2e/README.md) 与
+[TUNNEL_CHECKLIST.md](testdata/acceptance/TUNNEL_CHECKLIST.md)。
 
 ## 1. 基本原则
 
@@ -10,6 +12,10 @@
   内。交互终端必须使用真实 TTY。
 - `main` 始终应可构建、可测试、可发布；不把未完成的实验性改动直接留在主线上。
 - Python v0.2.0 已归档到原有 `v0.1.0`/`v0.2.0` 标签，不再从 `main` 恢复或发布。
+- Tunnel 参与者（本地 CLI、本地 owner、资产 helper）必须为可验证的匹配构建
+  （`Version`+`Revision`）；不混用不同版本/revision 或 Python 实现，不自动上传 helper 或
+  修改服务端配置。`jms tunnel`/`serve`/`--via tunnel`/`jms stat` 当前是 v1.0.0 之后的
+  未发布主线改动。
 - 优先修复真实问题，保持改动小而完整；不为了抽象而抽象，不引入没有明确用途的依赖。
 - 许可证为 **MIT + NO CLAUDE License (MITNC-1.0)**；许可证与发布约束见第 9 节。
 
@@ -33,7 +39,8 @@
 - PR 描述说明：改了什么、为什么、用户可见行为、测试与验收证据、已知限制。真实
   测试输出必须脱敏；`SKIP`、未运行和 fake 结果不能写成通过。
 - 行为、配置、CLI/MCP 契约、兼容性或开发流程变化时，同步更新 README、
-  DEVELOP.md、AGENTS.md、相关验收记录与本文档。
+  DEVELOP.md、AGENTS.md、相关验收记录与本文档；tunnel/stat 细节同步更新
+  `docs/go-tunnel.md` 与 `testdata/acceptance/TUNNEL_CHECKLIST.md`。
 
 ## 3. 质量门禁
 
@@ -50,6 +57,14 @@ go build -o bin/jms ./cmd/jms
 或统一运行 `make check`。`CI=1` 让真实系统钥匙串测试在接触钥匙串前跳过；`e2e`
 包还需要 `JMS_E2E=1`，普通单测不会启动真实服务或加载用户配置。
 
+Tunnel/stat 的本地自动化覆盖在 `internal/tunnel/{rpc,helper,runtime}`、
+`internal/stat` 与 `internal/cli`：使用真实本地 PTY、子进程、Unix socket、注入 opener 或
+fake 会话/httptest；`internal/tunnel/runtime` 的本地 fake KoKo 绑定 `127.0.0.1:2222`，端口
+不可用时 skip。它们都是协议/生命周期回归，**不是真机验收证据**；当前 `e2e/` 没有
+tunnel/stat live 测试。Tunnel 安全回归还包括 `internal/jumpserver/revalidate_test.go`
+（实时权限列表通过/撤销/空列表回退，`ResolveAsset` override 非证明）和
+`internal/tunnel/runtime/daemon_identity_test.go`（daemon 自身编译构建/协议不匹配时拒绝）。
+
 CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在 `main` 推送、Pull
 Request 和手动触发时运行，矩阵为 `ubuntu-latest` 与 `macos-15-intel`。使用
 Intel macOS runner 以避免 GitHub 托管 arm64 队列的容量波动；发布仍构建 amd64 与
@@ -63,8 +78,11 @@ arm64，arm64 行为另需在本地 macOS 验证。每个矩阵任务
 5. 构建 `bin/jms` 并冒烟 `--version`、`--help`、`mcp --help`。
 
 CI 不配置任何 JumpServer 凭据、真实配置或系统钥匙串权限。真实 JumpServer、PTY、
-rsync 和 stdio MCP 验收由维护者在授权环境单独运行并记录到
-`testdata/acceptance/`；本地 fake 测试只用于协议回归，不是验收证据。
+rsync、tunnel 和 stdio MCP 验收由维护者在授权环境单独运行并记录到
+`testdata/acceptance/`（tunnel/`serve`/`stat` 记录到 `TUNNEL_CHECKLIST.md`）；本地 fake
+测试只用于协议回归，不是验收证据。Tunnel 真机验收还需要 KoKo 开启 VS Code 隧道/本地端口
+转发、真实本地 PTY/rsync/文件与匹配构建的资产 helper；`stat` 必须用固定窗口并在 owner
+setup 后测量，写明未运行项。
 
 测试规则、钥匙串红线与真实资源隔离要求以 [DEVELOP.md](DEVELOP.md) 和
 [AGENTS.md](AGENTS.md) 为准。任何新增测试都不得依赖用户真实配置、写入真实凭据进入
@@ -76,6 +94,9 @@ rsync 和 stdio MCP 验收由维护者在授权环境单独运行并记录到
 
 - 根包 `github.com/GCS-ZHN/jms-cli`（package `jms`）的导出符号及行为；
 - CLI 命令、参数、退出码、stdout/stderr 语义与目标语法；
+- `tunnel up|status|down`、`serve`、`--via tunnel`（仅 `tunnel`）、`jms stat` 的参数/窗口/
+  退出码/输出 schema；tunnel status JSON 字段、`protocol_version`（本地=1）与
+  `helper_protocol_version`（RPC=2）、构建身份/能力检查及不接管/不重放语义；
 - MCP 工具名、参数 schema、文本结果与错误前缀 `ERROR:`；
 - 配置路径、v1/v2 YAML 结构、凭据后端选择、迁移与安全删除行为；
 - SFTP/ssh-pipe 传输语义及 `auto` 后端的回退/不重试边界。
@@ -90,6 +111,9 @@ rsync 和 stdio MCP 验收由维护者在授权环境单独运行并记录到
   keyring 配置不得回退为 AES 明文/可解密凭据。
 - 不无理由改变全局 `--config`、`JMS_CONFIG`（仅 `mcp`）、后端回退、退出码和
   MCP 工具契约。
+- Tunnel 与 `stat` 是 CLI-only 扩展；根包公开 API 与 MCP 工具不在本次改动中增加 tunnel/
+  stat 能力。修改 tunnel 协议版本、能力集合、status 字段或 helper 启动协议属于兼容性变更，
+  需评估新旧构建/owner 的拒绝与显式停止策略，不得引入静默混版本或自动接管。
 
 ## 5. 依赖、工具链与工作流维护
 
@@ -112,6 +136,14 @@ rsync 和 stdio MCP 验收由维护者在授权环境单独运行并记录到
 - 是否破坏公开契约、配置 v1 读取或安全边界；
 - 是否包含凭据、真实主机信息、日志泄密或未脱敏输出；
 - 测试是否真实、稳定、可重复；是否误把 skip/fake 当作真实验收；
+- 涉及 tunnel 时：构建身份/RPC 协议/能力是否在发 token 前校验、会话是否只经私有管道交接且
+  不重新登录、操作是否不重放、取消/down/helper 死亡是否清理进程组与 socket、本地控制是否
+  仅 owner-only Unix socket、状态是否不含 token/cookie、helper 是否只绑定 loopback 且不转发
+  任意环境变量/不查 `PATH`、daemon 是否以自身编译构建核对请求的 owner/helper 构建与 RPC
+  协议、每次操作前是否按实时 `permed_accounts`/`permed_protocols` 校验账号/协议且把权限
+  撤销映射为身份变更而非认证过期、正在 setup 的 open 是否阻止 idle 抢跑且失败不重置 idle；
+  涉及 `stat` 时：窗口/退出码、登录前捕获上界、分页不完整是否报错而非 0、脱敏白名单与未知
+  状态是否保留、人类输出是否替换服务端标签控制字符；
 - 是否更新了文档、验收记录、许可证/依赖说明（如适用）；
 - CI 所需检查是否全部通过，新增工作流是否有最小权限。
 
@@ -137,7 +169,10 @@ git push origin v1.0.1
 2. 需要真实环境的变更已完成真机验收并写入对应清单，未覆盖项明确记录；
 3. 运行 `goreleaser check` 并通过 `goreleaser release --snapshot --clean --skip=publish`
    验证归档与版本注入；
-4. 更新 README 发布状态、兼容性/限制和验收记录；
+4. 更新 README 发布状态、兼容性/限制和验收记录；若发布包含 tunnel，确认发布产物带可验证的
+   `Version`+`Revision` 构建身份，并核对 `TUNNEL_CHECKLIST.md` 中真机复审结果
+   （TUN-12 在 `fb69299` 上完成；当前最终审阅树为 `93a46dc`，只增加 helper ready 顺序修复，
+   以 stress/race 测试复核）与仍在范围内的 NOT RUN 限制；
 5. 创建并推送 annotated tag，监控 Release workflow，核对四个归档、
    `checksums.txt` 和产物内 `jms --version`。
 
@@ -154,6 +189,13 @@ git push origin v1.0.1
   并附最小化、脱敏的复现信息。
 - 处理依赖、工作流或发布凭据时遵循最小权限；不提交 `bin/`、`dist/`、
   `config.yaml`、`.env`、覆盖率产物或任何真实凭据。
+- Tunnel 的已认证 API 会话只经继承 stdin 私有管道交给本地 owner，不落盘、不进 argv/env/
+  日志；helper 私有 token 不进入状态/日志/错误；本地控制不使用 TCP，helper 只绑定 loopback。
+  daemon 不信任父进程传入的构建身份，而以自身编译的 `Version`+`Revision` 核对请求的
+  owner/helper 构建和 RPC 协议；每次操作前用已认证 GET 重新校验实时资产权限，权限撤销按
+  `ErrIdentityChanged` 处理而非锁存认证过期。
+  真机验收使用用户真实配置时不复制凭据或主机身份到记录；临时 helper 路径/临时 PATH 安装
+  只是测试产物，验证前确认不存在、验证后清理；不自动上传 helper 或修改服务端配置。
 
 ## 9. 许可证、文档与长期维护
 
@@ -165,4 +207,5 @@ git push origin v1.0.1
 - 维护者负责保持 `main` 绿灯、及时响应安全报告、更新受支持的 Go 版本和工具链，
   并在每个版本后核对 README 发布状态与验收记录。
 - 文档语言：README 用英文；DEVELOP.md、AGENTS.md、CONTRIBUTING.md 用中文；
-  源码注释和错误文本用英文。新增文档遵循同一分工。
+  源码注释和错误文本用英文；`docs/go-tunnel.md` 用中文，验收清单与 `e2e/README.md` 用英文。
+  新增文档遵循同一分工。
