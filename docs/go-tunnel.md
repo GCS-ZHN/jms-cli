@@ -50,13 +50,16 @@ KoKo SSH 连接上，以无 PTY 登录 shell 运行匹配版本的 helper，并�
 
 ## 2. 生命周期与认证
 
-- **只有创建 owner 才登录**：`tunnel up` 或第一条 `--via tunnel` 在找不到匹配的存活
-  owner 时，由 CLI 在前台按正常流程加载配置、登录（含 MFA 提示，`ssh-pipe` 除外）、解析
-  资产，并把一次性 API 会话交接给新 owner。
+- **只有创建 owner 才可能登录**：`tunnel up` 或第一条 `--via tunnel` 在找不到匹配的存活
+  owner 时，由 CLI 在前台按正常流程加载配置、调用 `Login`（含 MFA 提示，`ssh-pipe` 除外）、
+  解析资产，并把一次性 API 会话交接给新 owner。`Login` 默认可复用独立的跨进程 Web 认证
+  缓存，所以缓存有效时创建 owner 也未必产生新的平台登录或 MFA；它仍会建立一条资产 shell
+  会话。已有 owner 的后续操作不调用 `Login`，与该磁盘缓存无关。
 - **会话只通过私有管道交接**：owner 二进制从继承的 stdin 读取一份有界的
-  `StartupConfig`（含 `SessionState`）；口令、OTP secret、Bearer 与 cookie 只存在内存中，
+  `StartupConfig`（含 `SessionState`）；这份交接及其在 owner 中的使用只存在内存中，
   不写入磁盘、argv 或环境变量。owner 用 `RestoreSession` 恢复会话后立即丢弃交接副本，
-  不会重新登录。
+  不会重新登录，也不读取或写入 Web 认证缓存。前台 `Login` 自己产生的加密缓存是独立机制，
+  仍按 `jms cache` 管理。
 - **owner 自校验编译构建**：隐藏 daemon 入口由 CLI 以当前编译版本调用
   `runtime.RunDaemon(buildVersion())`；owner 用 `buildinfo.Current` 得到自身编译的
   `Version+Revision` 并先验证。读取并校验启动配置后、恢复会话/建立资产链路/绑定 socket
@@ -254,11 +257,13 @@ MFA；认证发生前先捕获上界，因此该命令自己的登录不在快�
 本身已转义控制字符），并以 **“Audit sessions are not counts of underlying SSH
 authentications.”** 结尾提醒审计会话不等同底层 SSH 认证次数。
 
-**与 tunnel 验收的关系**：创建 tunnel owner 会建立一个平台登录和一条资产 shell 会话；
-复用 owner 的操作应不再产生新的登录/资产会话。验证时使用固定窗口：先让 owner 创建/setup
-完成，再以围绕复用操作的时间窗运行 `stat`，并分别确认 `sessions`/`logins` 为 0 且
-`queries` 完整。`stat` 单次结果本身不能证明实现一般正确；它只证明给定窗口内的审计记录，
-且受服务端审计写入/可见性影响。真实测量结果见 TUNNEL_CHECKLIST。
+**与 tunnel 验收的关系**：创建 tunnel owner 始终建立一条资产 shell 会话；只有 `Login`
+实际执行平台认证时才会新增平台登录。启用 Web 认证缓存后，暖缓存下创建 owner 的平台登录
+也可以为 0，因此“窗口内平台登录为 0”不再是 SSH 复用的独立证据；资产的 shell 会话是否
+增加才是两类复用共同保留的判据。验证时仍先让 owner 创建/setup 完成，再以围绕复用操作的
+时间窗运行 `stat`，确认 `sessions` 为 0 且 `queries` 完整。要去掉 Web 缓存的影响，应先
+`jms cache clear` 再测量。`stat` 单次结果本身不能证明实现一般正确；它只证明给定窗口内的
+审计记录，且受服务端审计写入/可见性影响。真实测量结果见 TUNNEL_CHECKLIST。
 
 ## 7. 代码与测试位置
 

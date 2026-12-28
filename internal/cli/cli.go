@@ -377,6 +377,7 @@ Commands:
   mcp                                          start a local MCP stdio server
   stat [server]                                snapshot this account's audits
   tunnel up|status|down                        manage reused SSH tunnels
+  cache status|clear [server]                  inspect or clear cached login state
 
 Examples:
   jms config add prod
@@ -420,6 +421,7 @@ Examples:
 		newSFTPCommand(deps, opts),
 		newSSHPipeCommand(deps, opts),
 		newMCPCommand(deps, opts),
+		newCacheCommand(deps),
 		newStatCommand(deps, opts),
 		newTunnelCommand(deps, opts),
 		newServeCommand(deps),

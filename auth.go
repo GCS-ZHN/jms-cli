@@ -139,6 +139,12 @@ type LoginOptions struct {
 	// RequestTimeout bounds each individual HTTP attempt. Zero uses the
 	// default of 15 seconds.
 	RequestTimeout time.Duration
+	// DisableAuthCache bypasses persistent Web authentication state for this
+	// login. By default state is reused across processes in the per-user cache
+	// directory. A caller-supplied cookie jar also disables persistence.
+	DisableAuthCache bool
+	// AuthCacheDir overrides the per-user authentication cache directory.
+	AuthCacheDir string
 }
 
 // Login authenticates to a JumpServer instance and returns an authenticated
@@ -155,6 +161,14 @@ type LoginOptions struct {
 //  2. GET then POST /core/auth/login/ with the username, password and CSRF
 //     form token to obtain the jms_sessionid cookie KoKo requires. A missing
 //     session cookie fails the login even if the API login succeeded.
+//
+// Unless DisableAuthCache is set or a caller-owned cookie jar is supplied,
+// Login first restores encrypted Bearer/session state from the per-user cache
+// and only performs the missing or expired authentication steps. Later API
+// requests and WebSocket handshakes can refresh a state that the server
+// explicitly rejects, once, without changing the retry rules for transport or
+// business errors. The cache is available to CLI, MCP and library callers
+// alike; a fresh login can be forced by clearing it.
 //
 // Errors are secret-free: the password, OTP secret, OTP code, Bearer token,
 // cookies and connection-token values are redacted from server-supplied text.
@@ -174,9 +188,11 @@ type LoginOptions struct {
 // Username, Password and OTPSecret are used.
 func Login(ctx context.Context, server ServerConfig, opts LoginOptions) (Session, error) {
 	internalOpts := jumpserver.LoginOptions{
-		MFA:            jumpserver.MFAProvider(opts.MFA),
-		HTTPClient:     opts.HTTPClient,
-		RequestTimeout: opts.RequestTimeout,
+		MFA:              jumpserver.MFAProvider(opts.MFA),
+		HTTPClient:       opts.HTTPClient,
+		RequestTimeout:   opts.RequestTimeout,
+		DisableAuthCache: opts.DisableAuthCache,
+		AuthCacheDir:     opts.AuthCacheDir,
 	}
 	inner, err := jumpserver.Login(nonNilContext(ctx), server.toInternal(), internalOpts)
 	if err != nil {
@@ -201,6 +217,15 @@ func (s *loginSession) BaseURL() string { return s.inner.BaseURL() }
 
 // SessionID implements Session.
 func (s *loginSession) SessionID() string { return s.inner.SessionID() }
+
+// RefreshSessionCookie forwards the optional WebSocket cookie-renewal
+// capability without adding it to the public Session interface.
+func (s *loginSession) RefreshSessionCookie(ctx context.Context, rejected string) error {
+	if refresher, ok := s.inner.(jumpserver.CookieRefresher); ok {
+		return refresher.RefreshSessionCookie(ctx, rejected)
+	}
+	return jumpserver.ErrSessionCookieRefresh
+}
 
 // ListAssets implements Session.
 func (s *loginSession) ListAssets(ctx context.Context, keyword string, limit int) ([]Asset, error) {
@@ -243,6 +268,17 @@ func (s internalSession) BaseURL() string { return s.session.BaseURL() }
 
 // SessionID implements jumpserver.Session.
 func (s internalSession) SessionID() string { return s.session.SessionID() }
+
+// RefreshSessionCookie forwards the optional renewal capability when the
+// public session implementation supplies it.
+func (s internalSession) RefreshSessionCookie(ctx context.Context, rejected string) error {
+	if refresher, ok := s.session.(interface {
+		RefreshSessionCookie(context.Context, string) error
+	}); ok {
+		return refresher.RefreshSessionCookie(ctx, rejected)
+	}
+	return jumpserver.ErrSessionCookieRefresh
+}
 
 // ListAssets implements jumpserver.Session.
 func (s internalSession) ListAssets(ctx context.Context, keyword string, limit int) ([]jumpserver.Asset, error) {

@@ -55,14 +55,22 @@ type fakeSession struct {
 	connectMethods []string
 	assets         []jumpserver.Asset
 	failCalls      map[int]error
+	refreshCalls   int
+	refreshReject  string
+	refreshErr     error
+	refreshedID    string
 }
 
 func newFakeSession(baseURL string) *fakeSession {
 	return &fakeSession{baseURL: baseURL, sessionID: testSessionID}
 }
 
-func (f *fakeSession) BaseURL() string   { return f.baseURL }
-func (f *fakeSession) SessionID() string { return f.sessionID }
+func (f *fakeSession) BaseURL() string { return f.baseURL }
+func (f *fakeSession) SessionID() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.sessionID
+}
 func (f *fakeSession) ListAssets(context.Context, string, int) ([]jumpserver.Asset, error) {
 	return nil, errors.New("fakeSession.ListAssets is not used by these tests")
 }
@@ -108,6 +116,20 @@ func (f *fakeSession) snapshotTokens() []jumpserver.Token {
 	return append([]jumpserver.Token(nil), f.tokens...)
 }
 
+func (f *fakeSession) RefreshSessionCookie(_ context.Context, rejected string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refreshCalls++
+	f.refreshReject = rejected
+	if f.refreshErr != nil {
+		return f.refreshErr
+	}
+	if f.refreshedID != "" {
+		f.sessionID = f.refreshedID
+	}
+	return nil
+}
+
 func (f *fakeSession) snapshotProtocols() ([]string, []string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -151,6 +173,10 @@ type kokoConfig struct {
 	// rejectHandshakes makes the first N upgrade requests return HTTP 403
 	// before any WebSocket is established.
 	rejectHandshakes int
+	// rejectHandshakeStatus and rejectHandshakeBody override the rejection
+	// response for cookie-auth recovery tests. Status 0 keeps 403.
+	rejectHandshakeStatus int
+	rejectHandshakeBody   string
 	// invalidConnect makes the first N accepted connections receive a
 	// malformed CONNECT frame instead of a valid one.
 	invalidConnect int
@@ -190,6 +216,8 @@ type kokoServer struct {
 	conns              []*serverConn
 	accepted           int
 	rejectLeft         int
+	rejectStatus       int
+	rejectBody         string
 	invalidConnectLeft int
 	hangConnectLeft    int
 	badConnectFrames   []badConnectFrame
@@ -224,6 +252,8 @@ func newKokoServer(t *testing.T, cfg kokoConfig) *kokoServer {
 			CheckOrigin: func(*http.Request) bool { return true },
 		},
 		rejectLeft:         cfg.rejectHandshakes,
+		rejectStatus:       cfg.rejectHandshakeStatus,
+		rejectBody:         cfg.rejectHandshakeBody,
 		invalidConnectLeft: cfg.invalidConnect,
 		hangConnectLeft:    cfg.hangConnectFirst,
 		badConnectFrames:   append([]badConnectFrame(nil), cfg.badConnectFrames...),
@@ -297,10 +327,20 @@ func (s *kokoServer) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	if reject {
 		rec.Rejected = true
-		rec.Status = http.StatusForbidden
+		status := s.rejectStatus
+		if status == 0 {
+			status = http.StatusForbidden
+		}
+		rec.Status = status
 		s.handshakes = append(s.handshakes, rec)
 		s.mu.Unlock()
-		http.Error(w, "handshake rejected by test server", http.StatusForbidden)
+		if s.rejectBody != "" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, s.rejectBody)
+		} else {
+			http.Error(w, "handshake rejected by test server", status)
+		}
 		return
 	}
 	s.mu.Unlock()

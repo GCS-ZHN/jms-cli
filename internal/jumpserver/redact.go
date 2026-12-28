@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 )
 
 const (
@@ -22,6 +23,7 @@ const (
 // goroutine) and is read-only afterwards, so sessions can share it across
 // concurrent API calls.
 type redactor struct {
+	mu sync.RWMutex
 	// secrets is kept sorted longest-first so a single-pass replacement
 	// prefers the longest match at any position.
 	secrets []string
@@ -42,6 +44,8 @@ func (r *redactor) add(secret string) {
 	if r == nil || secret == "" {
 		return
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	candidates := []string{secret}
 	// The same secret may be echoed URL-encoded (forms) or JSON-escaped.
 	if encoded := url.QueryEscape(secret); encoded != "" && encoded != secret {
@@ -66,7 +70,12 @@ func (r *redactor) add(secret string) {
 
 // sanitize replaces every known secret in s with the redaction marker.
 func (r *redactor) sanitize(s string) string {
-	if s == "" || r == nil || len(r.secrets) == 0 {
+	if s == "" || r == nil {
+		return s
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if len(r.secrets) == 0 {
 		return s
 	}
 	pairs := make([]string, 0, len(r.secrets)*2)

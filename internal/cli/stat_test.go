@@ -950,13 +950,17 @@ func TestStatEndToEndHTTPAudit(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	keyring := newFakeKeyring()
+	authCacheDir := t.TempDir()
 	deps := Deps{
 		Stdin:     strings.NewReader(""),
 		Stdout:    &stdout,
 		Stderr:    &stderr,
 		OpenStore: func(path string) (*config.Store, error) { return config.OpenWithKeyring(path, keyring) },
-		Login:     jumpserver.Login,
-		Now:       func() time.Time { return fixedNow },
+		Login: func(ctx context.Context, server config.Server, opts jumpserver.LoginOptions) (jumpserver.Session, error) {
+			opts.AuthCacheDir = authCacheDir
+			return jumpserver.Login(ctx, server, opts)
+		},
+		Now: func() time.Time { return fixedNow },
 	}
 	code := Run(context.Background(), []string{
 		"stat", "--config", configPath, "--json",
@@ -1030,4 +1034,31 @@ func TestStatEndToEndHTTPAudit(t *testing.T) {
 		}
 	}
 	requireNotContains(t, "stdout", stdout.String(), `"password"`)
+
+	// A second independent stat process reuses the cached Web login and does
+	// not contact either authentication endpoint again.
+	countAPILogins := func(items []request) int {
+		n := 0
+		for _, req := range items {
+			if req.method == http.MethodPost && req.path == "/api/v1/authentication/auth/" {
+				n++
+			}
+		}
+		return n
+	}
+	before := countAPILogins(recorded)
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run(context.Background(), []string{
+		"stat", "--config", configPath, "--json",
+		"--since", "2026-12-27T10:00:00+08:00", "--until", "2026-12-27T12:00:00+08:00",
+	}, deps); code != 0 {
+		t.Fatalf("second stat exit = %d\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
+	}
+	requestsMu.Lock()
+	after := countAPILogins(append([]request(nil), requests...))
+	requestsMu.Unlock()
+	if after != before {
+		t.Fatalf("second stat made API login requests: before=%d after=%d", before, after)
+	}
 }

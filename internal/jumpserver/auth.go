@@ -11,6 +11,7 @@ import (
 
 	"github.com/pquerna/otp/totp"
 
+	"github.com/GCS-ZHN/jms-cli/internal/authcache"
 	"github.com/GCS-ZHN/jms-cli/internal/config"
 )
 
@@ -62,6 +63,11 @@ type authResult struct {
 //     form token to obtain the jms_sessionid cookie KoKo requires. A missing
 //     session cookie fails the login even if the API login succeeded.
 //
+// By default, usable Bearer and form-login state is restored from an
+// encrypted per-user cache shared by later processes, and only missing or
+// rejected pieces are authenticated again. DisableAuthCache or a caller-owned
+// cookie jar opts out. Cache failures fall back to a normal login.
+//
 // Errors are secret-free: the password, OTP secret, OTP code, Bearer token,
 // cookies and connection-token values are redacted from any server text.
 //
@@ -96,13 +102,26 @@ func loginWithDeps(ctx context.Context, server config.Server, opts LoginOptions,
 	if err != nil {
 		return nil, err
 	}
+	if !opts.DisableAuthCache && s.cacheEligible {
+		store, err := authcache.Open(opts.AuthCacheDir)
+		if err == nil {
+			s.cache = store
+			s.autoRefresh = true
+			s.cacheIdentity = store.Identity(
+				"jms-auth-v1", s.baseURL, server.Username, server.Password, server.OTPSecret,
+			)
+			return loginCached(ctx, s, server, opts, deps)
+		}
+		// Cache setup is best-effort: authentication still works when the
+		// per-user cache directory is unavailable.
+	}
 	// Step 1: API login for the Bearer token (MFA handled inside).
 	token, err := s.apiLogin(ctx, server, opts, deps)
 	if err != nil {
 		return nil, err
 	}
-	s.bearerToken = token
-	s.redactor.add(token)
+	s.setBearerToken(token.value, token.expiresAt)
+	s.redactor.add(token.value)
 	// Step 2: form login for the session cookie KoKo needs.
 	if err := s.formLogin(ctx, server); err != nil {
 		return nil, err
@@ -149,16 +168,25 @@ func newSession(server config.Server, opts LoginOptions, deps loginDeps) (*sessi
 			retryBase: defaultRetryBaseDelay,
 			sleep:     deps.sleep,
 		},
-		redactor: newRedactor(server.Password, server.OTPSecret),
+		redactor:      newRedactor(server.Password, server.OTPSecret),
+		credentials:   server,
+		loginOpts:     opts,
+		deps:          deps,
+		cacheEligible: opts.HTTPClient == nil || opts.HTTPClient.Jar == nil,
 	}, nil
 }
 
 // apiLogin performs the API login and, when requested, the MFA challenge and
 // single login retry. It returns the Bearer token.
-func (s *session) apiLogin(ctx context.Context, server config.Server, opts LoginOptions, deps loginDeps) (string, error) {
+type authToken struct {
+	value     string
+	expiresAt time.Time
+}
+
+func (s *session) apiLogin(ctx context.Context, server config.Server, opts LoginOptions, deps loginDeps) (authToken, error) {
 	result, err := s.authAttempt(ctx, "API login", server)
 	if err != nil {
-		return "", err
+		return authToken{}, err
 	}
 	s.addTokenFromData(result.data)
 
@@ -166,25 +194,25 @@ func (s *session) apiLogin(ctx context.Context, server config.Server, opts Login
 	// reference only treats MFA as required on HTTP 200.
 	if result.status == http.StatusOK && mfaRequired(result.data) {
 		if err := s.completeMFA(ctx, server, opts, deps); err != nil {
-			return "", err
+			return authToken{}, err
 		}
 		// Retry authentication once MFA passed.
 		result, err = s.authAttempt(ctx, "API login after MFA", server)
 		if err != nil {
-			return "", err
+			return authToken{}, err
 		}
 		s.addTokenFromData(result.data)
 	}
 
 	token, _ := result.data["token"].(string)
 	if (result.status != http.StatusOK && result.status != http.StatusCreated) || token == "" {
-		return "", &AuthError{
+		return authToken{}, &AuthError{
 			Op:         "API login",
 			StatusCode: result.status,
 			Message:    "API login failed: " + s.loginFailureDetail(result),
 		}
 	}
-	return token, nil
+	return authToken{value: token, expiresAt: authTokenExpiry(result.data, deps.now())}, nil
 }
 
 // authAttempt posts credentials to the API login endpoint and parses the
@@ -411,7 +439,9 @@ func (s *session) formLogin(ctx context.Context, server config.Server) error {
 	}
 	s.recordJarCookies()
 	csrfToken := s.cookieValue("jms_csrftoken")
+	s.mu.Lock()
 	s.csrfToken = csrfToken
+	s.mu.Unlock()
 
 	// POST the login form. Requests follows redirects by default; the Go
 	// client does the same (default CheckRedirect policy).
@@ -444,11 +474,34 @@ func (s *session) formLogin(ctx context.Context, server config.Server) error {
 			),
 		}
 	}
-	s.sessionID = sessionID
+	s.mu.RLock()
+	csrfToken = s.csrfToken
+	s.mu.RUnlock()
 	if latest := s.cookieValue("jms_csrftoken"); latest != "" {
-		s.csrfToken = latest
+		csrfToken = latest
 	}
+	s.setSessionMaterial(sessionID, csrfToken, s.cookieExpiry("jms_sessionid"))
 	return nil
+}
+
+// cookieExpiry returns the expiry of an applicable named cookie, or the zero
+// time for a session cookie or an absent cookie.
+func (s *session) cookieExpiry(name string) time.Time {
+	if s.jar == nil {
+		return time.Time{}
+	}
+	for _, rawURL := range s.cookieURLs() {
+		parsed, err := url.Parse(rawURL)
+		if err != nil {
+			continue
+		}
+		for _, cookie := range s.jar.Cookies(parsed) {
+			if cookie.Name == name && cookie.Value != "" {
+				return cookie.Expires
+			}
+		}
+	}
+	return time.Time{}
 }
 
 // cookieURLs returns the URLs whose applicable cookies are inspected. The

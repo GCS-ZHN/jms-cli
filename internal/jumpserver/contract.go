@@ -53,4 +53,18 @@ type LoginOptions struct {
 	MFA            MFAProvider
 	HTTPClient     *http.Client
 	RequestTimeout time.Duration
+	// DisableAuthCache bypasses persistent Web authentication state for this
+	// login. The cache is also not used when HTTPClient has a caller-owned
+	// cookie jar.
+	DisableAuthCache bool
+	// AuthCacheDir overrides the per-user authentication cache directory.
+	AuthCacheDir string
+}
+
+// CookieRefresher is implemented by sessions that can renew the Django form
+// login used by WebSocket without acquiring a new API token. rejected is the
+// jms_sessionid value the server just refused. It is an optional capability:
+// public Session implementations do not have to provide it.
+type CookieRefresher interface {
+	RefreshSessionCookie(ctx context.Context, rejected string) error
 }

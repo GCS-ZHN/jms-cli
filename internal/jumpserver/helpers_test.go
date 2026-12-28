@@ -184,7 +184,7 @@ func authHandler(t *testing.T, next func(w http.ResponseWriter, r *http.Request,
 func loginWithServer(t *testing.T, otpSecret string, next func(w http.ResponseWriter, r *http.Request, rec requestRecord)) (*fakeServer, Session) {
 	t.Helper()
 	f := newFakeServer(t, authHandler(t, next))
-	sess, err := Login(context.Background(), testConfig(f.baseURL(), otpSecret), LoginOptions{})
+	sess, err := Login(context.Background(), testConfig(f.baseURL(), otpSecret), LoginOptions{DisableAuthCache: true})
 	if err != nil {
 		t.Fatalf("Login: %v", err)
 	}

@@ -338,6 +338,12 @@ func TestOpenRetriesRejectedHandshakeWithFreshToken(t *testing.T) {
 	if got := sess.tokenCallCount(); got != 2 {
 		t.Fatalf("token calls = %d, want 2", got)
 	}
+	sess.mu.Lock()
+	genericRefreshCalls := sess.refreshCalls
+	sess.mu.Unlock()
+	if genericRefreshCalls != 0 {
+		t.Fatalf("generic 403 triggered %d cookie refreshes, want 0", genericRefreshCalls)
+	}
 	protocols, methods := sess.snapshotProtocols()
 	if len(protocols) != 2 || protocols[0] != "ssh" || protocols[1] != "ssh" ||
 		methods[0] != "web_cli" || methods[1] != "web_cli" {
@@ -353,6 +359,74 @@ func TestOpenRetriesRejectedHandshakeWithFreshToken(t *testing.T) {
 	}
 	if got := string(res.Stdout); got != "" {
 		t.Fatalf("Execute output = %q", got)
+	}
+}
+
+func TestOpenRefreshesRejectedSessionCookieBeforeRetry(t *testing.T) {
+	srv := newKokoServer(t, kokoConfig{
+		rejectHandshakes:      1,
+		rejectHandshakeStatus: http.StatusUnauthorized,
+		rejectHandshakeBody:   `{"detail":"authentication credentials were not provided"}`,
+	})
+	sess := newFakeSession(srv.URL())
+	sess.refreshedID = "session-refreshed"
+	term := openFast(t, srv, sess, fastOptions())
+
+	if got := sess.tokenCallCount(); got != 2 {
+		t.Fatalf("token calls = %d, want 2", got)
+	}
+	sess.mu.Lock()
+	refreshCalls, rejected := sess.refreshCalls, sess.refreshReject
+	sess.mu.Unlock()
+	if refreshCalls != 1 || rejected != testSessionID {
+		t.Fatalf("cookie refresh calls=%d rejected=%q, want one for the old cookie", refreshCalls, rejected)
+	}
+	records := srv.handshakeSnapshot()
+	if len(records) != 2 {
+		t.Fatalf("handshake attempts = %d, want 2", len(records))
+	}
+	if records[0].Status != http.StatusUnauthorized {
+		t.Fatalf("first handshake status = %d, want 401", records[0].Status)
+	}
+	if !strings.Contains(records[0].Cookie, testSessionID) ||
+		!strings.Contains(records[1].Cookie, "session-refreshed") {
+		t.Fatalf("handshake cookies = %q then %q", records[0].Cookie, records[1].Cookie)
+	}
+	if records[1].Token != "tok-id-2" {
+		t.Fatalf("retry token = %q, want a fresh token", records[1].Token)
+	}
+	if err := term.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
+func TestCookieAuthFailureClassification(t *testing.T) {
+	cases := []struct {
+		name     string
+		status   int
+		location string
+		body     string
+		want     bool
+	}{
+		{name: "plain 401", status: 401, want: true},
+		{name: "invalid token 401", status: 401, body: `{"detail":"Invalid token."}`, want: false},
+		{name: "expired token 401", status: 401, body: `{"code":"token_expired"}`, want: false},
+		{name: "expired session 403", status: 403, body: `{"code":"session_expired"}`, want: true},
+		{name: "generic 403", status: 403, body: `{"detail":"permission denied"}`, want: false},
+		{name: "csrf 403", status: 403, body: `{"detail":"CSRF verification failed"}`, want: false},
+		{name: "login redirect", status: 302, location: "/core/auth/login/?next=/", want: true},
+		{name: "other redirect", status: 302, location: "/koko/", want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := &http.Response{StatusCode: tc.status, Header: make(http.Header)}
+			if tc.location != "" {
+				resp.Header.Set("Location", tc.location)
+			}
+			if got := cookieAuthFailure(resp, []byte(tc.body)); got != tc.want {
+				t.Fatalf("cookieAuthFailure = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

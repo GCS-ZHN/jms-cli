@@ -333,6 +333,7 @@ func open(ctx context.Context, session jumpserver.Session, asset jumpserver.Asse
 			return nil, fmt.Errorf("%w: %w", ErrConnect, ctxErr)
 		}
 
+		rejectedCookie := session.SessionID()
 		term, err := establish(ctx, session, asset, ep, opts)
 		if err == nil {
 			return term, nil
@@ -349,6 +350,16 @@ func open(ctx context.Context, session jumpserver.Session, asset jumpserver.Asse
 			return nil, fmt.Errorf("%w: %w", err, ctxErr)
 		}
 		if attempt == 1 {
+			var cookieErr *cookieRejectedError
+			if errors.As(err, &cookieErr) && rejectedCookie != "" {
+				if refresher, ok := session.(jumpserver.CookieRefresher); ok {
+					if refreshErr := refresher.RefreshSessionCookie(ctx, rejectedCookie); refreshErr != nil {
+						if !errors.Is(refreshErr, jumpserver.ErrSessionCookieRefresh) {
+							return nil, fmt.Errorf("%w: refresh rejected session cookie: %w", ErrConnect, refreshErr)
+						}
+					}
+				}
+			}
 			// Only safe diagnostics: endpoint and phase-tagged error. Token
 			// ids, token values, cookies and the URL query are never logged.
 			slog.Debug("ws: connection attempt failed; retrying once with a fresh token",
@@ -410,12 +421,18 @@ func establish(
 		TLSClientConfig: opts.tlsConfig,
 	}
 	conn, resp, err := dialer.DialContext(setupCtx, wsURL, headers)
+	var responseBody []byte
 	if resp != nil && resp.Body != nil {
+		responseBody, _ = io.ReadAll(io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
 	}
 	if err != nil {
 		detail := dialFailure(setupCtx, ctx, resp, err, ep, red)
-		return nil, wrapConnectErr(ctx, detail)
+		wrapped := wrapConnectErr(ctx, detail)
+		if cookieAuthFailure(resp, responseBody) {
+			return nil, &cookieRejectedError{cause: wrapped}
+		}
+		return nil, wrapped
 	}
 
 	// From here on the connection must be closed on every error path. The
@@ -510,6 +527,87 @@ func establish(
 		return nil, wrapConnectErr(ctx, fmt.Errorf("shell initialization: %w", err))
 	}
 	return term, nil
+}
+
+// cookieRejectedError marks a handshake rejected specifically because the
+// Django session cookie was not accepted. The caller may refresh that cookie
+// once before any terminal command is sent.
+type cookieRejectedError struct {
+	cause error
+}
+
+func (e *cookieRejectedError) Error() string { return e.cause.Error() }
+func (e *cookieRejectedError) Unwrap() error { return e.cause }
+
+// cookieAuthFailure recognizes the response forms that identify a rejected
+// session cookie. A generic 403 and CSRF failures are deliberately excluded.
+func cookieAuthFailure(resp *http.Response, body []byte) bool {
+	if resp == nil {
+		return false
+	}
+	if tokenAuthFailure(resp.StatusCode, body) {
+		return false
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		return true
+	}
+	if loc, err := url.Parse(resp.Header.Get("Location")); err == nil &&
+		resp.StatusCode >= 300 && resp.StatusCode < 400 &&
+		strings.TrimRight(loc.Path, "/") == "/core/auth/login" {
+		return true
+	}
+	if resp.StatusCode != http.StatusForbidden {
+		return false
+	}
+	var payload map[string]any
+	if json.Unmarshal(body, &payload) != nil {
+		return false
+	}
+	for _, key := range []string{"code", "error"} {
+		switch payload[key] {
+		case "not_authenticated", "session_expired", "authentication_required":
+			return true
+		}
+	}
+	return false
+}
+
+// tokenAuthFailure recognizes an explicitly rejected one-use connection token
+// so a token error is not misreported as an expired Web session cookie.
+func tokenAuthFailure(status int, body []byte) bool {
+	switch status {
+	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+	default:
+		return false
+	}
+	if strings.Contains(strings.ToLower(string(body)), "csrf") {
+		return false
+	}
+	var payload map[string]any
+	if json.Unmarshal(body, &payload) == nil {
+		for _, key := range []string{"code", "error"} {
+			switch payload[key] {
+			case "invalid_token", "token_expired", "token_revoked",
+				"invalid_connection_token", "connection_token_expired", "connection_token_revoked":
+				return true
+			}
+		}
+		detail, _ := payload["detail"].(string)
+		return isTokenFailureDetail(detail)
+	}
+	return isTokenFailureDetail(string(body))
+}
+
+func isTokenFailureDetail(detail string) bool {
+	switch strings.TrimRight(strings.ToLower(strings.TrimSpace(detail)), ".") {
+	case "invalid token", "token is invalid", "token has expired", "token expired",
+		"token has been revoked", "token revoked", "token not found",
+		"invalid connection token", "connection token has expired",
+		"connection token has been revoked", "connection token not found":
+		return true
+	default:
+		return false
+	}
 }
 
 // dialFailure turns a gorilla DialContext error into a secret-free error.

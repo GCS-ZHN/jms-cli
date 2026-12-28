@@ -741,7 +741,7 @@ func TestResolveAssetDetailNoContent(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	})
-	sess, err := Login(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{})
+	sess, err := Login(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{DisableAuthCache: true})
 	if err != nil {
 		t.Fatalf("Login: %v", err)
 	}
@@ -766,7 +766,7 @@ func TestResolveAssetEmptyID(t *testing.T) {
 		t.Errorf("unexpected detail request: %s %s", r.Method, r.URL.Path)
 		http.NotFound(w, r)
 	}))
-	sess, err := Login(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{})
+	sess, err := Login(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{DisableAuthCache: true})
 	if err != nil {
 		t.Fatalf("Login: %v", err)
 	}

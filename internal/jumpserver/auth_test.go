@@ -126,7 +126,7 @@ func TestLoginMFAWithTOTPSecret(t *testing.T) {
 		}
 	})
 
-	sess, err := Login(context.Background(), testConfig(f.baseURL(), secret), LoginOptions{})
+	sess, err := Login(context.Background(), testConfig(f.baseURL(), secret), LoginOptions{DisableAuthCache: true})
 	if err != nil {
 		t.Fatalf("Login: %v", err)
 	}
@@ -170,6 +170,7 @@ func TestLoginMFAWithPromptErrorField(t *testing.T) {
 	var providerCalls atomic.Int32
 	ctxSeen := make(chan context.Context, 1)
 	opts := LoginOptions{
+		DisableAuthCache: true,
 		MFA: func(ctx context.Context) (string, error) {
 			providerCalls.Add(1)
 			ctxSeen <- ctx
@@ -231,6 +232,7 @@ func TestLoginMFASecretPreferredOverProvider(t *testing.T) {
 	secret := "JBSWY3DPEHPK3PXP"
 	var providerCalls atomic.Int32
 	opts := LoginOptions{
+		DisableAuthCache: true,
 		MFA: func(context.Context) (string, error) {
 			providerCalls.Add(1)
 			return "000000", nil
@@ -280,7 +282,7 @@ func TestLoginMFARequiredWithoutSecretOrProvider(t *testing.T) {
 		t.Errorf("unexpected request after MFARequired: %s %s", r.Method, r.URL.Path)
 		http.NotFound(w, r)
 	})
-	sess, err := Login(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{})
+	sess, err := Login(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{DisableAuthCache: true})
 	if sess != nil {
 		t.Error("Login returned a non-nil Session on error")
 	}
@@ -305,6 +307,7 @@ func TestLoginMFARequiredWithoutSecretOrProvider(t *testing.T) {
 func TestLoginMFAEmptyProviderCode(t *testing.T) {
 	var providerCalls atomic.Int32
 	opts := LoginOptions{
+		DisableAuthCache: true,
 		MFA: func(context.Context) (string, error) {
 			providerCalls.Add(1)
 			return "", nil
@@ -337,6 +340,7 @@ func TestLoginMFAEmptyProviderCode(t *testing.T) {
 func TestLoginMFAProviderErrorPropagates(t *testing.T) {
 	providerErr := errors.New("prompt aborted")
 	opts := LoginOptions{
+		DisableAuthCache: true,
 		MFA: func(context.Context) (string, error) {
 			return "", providerErr
 		},
@@ -374,7 +378,7 @@ func TestLoginMFAChallengeRejected(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	})
-	_, err := Login(context.Background(), testConfig(f.baseURL(), secret), LoginOptions{})
+	_, err := Login(context.Background(), testConfig(f.baseURL(), secret), LoginOptions{DisableAuthCache: true})
 	authErr := assertAuthError(t, err, http.StatusBadRequest, "MFA failed: otp code invalid")
 	if authErr.Op != "MFA" {
 		t.Errorf("AuthError.Op = %q, want MFA", authErr.Op)
@@ -408,13 +412,14 @@ func TestLoginMFAChallengeRejectsNonJSON(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	})
-	_, err := Login(context.Background(), testConfig(f.baseURL(), secret), LoginOptions{})
+	_, err := Login(context.Background(), testConfig(f.baseURL(), secret), LoginOptions{DisableAuthCache: true})
 	assertAuthError(t, err, http.StatusBadRequest, "MFA: invalid JSON response (HTTP 400)")
 }
 
 func TestLoginMFARequiredOnlyOnHTTP200(t *testing.T) {
 	var providerCalls atomic.Int32
 	opts := LoginOptions{
+		DisableAuthCache: true,
 		MFA: func(context.Context) (string, error) {
 			providerCalls.Add(1)
 			return "654321", nil
@@ -448,7 +453,7 @@ func TestLoginWrongPassword(t *testing.T) {
 		t.Errorf("unexpected request after failed API login: %s %s", r.Method, r.URL.Path)
 		http.NotFound(w, r)
 	})
-	_, err := Login(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{})
+	_, err := Login(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{DisableAuthCache: true})
 	assertAuthError(t, err, http.StatusBadRequest, "API login failed: username or password error")
 	if errors.Is(err, ErrMFARequired) {
 		t.Errorf("wrong password must not match ErrMFARequired: %v", err)
@@ -469,7 +474,7 @@ func TestLoginDetailPreferredOverMsg(t *testing.T) {
 		}
 		http.NotFound(w, r)
 	})
-	_, err := Login(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{})
+	_, err := Login(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{DisableAuthCache: true})
 	assertAuthError(t, err, http.StatusBadRequest, "API login failed: bad credentials")
 }
 
@@ -480,7 +485,7 @@ func TestLoginInvalidJSONResponse(t *testing.T) {
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("<html>captive portal</html>"))
 		})
-		_, err := Login(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{})
+		_, err := Login(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{DisableAuthCache: true})
 		assertAuthError(t, err, http.StatusOK, "API login: invalid JSON response (HTTP 200): <html>captive portal</html>")
 		if n := len(f.records()); n != 1 {
 			t.Errorf("requests = %d, want 1", n)
@@ -494,7 +499,7 @@ func TestLoginInvalidJSONResponse(t *testing.T) {
 			w.WriteHeader(http.StatusBadGateway)
 			_, _ = w.Write([]byte("<html>Bad Gateway</html>"))
 		})
-		_, err := loginWithDeps(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{}, instantDeps(recorder))
+		_, err := loginWithDeps(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{DisableAuthCache: true}, instantDeps(recorder))
 		var syntaxErr *json.SyntaxError
 		assertAuthError(t, err, http.StatusBadGateway, "API login: invalid JSON response (HTTP 502)")
 		if !errors.As(err, &syntaxErr) {
@@ -510,6 +515,7 @@ func TestLoginInvalidJSONResponse(t *testing.T) {
 func TestLoginMFARetryOnlyOnce(t *testing.T) {
 	var providerCalls atomic.Int32
 	opts := LoginOptions{
+		DisableAuthCache: true,
 		MFA: func(context.Context) (string, error) {
 			providerCalls.Add(1)
 			return "654321", nil
@@ -572,11 +578,11 @@ func TestSessionsDoNotShareAuthState(t *testing.T) {
 	}
 	fA := newServer("bearer-A", "csrf-A", "sid-A")
 	fB := newServer("bearer-B", "csrf-B", "sid-B")
-	sessA, err := Login(context.Background(), testConfig(fA.baseURL(), ""), LoginOptions{})
+	sessA, err := Login(context.Background(), testConfig(fA.baseURL(), ""), LoginOptions{DisableAuthCache: true})
 	if err != nil {
 		t.Fatalf("Login A: %v", err)
 	}
-	sessB, err := Login(context.Background(), testConfig(fB.baseURL(), ""), LoginOptions{})
+	sessB, err := Login(context.Background(), testConfig(fB.baseURL(), ""), LoginOptions{DisableAuthCache: true})
 	if err != nil {
 		t.Fatalf("Login B: %v", err)
 	}
@@ -636,7 +642,7 @@ func TestLoginFormNoCookie(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	})
-	_, err := Login(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{})
+	_, err := Login(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{DisableAuthCache: true})
 	authErr := assertAuthError(t, err, http.StatusOK, "Form login failed for 'alice': no session cookie.")
 	if authErr.Op != "form login" {
 		t.Errorf("AuthError.Op = %q, want form login", authErr.Op)
@@ -664,7 +670,7 @@ func TestLoginFormRedirectIsFollowed(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	})
-	sess, err := Login(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{})
+	sess, err := Login(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{DisableAuthCache: true})
 	if err != nil {
 		t.Fatalf("Login: %v", err)
 	}
@@ -695,7 +701,7 @@ func TestLoginFormCSRFTokenFromPost(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	})
-	sess, err := Login(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{})
+	sess, err := Login(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{DisableAuthCache: true})
 	if err != nil {
 		t.Fatalf("Login: %v", err)
 	}
@@ -765,7 +771,7 @@ func TestLoginRequestTimeoutRetriesThenFails(t *testing.T) {
 		// Hang until the client abandons the attempt.
 		<-r.Context().Done()
 	})
-	opts := LoginOptions{RequestTimeout: 20 * time.Millisecond}
+	opts := LoginOptions{DisableAuthCache: true, RequestTimeout: 20 * time.Millisecond}
 	_, err := loginWithDeps(context.Background(), testConfig(f.baseURL(), ""), opts, instantDeps(recorder))
 	assertAuthError(t, err, 0, "Login request failed")
 	if !errors.Is(err, context.DeadlineExceeded) {
@@ -795,7 +801,7 @@ func TestLoginParentContextCancellation(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		sess, err := Login(ctx, testConfig(f.baseURL(), ""), LoginOptions{})
+		sess, err := Login(ctx, testConfig(f.baseURL(), ""), LoginOptions{DisableAuthCache: true})
 		done <- result{sess: sess, err: err}
 	}()
 
@@ -831,7 +837,7 @@ func TestLoginNoSecretsLeaked(t *testing.T) {
 				"msg": "invalid password " + testPassword,
 			})
 		})
-		_, err := Login(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{})
+		_, err := Login(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{DisableAuthCache: true})
 		assertAuthError(t, err, http.StatusBadRequest, "API login failed")
 		assertSecretFree(t, err, testPassword)
 		if !strings.Contains(err.Error(), "[REDACTED]") {
@@ -840,7 +846,7 @@ func TestLoginNoSecretsLeaked(t *testing.T) {
 	})
 
 	t.Run("otp echoed by MFA challenge failure", func(t *testing.T) {
-		opts := LoginOptions{MFA: func(context.Context) (string, error) { return "654321", nil }}
+		opts := LoginOptions{DisableAuthCache: true, MFA: func(context.Context) (string, error) { return "654321", nil }}
 		var f *fakeServer
 		f = newFakeServer(t, func(w http.ResponseWriter, r *http.Request, rec requestRecord) {
 			switch {
@@ -867,7 +873,7 @@ func TestLoginNoSecretsLeaked(t *testing.T) {
 				"token": "tok-leaked-999",
 			})
 		})
-		_, err := Login(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{})
+		_, err := Login(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{DisableAuthCache: true})
 		assertAuthError(t, err, http.StatusInternalServerError, "API login failed")
 		assertSecretFree(t, err, "tok-leaked-999")
 	})
@@ -882,7 +888,7 @@ func TestLoginNoSecretsLeaked(t *testing.T) {
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
 		})
-		_, err := Login(context.Background(), testConfig(f.baseURL(), badSecret), LoginOptions{})
+		_, err := Login(context.Background(), testConfig(f.baseURL(), badSecret), LoginOptions{DisableAuthCache: true})
 		assertAuthError(t, err, 0, "MFA failed: invalid TOTP secret")
 		assertSecretFree(t, err, badSecret)
 		if n := len(f.records()); n != 1 {
@@ -921,7 +927,7 @@ func TestLoginHTTPClientInjection(t *testing.T) {
 
 	// A caller-supplied client must not be mutated: its nil jar stays nil.
 	custom := &http.Client{Transport: http.DefaultTransport}
-	sess, err := Login(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{HTTPClient: custom})
+	sess, err := Login(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{DisableAuthCache: true, HTTPClient: custom})
 	if err != nil {
 		t.Fatalf("Login with custom client: %v", err)
 	}
@@ -938,7 +944,7 @@ func TestLoginHTTPClientInjection(t *testing.T) {
 		t.Fatalf("cookiejar.New: %v", err)
 	}
 	customWithJar := &http.Client{Jar: jar}
-	sess2, err := Login(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{HTTPClient: customWithJar})
+	sess2, err := Login(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{DisableAuthCache: true, HTTPClient: customWithJar})
 	if err != nil {
 		t.Fatalf("Login with custom jar: %v", err)
 	}

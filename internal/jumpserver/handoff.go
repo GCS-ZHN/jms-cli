@@ -36,7 +36,8 @@ func ExportSession(s Session) (SessionState, error) {
 	if !ok || concrete == nil {
 		return SessionState{}, fmt.Errorf("%w: unsupported session implementation", ErrSessionState)
 	}
-	if concrete.baseURL == "" || concrete.bearerToken == "" || concrete.sessionID == "" {
+	auth := concrete.currentAuth()
+	if concrete.baseURL == "" || auth.bearer == "" || auth.sessionID == "" {
 		return SessionState{}, fmt.Errorf("%w: session is not authenticated", ErrSessionState)
 	}
 	u, err := url.Parse(concrete.baseURL)
@@ -52,9 +53,9 @@ func ExportSession(s Session) (SessionState, error) {
 	}
 	return SessionState{
 		BaseURL:     concrete.baseURL,
-		BearerToken: concrete.bearerToken,
-		CSRFToken:   concrete.csrfToken,
-		SessionID:   concrete.sessionID,
+		BearerToken: auth.bearer,
+		CSRFToken:   auth.csrf,
+		SessionID:   auth.sessionID,
 		Cookies:     copied,
 	}, nil
 }
