@@ -79,6 +79,28 @@ Build identity is version + verifiable revision; a bare `dev` without a
 revision is rejected. The macOS CLI and Linux helper have the same build
 identity even though they are different OS/arch artifacts.
 
+### v1.1.0 release verification (2026-12-28)
+
+The v1.1.0 GitHub Release was built by Release workflow run `52323536644` from
+annotated tag `v1.1.0` on clean `main` commit
+`9c1f83db2207cb221cf648faea12952e0e8fd19b`. All four archives and
+`checksums.txt` were downloaded: the local SHA256 values and GitHub asset
+digests matched, each archive contains `jms`, `LICENSE`, and `README.md`, and
+the bundled `LICENSE`/`README.md` match the repository at the tag. All four
+binaries embed Go 1.27.5, module `v1.1.0`, revision `9c1f83db...`, and
+`vcs.modified=false`. The darwin_arm64 binary prints `jms version 1.1.0`,
+exits 0 for `--help`, `tunnel --help`, and `cache --help`, and has no `mcp`
+command (exit 2). The Linux binaries were inspected but not executed on macOS.
+The local macOS install was updated through the official installer; `jms`,
+`jumpserver`, and `jms-go` report `jms version 1.1.0`.
+
+No new live tunnel run was performed with the v1.1.0 artifact; the live
+evidence remains TUN-1..TUN-14 at the revisions named above. The asset helper
+previously installed from `818e1a6` (`1.1.0-dev`) is not build-compatible with
+the v1.1.0 release and was not changed by this local install; update it to a
+matching v1.1.0 helper separately before using tunnels. This release
+verification is not a substitute for live acceptance.
+
 Runs TUN-1..TUN-11 were performed on `27f72d4`. Post-review changes landed in
 `fb69299` (daemon self-build verification, live permission-list revalidation,
 status protocol fields, pending-open idle guarding, `--via` help updates and

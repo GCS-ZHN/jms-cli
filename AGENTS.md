@@ -290,7 +290,12 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
 - `8a36396` 的累计次数功能在 `2f03fb3` 上完成 TUN-13 真机验证；该构建为 `1.1.0-dev`，
   验证时已作为手动测试版本安装到本机和资产侧。
 - `f6d4a94` 的默认 alias 修复在 `818e1a6` 上完成 TUN-14 真机验证并安装为当前 `jms-go` /
-  资产 `/usr/local/bin/jms`。
+  资产 `/usr/local/bin/jms`（验证时的构建）。
+- **v1.1.0** 已发布：annotated tag `v1.1.0` 指向 `9c1f83d`，Release workflow
+  `52323536644` 成功；四个归档与 `checksums.txt` 已核对 SHA256/GitHub 摘要、归档内容和
+  构建身份（`Version=1.1.0` + revision `9c1f83d`、`vcs.modified=false`）。本机 `jms`、
+  `jumpserver`、`jms-go` 已更新为 v1.1.0 正式产物；资产侧 helper 仍为验证时的
+  `1.1.0-dev`，与正式版构建不匹配，使用 tunnel 前需另行更新到匹配构建。
 - 许可证为位于根目录的 MITNC-1.0（`LicenseRef-MITNC-1.0`）；源码分发和发布归档必须保留
   `LICENSE`，不得删除或改写许可条件。
 - Python 时代的 `scripts/pre-commit`、`scripts/pre-push`、`.flake8`、旧域 `skills/` 和
