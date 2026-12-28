@@ -34,6 +34,8 @@ func TestLSDefaultServer(t *testing.T) {
 	}
 	requireNotContains(t, "stdout", out, "secret-password-value")
 	requireNotContains(t, "stderr", h.errOut(), "secret-password-value")
+	requireNotContains(t, "stderr", h.errOut(), "Authenticating to JumpServer")
+	requireNotContains(t, "stderr", h.errOut(), "Ensuring JumpServer session")
 	requireNotContains(t, "stdout", out, "level=")
 	requireNotContains(t, "stderr", h.errOut(), "Error:")
 

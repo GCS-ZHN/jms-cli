@@ -92,6 +92,7 @@ graph TD
 | 根包 `*.go` | 公开 Go 库门面：配置 `Store`、`Login`/`Session`、`OpenTerminal`、`RunDirect`/`RunRelay`、错误哨兵、`Version` |
 | `internal/cli/` | Cobra 命令树、flag 解析、隐藏 `--config`、终端提示、表格/摘要输出、退出码映射；`Deps` 注入便于离线测试 |
 | `internal/config/` | 平台路径、YAML v1/v2、`0600` 原子写、AES-256-GCM、系统钥匙串、v1→v2 与凭据迁移 |
+| `internal/authcache/` | Web 登录状态缓存：随机本地密钥加密、`0600` 原子写、跨进程锁与清理代次 |
 | `internal/jumpserver/` | REST 重试、双重登录、MFA/TOTP、资产搜索/解析、账号与协议选择、连接 token、错误脱敏 |
 | `internal/transport/` | `Terminal`/`InteractiveTerminal` 契约、`RegisterBackend`/`OpenBackend`/能力元数据；`auto` 序列 |
 | `internal/transport/ssh/` | KoKo SSH：exec、交互 PTY、keepalive、`Dial` 原始连接（供 SFTP/桥复用） |
@@ -127,6 +128,8 @@ graph TD
 
 1. **双重认证缺一不可**：`POST /api/v1/authentication/auth/` 取 Bearer token；
    `GET`+`POST /core/auth/login/`（CSRF）取 `jms_sessionid` cookie；缺 cookie 即失败。
+   登录默认先读取加密缓存，只执行缺失或已过期的部分；API 401 或明确的 cookie 认证拒绝可
+   或明确的认证 403 触发一次有界恢复，传输失败、超时、普通权限 403 和远端操作开始后的失败不重试。
 2. **MFA 判定**同时检查响应 `code == "mfa_required"` 与 `error == "mfa_required"`；
    配置了 OTP secret 时自动 RFC 6238 TOTP，否则调用注入的 `MFAProvider`；challenge 走
    `/api/v1/authentication/mfa/challenge/`，随后重试认证一次。无 secret 且无 provider
@@ -144,6 +147,11 @@ graph TD
 6. **HTTP 重试**：连接失败/超时及 502/503/504 重试，total=3、backoff 0.5s；401 映射为
    `ErrAuth`，其余非 2xx 为 `*APIError`（带 status，匹配 `ErrAPI`）。错误文本必须脱敏，
    不包含密码、OTP、Bearer、cookie、token、`enc:v1:` 密文。
+   启用认证缓存时，HTTP 401 或明确的认证 403 会先用缓存身份重新取得 Bearer 并重试原请求
+   一次；再次失败才返回原分类的错误。WebSocket 握手仅在明确拒绝会话 cookie 时恢复一次；
+   恢复必须完整重做 API 登录/MFA 和表单登录，再换新 token 重试。表单登录本身也可能要求
+   MFA，单独重提表单只会拿到未认证的 MFA 页 cookie。普通 403、CSRF 和连接 token 错误不
+   触发会话恢复。
 7. **KoKo 快速退出竞态**：远端命令立即以非零状态退出时，KoKo 的上游 stdout/stderr 转发
    是尽力而为，可能全部丢失；退出码可靠。需要输出时让远端在退出前短暂延迟（约 0.3s）
    或重定向；CLI 不替用户改写命令。
@@ -187,7 +195,8 @@ graph TD
   - 可注入的假钥匙串只用于单测错误分支（回滚、部分失败、降级），**不作为钥匙串验收证据**。
   - 手动检查存在性只用精确 ID、不打印密钥（macOS 不加 `-w`；Linux 丢弃搜索输出）。
 - **Tunnel 凭据与会话红线**：owner 的已认证 API 会话只在内存中经继承 stdin 私有管道交接，
-  不写入文件、argv、环境变量或日志；owner 不持久化密码/token/cookie，也不重新登录。helper
+  不写入文件、argv、环境变量或日志；owner 不持久化密码/token/cookie，也不重新登录。前台
+  `Login` 自身的跨进程 Web 认证缓存是独立机制，owner 不读取或写入它。helper
   的 256-bit RPC token 由 owner 生成，只经由 helper 继承的 shell stdin 与 RPC `HELLO` 传递；
   状态、错误、日志和命令行均不得包含 token/cookie/密码。本地控制只用 owner-only Unix
   socket，helper 只绑定显式 loopback；helper 不把任意本地环境变量转发到 PTY（只允许固定
@@ -201,6 +210,15 @@ graph TD
   redact 主机/用户名/账号等环境信息，并区分真实证据与本地 fake 回归。
 - 凭据只从 `JMS_TEST_*` 环境变量或临时配置进入测试进程；不写入 argv、日志、仓库、
   提交记录或 shell 输出。错误消息与工具结果必须经过脱敏。
+- **Web 认证缓存**：目录位于用户缓存目录的 `jms/auth`，与 `config.yaml` 分开；随机
+  256 位本地密钥加密 Bearer、`jms_sessionid` 和 CSRF，不保存密码、OTP 或连接 token。
+  文件仅当前用户可读写，损坏记录视为未命中。同一身份登录跨进程加锁，避免并行命令重复
+  MFA；清除会轮换代次，使清理前开始、清理后才结束的登录不能把状态写回。`cache clear`
+  不删除配置或钥匙串，也不终止已经打开的会话。
+- **认证日志**：CLI 通过 `LoginOptions.AuthObserver` 获得真实认证事件，不在调用登录前
+  无条件打印。纯缓存命中没有认证 INFO；实际初始登录打印 `Authenticating to JumpServer`
+  并带不会泄露凭据的 `api_login`/`web_login` 字段；401/403 或 WebSocket cookie 拒绝后的
+  重新认证打印 `Reauthenticating JumpServer session` 及 `reason`。
 
 ## 4. SFTP 引擎与 ssh-pipe
 
@@ -253,8 +271,9 @@ graph TD
   登录 `PATH`（自动启动），或由 `tunnel up --serve-command PATH [--sftp-server ABS]`
   预创建 owner。`exec`/`login`/`sftp`/`ssh-pipe` 的 `--via tunnel` 没有 `--serve-command`；
   自定义 helper 路径必须先用 `tunnel up` 建 owner。
-- **创建与复用**：仅创建 owner 时前台登录（含 MFA；`ssh-pipe --via tunnel` 不弹 MFA 提示，
-  只用已配置 OTP）。CLI 用 `jumpserver.ExportSession` 导出内存会话，通过继承的 stdin 私有
+- **创建与复用**：仅创建 owner 时前台调用 `Login`（可能认证/MFA；`ssh-pipe --via tunnel`
+  不弹 MFA 提示，只用已配置 OTP）；默认 Web 认证缓存可在暖状态省去这次认证。CLI 用
+  `jumpserver.ExportSession` 导出内存会话，通过继承的 stdin 私有
   管道交给 owner；owner `RestoreSession` 后立即清空交接结构，不落盘、不进 argv/env、不再
   登录。复用路径只查本地 owner（`Manager.Find`/`Status`），不调用 JumpServer API。
 - **操作前实时权限 revalidation**：owner 用恢复的 API 会话在每次业务操作前调用具体 session
@@ -346,8 +365,9 @@ graph TD
   `snapshot_at`、`since`、`until`、`scope:"current_user"`、`sessions`、`logins`、`queries`、
   `summary`。人类摘要对服务端提供的用户名/host/资产标签先替换控制字符再输出（JSON 本身
   转义控制字符），末尾提示“审计会话不等于底层 SSH 认证次数”。
-- **与 tunnel 验收的关系**：创建 owner 会产生一个平台登录和一条资产 shell 会话；复用操作
-  应不再产生登录/资产会话。固定窗口必须放在 owner 创建/setup 完成之后、包围待测复用操作，
+- **与 tunnel 验收的关系**：创建 owner 始终产生一条资产 shell 会话，`Login` 实际认证时
+  才产生平台登录；Web 缓存有效时平台登录也可以为 0，因此不能单独用零平台登录证明 SSH
+  复用。复用操作应不再产生登录/资产会话。固定窗口必须放在 owner 创建/setup 完成之后、包围待测复用操作，
   并核对 `queries` 完整；`stat` 单次结果不能单独证明实现一般正确。真机固定窗口结果见
   TUNNEL_CHECKLIST（窗口内 0 会话/0 登录，查询页跨过 `since` 且有完整证据）。
 - **代码与测试**：`internal/jumpserver/audit.go`、`internal/stat/{stat.go,time.go}`、
@@ -360,9 +380,10 @@ graph TD
 - 包 `internal/mcp` 暴露恰好 7 个工具：`jms_config_list`、`jms_ls`、`jms_resolve_asset`、
   `jms_exec`、`jms_sftp_upload`、`jms_sftp_download`、`jms_sftp_relay`。不增加
   tools/resources/prompts；名称、必填/可选参数、成功文本与 `ERROR: ...` 文本对齐既有契约。
-- **无状态**：每次调用重新打开配置、认证新会话、解析目标资产；不共享 session/token/config，
-  没有全局状态；不读 stdin、不弹 MFA 提示（未配置 OTP secret 且服务器要求 MFA 时返回
-  `ERROR:` 文本）。`jms_exec` 使用 `auto` 后端与整体超时（默认 30s，非正数报错）；
+- **无状态**：每次调用重新打开配置、调用 `Login`、解析目标资产；不共享内存 session/token，
+  没有全局状态；但 `Login` 可命中跨进程加密 Web 认证缓存，从而无需重复登录。不读 stdin、
+  不弹 MFA 提示（未配置 OTP secret 且服务器要求 MFA 时返回 `ERROR:` 文本）。`jms_exec`
+  使用 `auto` 后端与整体超时（默认 30s，非正数报错）；
   非零远端退出仍返回已捕获输出，不当作工具错误。
 - stdio 卫生：stdout 只写 MCP 协议消息；SDK/包日志走 stderr 的 slog；工具失败以文本结果
   返回而不是协议崩溃。`jms mcp` 的版本来自根包 `jms.Version`；正常 EOF/取消退出 0。

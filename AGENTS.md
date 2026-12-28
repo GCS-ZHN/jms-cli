@@ -68,6 +68,7 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   公开门面；不读 stdin、不提示、不打印、不装信号、不改 slog。导出签名不得暴露 internal 类型。
 - `internal/cli/`：Cobra 命令、flag、隐藏 `--config`、交互提示、输出、退出码；不含协议知识。
 - `internal/config/`：路径、YAML v1/v2、AES、钥匙串、迁移、原子写 `0600`。
+- `internal/authcache/`：Web 登录状态缓存、随机本地密钥加密、跨进程锁与清理代次。
 - `internal/jumpserver/`：双重登录、MFA、资产、连接 token、HTTP 重试、脱敏；`handoff.go`
   负责内存 API 会话交接，`audit.go` 提供用户范围只读审计分页，`assets.go` 的
   `RevalidateAsset` 用已认证 GET 校验实时 `permed_accounts`/`permed_protocols`，权限缺失为
@@ -95,12 +96,15 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
 ## CLI 契约要点
 
 - 命令：`config add|list|remove|set-default|migrate`、`ls`、`exec`、`login`、`sftp`、
-  `ssh-pipe`、`mcp`、`stat [server]`、`tunnel up|status|down`、`serve`；全局
-  `-l/--log-level`、`-v/--version`、隐藏 `--config PATH`。
+  `ssh-pipe`、`mcp`、`stat [server]`、`tunnel up|status|down`、`serve`、`cache status|clear`；
+  全局 `-l/--log-level`、`-v/--version`、隐藏 `--config PATH`。
 - 退出码：0 成功；1 运行/配置/认证/连接错误；2 用法错误；`exec` 与 `ssh-pipe` 透传远端
   退出码 N。`login` 正常结束/shell 关闭/Ctrl+] 为 0，非 TTY 为 1。`stat` 的非法时间/
   反向窗口/未来上界（逻辑错误）为 1，非法分页参数/时区/未知 flag 为 2，且都在访问配置/
   网络前失败；认证/API/不完整分页为 1。
+- 认证日志不得在缓存命中时打印“正在登录”的 INFO；真实初始认证才打印
+  `Authenticating to JumpServer`（带 `api_login`/`web_login`），后续恢复打印
+  `Reauthenticating JumpServer session`（带 `reason`）。
 - 后端：`-b auto|ssh|ws`（`websocket` 是 `ws` 别名），`auto` 只在连接建立阶段 SSH→WS
   回退；命令发出后绝不重试/切换/重发。WS 输出是合并流（无独立 stderr），会清理 ANSI/换行。
 - `--via`：只接受 `tunnel`；其他值是用法错误（exit 2）。`exec`/`login` 的 `--via tunnel`
@@ -149,7 +153,8 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
 ## JumpServer 协议要点（Go 实现）
 
 1. **双重认证**：`POST /api/v1/authentication/auth/` 取 Bearer；`GET`+`POST /core/auth/login/`
-   取 `jms_sessionid` cookie（缺 cookie 即失败）。
+   取 `jms_sessionid` cookie（缺 cookie 即失败）。默认先复用加密缓存中的 Bearer/cookie；
+   只补缺失或已过期部分，API 认证拒绝和明确的 cookie 认证拒绝最多恢复并重试一次。
 2. **MFA**：同时检查 `code == "mfa_required"` 与 `error == "mfa_required"`；有 OTP secret 自动
    TOTP，否则注入 `MFAProvider`；challenge 走 `/api/v1/authentication/mfa/challenge/`；无
    secret 且无 provider 返回 `ErrMFARequired`，库/MCP 绝不读 stdin。
@@ -157,16 +162,20 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
    `protocol="ssh"` + `connect_method="web_cli"`，SFTP 用 `web_sftp`；token 一次性且每次新建。
 4. **WS 终端**：`/koko/ws/terminal/`（不是 `/koko/ws/token/`），带 session cookie；输出为二进制
    帧、输入文本帧；marker 协议提取输出与远端退出码；应用层 JSON PING 保活（不用 WS opcode
-   0x9）；失步/超时/取消后关闭终端；合并 stdout/stderr。
+   0x9）；失步/超时/取消后关闭终端；合并 stdout/stderr。握手只有明确拒绝 cookie（不是
+   token、CSRF 或普通权限 403）时才完整重认证（先 API/MFA 再表单登录）并换新 token
+   重试一次。表单登录自身可能要求 MFA，不能假设只重提表单即可建立 Web 会话。
 5. **SSH keepalive 30s**；**HTTP 重试**覆盖连接失败/超时与 502/503/504（total=3、backoff
-   0.5s），401→`ErrAuth`，其他非 2xx→`*APIError`。
+   0.5s）。启用认证缓存时 401 或明确的认证 403 先刷新 Bearer 并重试原请求一次；
+   其他非 2xx→`*APIError`，不因认证恢复而重放超时或结果不明的请求。
 6. **快速退出竞态**：立即非零退出的远端命令可能丢失 stdout/stderr（KoKo 上游转发尽力而为），
    退出码可靠；不要把它伪装成实现 bug，也不要靠 fake 结果宣称已解决。
 7. **审计端点**：`stat` 只读当前用户 `/api/v1/terminal/my-sessions/`（`date_start`）与
    `/api/v1/audits/my-login-logs/`（`datetime`），带认证、`display=1`、最新优先
    （`order=-<字段>`）、limit/offset 分页；页重叠、`count` 漂移、`next`、页预算都要验证，
-   不完整即报错。审计会话不等同底层 SSH 认证次数；创建 tunnel owner 会产生一次平台登录和
-   一条资产 shell 会话，复用操作不应再产生。
+   不完整即报错。审计会话不等同底层 SSH 认证次数；创建 tunnel owner 始终产生一条资产
+   shell 会话，`Login` 实际认证时还会产生平台登录。Web 缓存在暖状态时可能省去后者，
+   因此零平台登录不单独证明 tunnel 复用；复用操作仍不应增加资产会话或平台登录。
 8. **Tunnel 协议与前置**：KoKo 需 `ENABLE_VSCODE_SUPPORT` 与 `ENABLE_LOCAL_PORT_FORWARD`；
    owner 复用一条 KoKo SSH 连接（一个一次性 token）、在无 PTY 登录 shell 中运行 `jms serve`，
    每操作开一条 `direct-tcpip` 到资产 loopback helper。helper 先 announce（build/startup
@@ -201,11 +210,15 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
 - **删除只精确按当前记录的 ID 删这两个账户**；禁止 `DeleteAll`、按服务枚举、按 alias/host
   匹配、批量删除。没有批量删除命令；`config remove` 一次一个 alias，默认确认（`-y` 跳过）。
 - AES 是 PBKDF2(host|username)+AES-256-GCM 的文件保护，只是随意泄露防护，不等同钥匙串。
+- Web 认证状态单独缓存在用户缓存目录的 `jms/auth`：随机本地密钥 + AES-256-GCM，文件
+  `0600`、目录 `0700`，不写配置、不保存密码/OTP/连接 token；记录损坏视为未命中。清理使用
+  代次防止并发登录写回；`cache clear` 只删本机认证缓存，不碰配置、钥匙串或已打开会话。
 - **真实钥匙串红线**：绝不在临时 `HOME` 下调用真实系统钥匙串（macOS 会弹钥匙串对话框）；
   真实测试保留真实 HOME、用临时 `--config` + 唯一测试服务/alias，只清理自己记录过的精确账户；
   CI/无桌面会话时 Skip 且在接触钥匙串前跳过；fake keyring 只测错误分支，不作验收。
-- **Tunnel 凭据/会话红线**：只有创建 owner 时前台登录/MFA；恢复的 API 会话只在内存经继承
-  stdin 私有管道交接，不落盘、不进 argv/env/日志，owner 不重新登录、不持久化密码/token；
+- **Tunnel 凭据/会话红线**：只有创建 owner 时前台 `Login` 可能认证/MFA（可能命中独立的
+  Web 认证缓存）；恢复的 API 会话只在内存经继承 stdin 私有管道交接，不落盘、不进
+  argv/env/日志，owner 不重新登录、不持久化密码/token，也不读写 Web 缓存；
   daemon 以自身编译构建核对请求的 owner/helper 构建与 RPC 协议，不信任父进程提供的身份；
   每次操作前按实时权限列表校验绑定账号/协议，权限撤销按 `ErrIdentityChanged` 处理而非
   `auth_expired`；401/过期→`auth_expired`，需重建 owner。helper token 只走 helper shell
@@ -230,7 +243,7 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   CI/CD、Linux 无 D-Bus 或预检失败时跳过；`TestLiveConfigAddInteractiveKeyring` 需非 CI +
   实时凭据，只由负责人在真实 HOME 桌面按需运行；`TestLiveMCP` 需同上实时环境。
 - CI 不配置服务器凭据，`CI=1` 让钥匙串测试跳过；e2e 惰性。普通单测不得依赖网络/真实账号/
-  真实钥匙串/用户配置。
+  真实钥匙串/用户配置/用户认证缓存；缓存测试必须注入临时目录。
 - 传输/交互测试：只清理本次生成的精确唯一远端路径；PTY/子进程必须有超时上限并能在失败时
   被杀死；失败/取消路径必须恢复本地终端；不得触碰既有数据或用户生产配置。
 - Tunnel/stat 测试：包级 `internal/tunnel/{rpc,helper,runtime}` 与 `internal/stat`/CLI 测试为

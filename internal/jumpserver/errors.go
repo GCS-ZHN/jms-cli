@@ -30,6 +30,11 @@ var (
 	// failure. The concrete *ConnectionTokenError wraps the underlying
 	// *AuthError or *APIError when the failure came from the API.
 	ErrConnectionToken = errors.New("jumpserver: connection token creation failed")
+	// ErrSessionCookieRefresh reports that a session cannot renew itself after
+	// a cookie rejection, for example a restored in-memory handoff session
+	// that retains no password. Callers must not treat it as evidence that the
+	// server rejected credentials.
+	ErrSessionCookieRefresh = errors.New("jumpserver: session renewal unavailable")
 )
 
 // AuthError reports an authentication failure.

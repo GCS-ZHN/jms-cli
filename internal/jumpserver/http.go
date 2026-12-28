@@ -12,7 +12,12 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
+
+	"github.com/GCS-ZHN/jms-cli/internal/authcache"
+	"github.com/GCS-ZHN/jms-cli/internal/config"
 )
 
 const (
@@ -210,17 +215,35 @@ func sleepContext(ctx context.Context, delay time.Duration) error {
 	}
 }
 
-// session is the concrete Session returned by Login. Its auth material is
-// immutable after Login returns, so its methods are safe for concurrent use.
+// session is the concrete Session returned by Login. Its methods are safe for
+// concurrent use. Authentication material can be refreshed, so reads and
+// mutations are synchronized; API calls never hold the mutation lock while
+// waiting for the server.
 type session struct {
 	baseURL   string
 	jar       http.CookieJar
 	transport *httpTransport
 
-	bearerToken string
-	csrfToken   string
-	sessionID   string
-	redactor    *redactor
+	mu               sync.RWMutex
+	authMu           sync.Mutex
+	bearerToken      string
+	bearerExpiresAt  time.Time
+	csrfToken        string
+	sessionID        string
+	sessionExpiresAt time.Time
+	redactor         *redactor
+
+	credentials    config.Server
+	loginOpts      LoginOptions
+	deps           loginDeps
+	authObserver   AuthObserver
+	cacheEligible  bool
+	autoRefresh    bool
+	cache          *authcache.Store
+	cacheIdentity  string
+	cacheEpoch     string
+	revision       string
+	cookieRevision string
 }
 
 // Ensure the concrete session satisfies the lead-owned Session contract.
@@ -230,19 +253,27 @@ var _ Session = (*session)(nil)
 func (s *session) BaseURL() string { return s.baseURL }
 
 // SessionID returns the jms_sessionid cookie value required by KoKo.
-func (s *session) SessionID() string { return s.sessionID }
+func (s *session) SessionID() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.sessionID
+}
 
 // apiHeaders builds the headers carried by authenticated REST calls:
 // Content-Type, Bearer token and CSRF token (when established), matching the
 // Python RESTClient._api_headers property.
 func (s *session) apiHeaders() http.Header {
+	return apiHeadersFor(s.currentAuth())
+}
+
+func apiHeadersFor(auth authState) http.Header {
 	header := make(http.Header, 3)
 	header.Set("Content-Type", "application/json")
-	if s.bearerToken != "" {
-		header.Set("Authorization", "Bearer "+s.bearerToken)
+	if auth.bearer != "" {
+		header.Set("Authorization", "Bearer "+auth.bearer)
 	}
-	if s.csrfToken != "" {
-		header.Set("X-CSRFToken", s.csrfToken)
+	if auth.csrf != "" {
+		header.Set("X-CSRFToken", auth.csrf)
 	}
 	return header
 }
@@ -250,7 +281,9 @@ func (s *session) apiHeaders() http.Header {
 // apiCall sends an authenticated REST request and parses its JSON response.
 //
 // Error classification mirrors the Python RESTClient:
-//   - HTTP 401 returns *AuthError.
+//   - HTTP 401 returns *AuthError after one cache-enabled authentication
+//     refresh and retry; recognized 403 authentication codes use the same
+//     bounded recovery but retain their existing non-401 error classification.
 //   - Any other non-2xx response returns *APIError carrying StatusCode.
 //   - A transport failure (including context cancellation or timeout)
 //     returns *APIError with StatusCode 0.
@@ -275,22 +308,83 @@ func (s *session) apiCall(ctx context.Context, method, path string, query url.Va
 		}
 		body = encoded
 	}
-	resp, err := s.transport.do(ctx, rawRequest{
-		method: method,
-		url:    requestURL,
-		header: s.apiHeaders(),
-		body:   body,
-	})
-	if err != nil {
-		text := truncateRunes(s.redactor.sanitize(err.Error()), errorTextLimit)
-		return nil, 0, &APIError{
-			Method:     method,
-			Path:       path,
-			StatusCode: 0,
-			Message:    fmt.Sprintf("API %s %s failed: %s", method, path, text),
-			Err:        err,
+	for attempt := 0; attempt < 2; attempt++ {
+		auth := s.currentAuth()
+		resp, err := s.transport.do(ctx, rawRequest{
+			method: method,
+			url:    requestURL,
+			header: apiHeadersFor(auth),
+			body:   body,
+		})
+		if err != nil {
+			text := truncateRunes(s.redactor.sanitize(err.Error()), errorTextLimit)
+			return nil, 0, &APIError{
+				Method:     method,
+				Path:       path,
+				StatusCode: 0,
+				Message:    fmt.Sprintf("API %s %s failed: %s", method, path, text),
+				Err:        err,
+			}
+		}
+		if apiAuthRejected(resp) && attempt == 0 &&
+			s.autoRefresh && auth.bearer != "" {
+			// Only an explicit server authentication rejection is recoverable.
+			// Transport failures and ambiguous responses never arrive here.
+			if err := s.recoverBearer(ctx, auth.bearer); err != nil {
+				return nil, resp.status, err
+			}
+			continue
+		}
+		return s.decodeAPICall(method, path, resp)
+	}
+	return nil, 0, &APIError{
+		Method: method,
+		Path:   path,
+		Message: fmt.Sprintf(
+			"API %s %s failed: authentication retry exhausted", method, path,
+		),
+	}
+}
+
+// apiAuthRejected reports an explicit API authentication rejection. Besides
+// 401, some JumpServer versions use a 403 with a recognized authentication
+// code or detail. CSRF failures and ordinary permission errors are excluded.
+func apiAuthRejected(resp *rawResponse) bool {
+	if resp == nil {
+		return false
+	}
+	if resp.status == http.StatusUnauthorized {
+		return true
+	}
+	if resp.status != http.StatusForbidden {
+		return false
+	}
+	var payload map[string]any
+	if json.Unmarshal(resp.body, &payload) != nil {
+		return false
+	}
+	for _, field := range []string{"code", "error"} {
+		switch payload[field] {
+		case "not_authenticated", "authentication_failed", "invalid_token", "token_expired",
+			"token_not_valid", "token_revoked":
+			return true
 		}
 	}
+	detail, _ := payload["detail"].(string)
+	detail = strings.TrimRight(strings.ToLower(strings.TrimSpace(detail)), ".")
+	if strings.Contains(detail, "csrf") {
+		return false
+	}
+	switch detail {
+	case "authentication credentials were not provided", "invalid token",
+		"token has expired", "token expired":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *session) decodeAPICall(method, path string, resp *rawResponse) (any, int, error) {
 	switch {
 	case resp.status == http.StatusUnauthorized:
 		snippet := s.redactor.snippet(resp.body, snippetLimit)

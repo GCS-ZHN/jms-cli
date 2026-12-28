@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +17,31 @@ import (
 
 	"github.com/GCS-ZHN/jms-cli"
 )
+
+func TestLoginAuthCacheOptions(t *testing.T) {
+	fake := newFakeAuthServer(t, authFakeOptions{})
+	dir := filepath.Join(t.TempDir(), "auth")
+	loginToFake(t, fake, jms.LoginOptions{AuthCacheDir: dir})
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir(cache): %v", err)
+	}
+	records := 0
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".rec") {
+			records++
+		}
+	}
+	if records != 1 {
+		t.Fatalf("cache records = %d, want 1", records)
+	}
+
+	disabled := filepath.Join(t.TempDir(), "disabled")
+	loginToFake(t, fake, jms.LoginOptions{AuthCacheDir: disabled, DisableAuthCache: true})
+	if _, err := os.Stat(disabled); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("DisableAuthCache created cache state: %v", err)
+	}
+}
 
 // fakeAuthAsset is one authorized asset served by fakeAuthServer.
 type fakeAuthAsset struct {
@@ -429,7 +456,7 @@ func TestLoginAndSession(t *testing.T) {
 	transport := &countingTransport{}
 	client := &http.Client{Transport: transport}
 
-	session, err := jms.Login(context.Background(), serverForFake(fake), jms.LoginOptions{HTTPClient: client})
+	session, err := jms.Login(context.Background(), serverForFake(fake), jms.LoginOptions{DisableAuthCache: true, HTTPClient: client})
 	if err != nil {
 		t.Fatalf("Login: %v", err)
 	}
@@ -551,6 +578,7 @@ func TestLoginMFA(t *testing.T) {
 		called := false
 		var gotCtx context.Context
 		session, err := jms.Login(context.Background(), serverForFake(fake), jms.LoginOptions{
+			DisableAuthCache: true,
 			MFA: func(ctx context.Context) (string, error) {
 				called = true
 				gotCtx = ctx
@@ -576,7 +604,7 @@ func TestLoginMFA(t *testing.T) {
 			fake := newFakeAuthServer(t, authFakeOptions{requireMFA: true, mfaField: field})
 			server := serverForFake(fake)
 			server.OTPSecret = fake.otpSecret
-			session, err := jms.Login(context.Background(), server, jms.LoginOptions{})
+			session, err := jms.Login(context.Background(), server, jms.LoginOptions{DisableAuthCache: true})
 			if err != nil {
 				t.Fatalf("Login with OTP secret (mfa field %s): %v", field, err)
 			}
@@ -601,7 +629,7 @@ func TestLoginMFA(t *testing.T) {
 	t.Run("nil context defaults to background", func(t *testing.T) {
 		fake := newFakeAuthServer(t, authFakeOptions{})
 		var nilCtx context.Context
-		session, err := jms.Login(nilCtx, serverForFake(fake), jms.LoginOptions{})
+		session, err := jms.Login(nilCtx, serverForFake(fake), jms.LoginOptions{DisableAuthCache: true})
 		if err != nil {
 			t.Fatalf("Login(nil ctx): %v", err)
 		}
@@ -612,7 +640,7 @@ func TestLoginMFA(t *testing.T) {
 
 	t.Run("missing MFA provider matches ErrMFARequired and ErrAuth", func(t *testing.T) {
 		fake := newFakeAuthServer(t, authFakeOptions{requireMFA: true})
-		_, err := jms.Login(context.Background(), serverForFake(fake), jms.LoginOptions{})
+		_, err := jms.Login(context.Background(), serverForFake(fake), jms.LoginOptions{DisableAuthCache: true})
 		if err == nil {
 			t.Fatal("Login succeeded without MFA code, want ErrMFARequired")
 		}
@@ -634,7 +662,8 @@ func TestLoginMFA(t *testing.T) {
 	t.Run("empty provider code matches ErrMFARequired", func(t *testing.T) {
 		fake := newFakeAuthServer(t, authFakeOptions{requireMFA: true})
 		_, err := jms.Login(context.Background(), serverForFake(fake), jms.LoginOptions{
-			MFA: func(context.Context) (string, error) { return "", nil },
+			DisableAuthCache: true,
+			MFA:              func(context.Context) (string, error) { return "", nil },
 		})
 		if !errors.Is(err, jms.ErrMFARequired) {
 			t.Errorf("error = %v, want ErrMFARequired", err)
@@ -645,7 +674,8 @@ func TestLoginMFA(t *testing.T) {
 		fake := newFakeAuthServer(t, authFakeOptions{requireMFA: true})
 		providerErr := errors.New("user cancelled the MFA prompt")
 		_, err := jms.Login(context.Background(), serverForFake(fake), jms.LoginOptions{
-			MFA: func(context.Context) (string, error) { return "", providerErr },
+			DisableAuthCache: true,
+			MFA:              func(context.Context) (string, error) { return "", providerErr },
 		})
 		if !errors.Is(err, providerErr) {
 			t.Errorf("error = %v, want wrapped provider error", err)
@@ -661,7 +691,7 @@ func TestLoginErrors(t *testing.T) {
 		fake := newFakeAuthServer(t, authFakeOptions{})
 		server := serverForFake(fake)
 		server.Password = "definitely-wrong-password"
-		_, err := jms.Login(context.Background(), server, jms.LoginOptions{})
+		_, err := jms.Login(context.Background(), server, jms.LoginOptions{DisableAuthCache: true})
 		if err == nil {
 			t.Fatal("Login with wrong password succeeded, want ErrAuth")
 		}
@@ -687,7 +717,7 @@ func TestLoginErrors(t *testing.T) {
 
 	t.Run("missing session cookie", func(t *testing.T) {
 		fake := newFakeAuthServer(t, authFakeOptions{omitSessionCookie: true})
-		_, err := jms.Login(context.Background(), serverForFake(fake), jms.LoginOptions{})
+		_, err := jms.Login(context.Background(), serverForFake(fake), jms.LoginOptions{DisableAuthCache: true})
 		if err == nil {
 			t.Fatal("Login without jms_sessionid succeeded, want error")
 		}
@@ -707,7 +737,7 @@ func TestLoginErrors(t *testing.T) {
 		fake := newFakeAuthServer(t, authFakeOptions{})
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		_, err := jms.Login(ctx, serverForFake(fake), jms.LoginOptions{})
+		_, err := jms.Login(ctx, serverForFake(fake), jms.LoginOptions{DisableAuthCache: true})
 		if err == nil {
 			t.Fatal("Login with canceled context succeeded, want error")
 		}
@@ -726,7 +756,7 @@ func TestLoginErrors(t *testing.T) {
 
 func TestSessionErrorClassification(t *testing.T) {
 	fake := newFakeAuthServer(t, authFakeOptions{})
-	session := loginToFake(t, fake, jms.LoginOptions{})
+	session := loginToFake(t, fake, jms.LoginOptions{DisableAuthCache: true})
 	ctx := context.Background()
 
 	t.Run("asset not found", func(t *testing.T) {

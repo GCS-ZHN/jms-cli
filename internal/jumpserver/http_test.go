@@ -113,7 +113,7 @@ func TestRetryOn503ThenSuccess(t *testing.T) {
 		}
 		http.NotFound(w, r)
 	}))
-	sess, err := loginWithDeps(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{}, instantDeps(recorder))
+	sess, err := loginWithDeps(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{DisableAuthCache: true}, instantDeps(recorder))
 	if err != nil {
 		t.Fatalf("Login: %v", err)
 	}
@@ -139,7 +139,7 @@ func TestRetryExhaustedOn503(t *testing.T) {
 		}
 		http.NotFound(w, r)
 	}))
-	sess, err := loginWithDeps(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{}, instantDeps(recorder))
+	sess, err := loginWithDeps(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{DisableAuthCache: true}, instantDeps(recorder))
 	if err != nil {
 		t.Fatalf("Login: %v", err)
 	}
@@ -172,7 +172,7 @@ func TestRetryForEveryForcelistedStatus(t *testing.T) {
 				}
 				writeJSON(w, http.StatusOK, map[string]any{"count": 0, "results": []any{}})
 			}))
-			sess, err := loginWithDeps(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{}, instantDeps(recorder))
+			sess, err := loginWithDeps(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{DisableAuthCache: true}, instantDeps(recorder))
 			if err != nil {
 				t.Fatalf("Login: %v", err)
 			}
@@ -200,7 +200,7 @@ func TestRetryOnConnectionFailureThenSuccess(t *testing.T) {
 		http.MethodGet + " " + assetsPath: 2,
 	}, connErr)
 	recorder := &sleepRecorder{}
-	opts := LoginOptions{HTTPClient: &http.Client{Transport: faults}}
+	opts := LoginOptions{DisableAuthCache: true, HTTPClient: &http.Client{Transport: faults}}
 	sess, err := loginWithDeps(context.Background(), testConfig(f.baseURL(), ""), opts, instantDeps(recorder))
 	if err != nil {
 		t.Fatalf("Login: %v", err)
@@ -223,7 +223,7 @@ func TestConnectionFailureExhausted(t *testing.T) {
 		http.MethodGet + " " + assetsPath: 100,
 	}, connErr)
 	recorder := &sleepRecorder{}
-	opts := LoginOptions{HTTPClient: &http.Client{Transport: faults}}
+	opts := LoginOptions{DisableAuthCache: true, HTTPClient: &http.Client{Transport: faults}}
 	sess, err := loginWithDeps(context.Background(), testConfig(f.baseURL(), ""), opts, instantDeps(recorder))
 	if err != nil {
 		t.Fatalf("Login: %v", err)
@@ -251,7 +251,7 @@ func TestConnectionFailureDuringLogin(t *testing.T) {
 		http.MethodPost + " " + authLoginPath: 100,
 	}, connErr)
 	recorder := &sleepRecorder{}
-	opts := LoginOptions{HTTPClient: &http.Client{Transport: faults}}
+	opts := LoginOptions{DisableAuthCache: true, HTTPClient: &http.Client{Transport: faults}}
 	_, err := loginWithDeps(context.Background(), testConfig("https://jump.example.invalid", ""), opts, instantDeps(recorder))
 	assertAuthError(t, err, 0, "Login request failed")
 	if !errors.Is(err, connErr) {
@@ -397,7 +397,7 @@ func TestBodyReadFailureIsNotRetried(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	bodyFail := &bodyFailTransport{base: http.DefaultTransport, method: http.MethodGet, path: assetsPath}
-	opts := LoginOptions{HTTPClient: &http.Client{Transport: bodyFail}}
+	opts := LoginOptions{DisableAuthCache: true, HTTPClient: &http.Client{Transport: bodyFail}}
 	recorder := &sleepRecorder{}
 	sess, err := loginWithDeps(context.Background(), testConfig(f.baseURL(), ""), opts, instantDeps(recorder))
 	if err != nil {
@@ -427,7 +427,7 @@ func TestRetryPostTokenOn503(t *testing.T) {
 		}
 		http.NotFound(w, r)
 	}))
-	sess, err := loginWithDeps(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{}, instantDeps(recorder))
+	sess, err := loginWithDeps(context.Background(), testConfig(f.baseURL(), ""), LoginOptions{DisableAuthCache: true}, instantDeps(recorder))
 	if err != nil {
 		t.Fatalf("Login: %v", err)
 	}
@@ -457,7 +457,7 @@ func TestTLSVerificationFailureIsNotRetried(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	recorder := &sleepRecorder{}
-	opts := LoginOptions{HTTPClient: &http.Client{Transport: faults}}
+	opts := LoginOptions{DisableAuthCache: true, HTTPClient: &http.Client{Transport: faults}}
 	sess, err := loginWithDeps(context.Background(), testConfig(f.baseURL(), ""), opts, instantDeps(recorder))
 	if err != nil {
 		t.Fatalf("Login: %v", err)
@@ -481,7 +481,7 @@ func TestTLSVerificationIsEnforcedByDefault(t *testing.T) {
 	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	t.Cleanup(srv.Close)
 	recorder := &sleepRecorder{}
-	_, err := loginWithDeps(context.Background(), testConfig(srv.URL, ""), LoginOptions{}, instantDeps(recorder))
+	_, err := loginWithDeps(context.Background(), testConfig(srv.URL, ""), LoginOptions{DisableAuthCache: true}, instantDeps(recorder))
 	assertAuthError(t, err, 0, "Login request failed")
 	if got := hits.Load(); got != 0 {
 		t.Errorf("handler was hit %d times despite untrusted certificate", got)
@@ -500,7 +500,7 @@ func TestPerRequestTimeoutAPI(t *testing.T) {
 		}
 		http.NotFound(w, r)
 	}))
-	opts := LoginOptions{RequestTimeout: 20 * time.Millisecond}
+	opts := LoginOptions{DisableAuthCache: true, RequestTimeout: 20 * time.Millisecond}
 	sess, err := loginWithDeps(context.Background(), testConfig(f.baseURL(), ""), opts, instantDeps(recorder))
 	if err != nil {
 		t.Fatalf("Login: %v", err)

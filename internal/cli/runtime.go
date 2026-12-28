@@ -73,11 +73,35 @@ func unknownServerError(store *config.Store, alias string) error {
 		alias, store.Path(), strings.Join(available, ", "))
 }
 
-// authenticate logs in to server, wiring the interactive MFA prompt callback.
-// Only the server alias is logged; credentials and session material never are.
+// authLog reports actual authentication work, but stays silent when Login reuses
+// cached state. Only the non-secret server alias and auth flags are logged.
+func authLog(serverName string) jumpserver.AuthObserver {
+	return func(event jumpserver.AuthEvent) {
+		switch event.Kind {
+		case jumpserver.AuthEventLogin:
+			slog.Info("Authenticating to JumpServer",
+				"server", serverName,
+				"api_login", event.APILogin,
+				"web_login", event.WebLogin,
+			)
+		case jumpserver.AuthEventRefresh:
+			slog.Info("Reauthenticating JumpServer session",
+				"server", serverName,
+				"reason", event.Reason,
+				"api_login", event.APILogin,
+				"web_login", event.WebLogin,
+			)
+		}
+	}
+}
+
+// authenticate logs in to server, wiring the interactive MFA prompt callback
+// and auth observer. The default logs distinguish real login from cache reuse.
 func authenticate(ctx context.Context, deps Deps, server config.Server, p *prompter) (jumpserver.Session, error) {
-	slog.Info("Authenticating to JumpServer", "server", server.Name)
-	session, err := deps.Login(ctx, server, jumpserver.LoginOptions{MFA: p.mfaProvider()})
+	session, err := deps.Login(ctx, server, jumpserver.LoginOptions{
+		MFA:          p.mfaProvider(),
+		AuthObserver: authLog(server.Name),
+	})
 	if err != nil {
 		return nil, fmt.Errorf("authenticate to server %q: %w", server.Name, err)
 	}

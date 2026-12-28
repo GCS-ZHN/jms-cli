@@ -13,6 +13,24 @@ gates), [CHECKLIST.md](CHECKLIST.md) (P0), [P1_CHECKLIST.md](P1_CHECKLIST.md)
 (P1 terminal/transfer), [P2_CHECKLIST.md](P2_CHECKLIST.md) (P2 MCP). Design and
 protocol details are in [docs/go-tunnel.md](../../docs/go-tunnel.md).
 
+The runs below predate the persistent Web authentication cache. A later build
+may reuse cached Bearer/cookie state when `Login` creates a tunnel owner, so
+owner creation can add no platform login even without a live owner. This does
+not change owner reuse or asset sessions. A warm-cache caveat applies to
+platform-login counts; see [AUTH_CACHE_CHECKLIST.md](AUTH_CACHE_CHECKLIST.md).
+Earlier observations remain evidence for the revisions named in each row.
+
+Post-rebase integration on clean build `30a2f9b` with the Web cache enabled:
+local `jms-go`, owner and helper reported the same `Version=1.1.0-dev` and
+revision, `compatible: true`, and `auth: "valid"`. Owner creation succeeded with
+a warm cache; its audit window contained one tunnel asset session and zero
+platform logins. Two independent `exec --via tunnel` processes succeeded with
+empty stderr, and their audit window contained zero asset sessions and zero
+platform logins with complete queries. The generated test owner was stopped;
+a pre-existing user-owned old-revision tunnel was left untouched. Details are
+in [AUTH_CACHE_CHECKLIST.md](AUTH_CACHE_CHECKLIST.md). This supplements, and
+does not rewrite, the revision-specific TUN rows below.
+
 **Final reviewed tree is clean commit `93a46dc`** (`fb69299` + the helper
 ready-ordering fix). Earlier runs (TUN-1..TUN-11) were observed on `27f72d4`
 and remain evidence for that revision; TUN-12 is the final real reverification
@@ -149,7 +167,9 @@ reviewed `fb69299`.
   In both runs the command's own login occurred after `snapshot_at`. This is a
   measurement of those windows, not a general proof that `stat` or session
   reuse can never fail; see the NOT RUN items below. Creating a tunnel owner
-  itself creates one platform login and one asset shell session.
+  itself creates one platform login and one asset shell session. That
+  platform-login statement applies to the builds listed above, before the Web
+  authentication cache was introduced.
 - **PTY environment:** `TERM=xterm-256color` and `COLORTERM=truecolor` reflect
   the real local terminal that was forwarded through the allowlist; a `dumb`
   or missing local TERM falls back to `xterm-256color` and strips color

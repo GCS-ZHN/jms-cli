@@ -173,7 +173,7 @@ func findOrStartTunnel(
 	if start.Interactive {
 		session, err = authenticate(ctx, deps, server, newPrompter(deps))
 	} else {
-		session, err = deps.Login(ctx, server, jumpserver.LoginOptions{})
+		session, err = deps.Login(ctx, server, jumpserver.LoginOptions{AuthObserver: authLog(server.Name)})
 	}
 	if err != nil {
 		return nil, fmt.Errorf("authenticate to server %q: %w", server.Name, err)

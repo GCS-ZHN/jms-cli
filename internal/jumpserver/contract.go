@@ -53,4 +53,52 @@ type LoginOptions struct {
 	MFA            MFAProvider
 	HTTPClient     *http.Client
 	RequestTimeout time.Duration
+	// DisableAuthCache bypasses persistent Web authentication state for this
+	// login. The cache is also not used when HTTPClient has a caller-owned
+	// cookie jar.
+	DisableAuthCache bool
+	// AuthCacheDir overrides the per-user authentication cache directory.
+	AuthCacheDir string
+	// AuthObserver is called when Login will actually authenticate and when a
+	// later rejection triggers reauthentication. It is not called for a pure
+	// cache hit. It may be called concurrently and must not call back into the
+	// session.
+	AuthObserver AuthObserver
+}
+
+// AuthEventKind classifies authentication work reported to an AuthObserver.
+type AuthEventKind string
+
+const (
+	// AuthEventLogin means Login needs to perform one or both authentication
+	// steps.
+	AuthEventLogin AuthEventKind = "login"
+	// AuthEventRefresh means a later rejected credential triggered new
+	// authentication.
+	AuthEventRefresh AuthEventKind = "refresh"
+)
+
+// AuthEvent describes one authentication outcome. APILogin and WebLogin report
+// whether those steps actually ran; they are not cache-source flags.
+type AuthEvent struct {
+	Kind     AuthEventKind
+	APILogin bool
+	WebLogin bool
+	// Reason identifies a refresh trigger: "api" or "websocket_cookie".
+	Reason string
+}
+
+// AuthObserver receives authentication outcomes. Implementations must be safe
+// for concurrent use and must not call back into the session.
+type AuthObserver func(AuthEvent)
+
+// SessionRefresher is implemented by sessions that can renew authentication
+// after a WebSocket handshake rejected its session cookie. Renewal may need a
+// new API Bearer and MFA before the Django form login can establish a usable
+// Web session, so it is a full reauthentication rather than a cookie-only
+// operation. rejected is the jms_sessionid value the server just refused.
+// This is an optional capability; public Session interfaces need not provide
+// it.
+type SessionRefresher interface {
+	RefreshSession(ctx context.Context, rejectedCookie string) error
 }

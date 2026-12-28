@@ -81,8 +81,10 @@
 // Passwords, OTP secrets, Bearer tokens, cookies and connection-token values
 // are credentials. This package does not log them, but ServerConfig and Token
 // carry them as plain strings for the caller to pass onward, so callers must
-// avoid printing or persisting those structs. Error messages produced by the
-// implementation are secret-free.
+// avoid printing or persisting those structs. Login may persist Bearer and
+// session-cookie values in an owner-only, encrypted authentication cache for
+// reuse across calls and processes; use LoginOptions.DisableAuthCache to
+// prevent this. Error messages produced by the implementation are secret-free.
 package jms
 
 import "context"

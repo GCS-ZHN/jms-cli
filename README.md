@@ -44,6 +44,8 @@ JumpServer service or a general-purpose daemon.
   platform logins with a fixed window and sanitized JSON.
 - `jms config` — multi-server YAML config v2 with OS-keyring-first credentials,
   AES file fallback, and explicit `v1 -> v2` migration.
+- Automatic Web-login reuse — later CLI or MCP invocations reuse encrypted
+  JumpServer session state instead of logging in and prompting for MFA again.
 - `jms mcp` — local MCP stdio server exposing seven headless tools to AI
   assistants.
 - Go library — import `github.com/GCS-ZHN/jms-cli` (package `jms`) for config,
@@ -231,6 +233,52 @@ Safety properties:
   never belong on command lines or in shell history.
 
 ## Commands
+
+### `jms cache`
+
+```bash
+jms cache status [server]
+jms cache clear [server]
+```
+
+`Login` reuses the API Bearer token and Django session cookie across processes.
+The first usable cache entry is created after a normal login. Later commands —
+including `stat`, unattended `exec`, WebSocket terminals, SFTP, `ssh-pipe`, MCP
+calls, and creation of a tunnel owner — authenticate only when the cached part
+is missing, expired, or explicitly rejected by JumpServer. Connection tokens
+and asset sessions are never cached.
+
+If a WebSocket handshake rejects the cached session cookie, the client renews
+the session once before sending any terminal command. Renewal is a full login
+(API and MFA first, then the form login), because on JumpServer deployments
+where the form itself requires MFA a form-only refresh would produce an
+unauthenticated MFA-page cookie. Ordinary 403 permission errors, CSRF errors,
+and connection-token errors do not trigger renewal.
+
+Default `INFO` logs distinguish the paths: actual authentication logs
+`Authenticating to JumpServer` with `api_login`/`web_login` fields, a later
+recovery logs `Reauthenticating JumpServer session` with its reason, and a pure
+cache hit emits no authentication `INFO` line.
+
+Once a tunnel owner exists, its operations reuse the owner's in-memory API
+session and do not call `Login`; the disk authentication cache is not involved.
+A warm Web cache can therefore also prevent a new platform login when creating
+a tunnel owner. Owner creation still establishes its asset shell session, and
+later tunnel operations still add no asset session or platform login. Clear
+the Web cache first when measuring tunnel-only platform-login behavior.
+
+State is stored separately from `config.yaml` under `$XDG_CACHE_HOME/jms/auth`,
+or the platform user cache directory followed by `jms/auth` when that variable
+is unset. It is encrypted with a random local key and accessible only to the
+current user. A caller-supplied cookie jar disables persistence. Cache
+unavailability never prevents a normal login.
+
+`cache status` shows aliases, URLs, usernames and which authentication states
+exist; it never shows cookie, Bearer, CSRF, or password values. `cache clear`
+deletes authentication snapshots for all servers or one recorded alias. It does
+not change configuration, keyring entries, running tunnels, or already open
+remote sessions. Use an unfiltered clear for entries left behind by a renamed
+alias or rotated credentials.
 
 ### `jms config`
 
@@ -782,9 +830,12 @@ jms stat --timezone Asia/Shanghai --since '2026-12-27 10:00:00'
 ```
 
 `stat` is a measurement tool, not proof of general tunnel/session behavior:
-tunnel creation itself creates one platform login and one asset shell session;
-reused operations should add none. Use a fixed window around the operations
-you want to measure (see [TUNNEL_CHECKLIST.md](testdata/acceptance/TUNNEL_CHECKLIST.md)).
+tunnel creation always creates one asset shell session, while a platform login
+is recorded only when `Login` actually authenticates. A warm Web cache can
+therefore remove the owner-creation platform login; clear the cache before
+measuring tunnel-only behavior. Reused operations should add neither asset
+sessions nor platform logins. Use a fixed window around the operations you want
+to measure (see [TUNNEL_CHECKLIST.md](testdata/acceptance/TUNNEL_CHECKLIST.md)).
 
 ## Go library
 
@@ -825,6 +876,8 @@ func main() {
 	session, err := jms.Login(ctx, server, jms.LoginOptions{
 		// Set MFA when the server demands MFA and no OTPSecret is configured:
 		// MFA: func(ctx context.Context) (string, error) { return askUser(ctx) },
+		// Set DisableAuthCache to skip persistent Web-authentication reuse, or
+		// AuthCacheDir to use a specific cache directory.
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -979,6 +1032,11 @@ github.com/GCS-ZHN/jms-cli`) for full contracts.
   untested, as with the CLI path.
 - **Legacy Python interop**: Python v0.2.0 can read v1 files but cannot read a
   v2 keyring config. AES fallback is not equivalent to OS-keyring protection.
+- **Authentication cache**: cached Bearer and session-cookie values are
+  encrypted with a random per-user local key, not stored in the OS keyring.
+  File permissions and encryption protect state at rest, not against malicious
+  processes running as the same user. Revoking a server session or clearing
+  the local cache does not terminate a connection that is already open.
 - **Not implemented**: JumpServer management/admin APIs (asset/user/permission
   CRUD), a JumpServer server-side service or management daemon (the CLI's
   on-demand local tunnel owner and ephemeral asset helper are client-side
