@@ -76,7 +76,7 @@ func unknownServerError(store *config.Store, alias string) error {
 // authenticate logs in to server, wiring the interactive MFA prompt callback.
 // Only the server alias is logged; credentials and session material never are.
 func authenticate(ctx context.Context, deps Deps, server config.Server, p *prompter) (jumpserver.Session, error) {
-	slog.Info("Authenticating to JumpServer", "server", server.Name)
+	slog.Debug("Ensuring JumpServer session", "server", server.Name)
 	session, err := deps.Login(ctx, server, jumpserver.LoginOptions{MFA: p.mfaProvider()})
 	if err != nil {
 		return nil, fmt.Errorf("authenticate to server %q: %w", server.Name, err)
