@@ -19,12 +19,13 @@
 - Go 版本：`go.mod` 声明 **Go 1.27.5**；模块路径 `github.com/GCS-ZHN/jms-cli`。
 - 当前代码树是 Go 实现：P0（配置/认证/SSH exec）、P1（WS/交互终端/SFTP/ssh-pipe）、
   P2（Go 公开库/发布与文档）已完成并在授权环境验收。Python v0.2.0 已从主线移除，
-  只保留在既有标签中作为历史。Go **v1.0.0** 为当前首个 Go 正式发布版本；CI/CD 已切换为
-  Go 工作流，许可证为位于根目录的 MITNC-1.0。
-- v1.0.0 之后的主线新增 `jms tunnel up|status|down`、资产侧 `jms serve`、
-  `exec`/`login`/`sftp`/`ssh-pipe` 的 `--via tunnel` 与 `jms stat`；这些改动尚未随新版本
-  发布。真机验收见 `testdata/acceptance/TUNNEL_CHECKLIST.md`，实现说明见
-  [docs/go-tunnel.md](docs/go-tunnel.md)。公开 Go 库契约未因这组改动变化。
+  只保留在既有标签中作为历史。Go **v1.1.0** 为当前 Go 正式发布版本（`v1.0.0` 是首个 Go
+  正式发布版本）；CI/CD 已切换为 Go 工作流，许可证为位于根目录的 MITNC-1.0。
+- **v1.1.0** 发布包含 `jms tunnel up|status|down`、资产侧 `jms serve`、
+  `exec`/`login`/`sftp`/`ssh-pipe` 的 `--via tunnel`、`jms stat`、Web 登录状态缓存与
+  `jms` 使用 skill，并移除本地 MCP server。真机验收见
+  `testdata/acceptance/TUNNEL_CHECKLIST.md` 与 `AUTH_CACHE_CHECKLIST.md`，实现说明见
+  [docs/go-tunnel.md](docs/go-tunnel.md)。公开 Go 库契约未因 tunnel/stat 变化。
 
 ## 2. 分层架构
 
@@ -486,17 +487,20 @@ CI（GitHub Actions）不配置任何服务器凭据，`CI=1` 让真实钥匙串
 ## 9. 主线切换与首发记录
 
 - 已移除 Python 实现与工具：`src/`、`tests/`、`pyproject.toml`、`uv.lock`、`.flake8`、
-  `.python-version`、`skills/`、Python 时代 `scripts/` 与 `uv` 专用本地环境；
-  旧 Python CI/PyPI 工作流已删除。历史版本保留在已有的 `v0.1.0`、`v0.2.0` 标签中。
+  `.python-version`、Python 时代的旧域 `skills/`、Python 时代 `scripts/` 与 `uv` 专用本地
+  环境；旧 Python CI/PyPI 工作流已删除。历史版本保留在已有的 `v0.1.0`、`v0.2.0` 标签中。
+  当前 Go 主线维护单一 `skills/jms` 使用 skill。
 - `docs/go-p0.md`、`docs/go-p1.md` 保留为阶段记录，其中“下一步”均指当时状态；最终状态以
   本文件、README 与 TUNNEL 验收记录为准。
-- Go 主线以 **v1.0.0** 作为首个正式发布版本，GitHub Release 由 `release.yml` 从 `main`
-  上的 annotated tag 构建；许可证随源码与归档保留为 MITNC-1.0。发布与真机验收结果记录在
-  GitHub Releases。
-- `jms tunnel`/`serve`/`--via tunnel`/`jms stat` 及相应文档是 v1.0.0 之后新增的**未发布**
-  主线改动；其真机验收记录在 `testdata/acceptance/TUNNEL_CHECKLIST.md`，尚未进入正式
-  Release。后续发布由负责人按 CONTRIBUTING.md 决定版本号与 tag；在此之前 README 已注明
-  这些功能不在 v1.0.0 发布产物中。
+- Go 主线以 **v1.0.0** 作为首个正式发布版本，**v1.1.0** 为当前正式发布版本，新增
+  `tunnel`/`serve`/`--via tunnel`/`stat`、Web 登录状态缓存与 `skills/jms`，并移除本地
+  MCP server。GitHub Release 由 `release.yml` 从 `main` 上的 annotated tag 构建；许可证
+  随源码与归档保留为 MITNC-1.0。发布与真机验收结果记录在 GitHub Releases 与
+  `testdata/acceptance/` 下的验收清单。
+- `jms tunnel`/`serve`/`--via tunnel`/`jms stat` 及相应文档已随 **v1.1.0** 发布；其真机
+  验收记录在 `testdata/acceptance/TUNNEL_CHECKLIST.md`。其中 TUN-12 完成于 `fb69299`，
+  TUN-13 完成于 `2f03fb3`，TUN-14 完成于 `818e1a6`；这些较早 revision 的真机运行不等同于
+  对最终发布产物的真机验收，最终产物的构建身份另行核对。
 - Tunnel/stat 的最终审阅树为 clean commit `93a46dc`（在 `fb69299` 之上修复 helper ready 顺序：
   先在内存发布 ready 状态再写 ready 行、写失败回滚；仅 `internal/tunnel/helper/helper.go`
   改动）。真机复审 TUN-12 在 `fb69299`（daemon 自身构建校验、实时权限列表 revalidation、

@@ -22,12 +22,13 @@ JumpServer service or a general-purpose daemon.
   package name. The curl installer exposes both `jumpserver` and `jms`, with
   `jumpserver` as a symlink to `jms`.
 
-> **Release status.** Go **v1.0.0** is the first Go release and replaces the
-> Python implementation, which is archived under the earlier `v0.1.0` and
-> `v0.2.0` tags. Releases are built from `main` by the GoReleaser workflow and
-> published on GitHub Releases. `jms tunnel`, `jms serve`, `--via tunnel` and
-> `jms stat` are in the current source tree after v1.0.0 and are not part of
-> the v1.0.0 release artifact. For unreleased changes, build from source.
+> **Release status.** Go **v1.1.0** is the current release. It adds reusable
+> tunnels, `jms serve`, `--via tunnel`, `jms stat`, the `jms` agent skill and
+> cached Web-login reuse, and removes the local MCP server. Go **v1.0.0** was
+> the first Go release and replaced the Python implementation, which is
+> archived under the earlier `v0.1.0` and `v0.2.0` tags. Releases are built
+> from `main` by the GoReleaser workflow and published on GitHub Releases. For
+> unreleased changes, build from source.
 
 ## Start here
 
@@ -158,7 +159,7 @@ your current `PATH`, it prints the line to add to your shell's startup file.
 Download the archive for your OS/architecture from
 [GitHub Releases](https://github.com/GCS-ZHN/jms-cli/releases):
 `jms-cli_<version>_<os>_<arch>.tar.gz` (e.g.
-`jms-cli_1.0.0_darwin_arm64.tar.gz`). Each release also publishes
+`jms-cli_1.1.0_darwin_arm64.tar.gz`). Each release also publishes
 `checksums.txt` with SHA256 sums. Verify the archive, extract `jms`, and place
 the binary on your `PATH`.
 
@@ -173,7 +174,7 @@ sudo ln -sfn jms /usr/local/bin/jumpserver
 
 ```bash
 go install github.com/GCS-ZHN/jms-cli/cmd/jms@latest
-go install github.com/GCS-ZHN/jms-cli/cmd/jms@v1.0.0   # pin the first Go release
+go install github.com/GCS-ZHN/jms-cli/cmd/jms@v1.1.0   # pin the current release
 ```
 
 ### Build from source
@@ -186,11 +187,11 @@ go build -o bin/jms ./cmd/jms
 ```
 
 Release builds inject the version at link time for `jms --version`. The release
-workflow injects the tag without its leading `v` (tag `v1.0.0` -> `1.0.0`):
+workflow injects the tag without its leading `v` (tag `v1.1.0` -> `1.1.0`):
 
 ```bash
-go build -ldflags "-X github.com/GCS-ZHN/jms-cli.Version=1.0.0" -o bin/jms ./cmd/jms
-./bin/jms --version       # jms version 1.0.0
+go build -ldflags "-X github.com/GCS-ZHN/jms-cli.Version=1.1.0" -o bin/jms ./cmd/jms
+./bin/jms --version       # jms version 1.1.0
 ```
 
 For `jms tunnel`, every participant must carry a verifiable version **and**

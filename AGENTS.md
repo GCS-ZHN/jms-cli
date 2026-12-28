@@ -18,11 +18,12 @@
 ## 当前状态
 
 - 当前代码树是 Go 实现：P0/P1/P2 已落地（配置/认证/SSH/WS/PTY/SFTP/中继/ssh-pipe/
-  公开库/发布配置与文档）。Go **v1.0.0** 是首个 Go 正式发布版本；CI/CD 已切换为
-  Go 工作流，当前许可证为 MITNC-1.0。
-- v1.0.0 之后的主线新增 tunnel（`tunnel up|status|down`、`serve`、`--via tunnel`）与
-  `jms stat`，**尚未随新版本发布**；公开 Go 库契约未因此变化。设计与协议见
-  `docs/go-tunnel.md`，真机验收见 `testdata/acceptance/TUNNEL_CHECKLIST.md`。
+  公开库/发布配置与文档）。Go **v1.1.0** 是当前正式发布版本（v1.0.0 是首个 Go 正式发布
+  版本）；CI/CD 已切换为 Go 工作流，当前许可证为 MITNC-1.0。
+- **v1.1.0** 包含 tunnel（`tunnel up|status|down`、`serve`、`--via tunnel`）、`jms stat`、
+  Web 登录状态缓存与 `skills/jms` 使用 skill，并移除本地 MCP server；公开 Go 库契约未因
+  tunnel/stat 变化。设计与协议见 `docs/go-tunnel.md`，真机验收见
+  `testdata/acceptance/TUNNEL_CHECKLIST.md` 与 `AUTH_CACHE_CHECKLIST.md`。
 - Tunnel/stat 最终审阅树为 clean commit `93a46dc`（`fb69299` + helper ready 顺序修复）；
   `fb69299` 含 daemon 自身构建校验、实时资产权限 revalidation、status protocol 字段与
   `--via` help 更新，`TUNNEL_CHECKLIST.md` TUN-12 是在 `fb69299` 上完成的最终真机复审；
@@ -280,18 +281,19 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   使用该值；源码构建默认 `dev`。GoReleaser 配置见 `.goreleaser.yaml`；本地验证用
   `goreleaser check` 与 `goreleaser release --snapshot --clean --skip=publish`（不发布）。
 - Tunnel 参与者按 `Version`+`Revision` 严格匹配；裸 `dev` 无 revision 不可用于 tunnel。发布
-  产物需保留可验证构建身份；tunnel/stat 当前是 v1.0.0 之后的未发布改动，正式发布前按
-  CONTRIBUTING 决定版本/tag，并核对 README、TUNNEL_CHECKLIST 与发布产物身份。
+  产物需保留可验证构建身份；tunnel/stat 已随 **v1.1.0** 发布，发布时核对 README、
+  TUNNEL_CHECKLIST 与发布产物身份。
 - Tunnel/stat 最终审阅树为 clean commit `93a46dc`（`fb69299` 的 helper ready 顺序修复）；
   TUN-12 真机复审在 `fb69299` 上完成（最新状态/实时权限 revalidation/SFTP/固定窗口
   stat/down）；`93a46dc` 只以 stress/race 复核 helper ready 顺序。更早 `27f72d4` 的
   TUN-1..TUN-11 仍作为该 revision 的证据保留。不要把三个提交混为同一提交。
 - `8a36396` 的累计次数功能在 `2f03fb3` 上完成 TUN-13 真机验证；该构建为 `1.1.0-dev`，
-  已作为手动测试版本安装到本机和资产侧，仍是未发布改动。
+  验证时已作为手动测试版本安装到本机和资产侧。
 - `f6d4a94` 的默认 alias 修复在 `818e1a6` 上完成 TUN-14 真机验证并安装为当前 `jms-go` /
   资产 `/usr/local/bin/jms`。
 - 许可证为位于根目录的 MITNC-1.0（`LicenseRef-MITNC-1.0`）；源码分发和发布归档必须保留
   `LICENSE`，不得删除或改写许可条件。
-- Python 时代的 `scripts/pre-commit`、`scripts/pre-push`、`.flake8`、`skills/` 和
-  `.opencode/opencode.jsonc` 已随主线切换移除；Go 发布不依赖它们。
+- Python 时代的 `scripts/pre-commit`、`scripts/pre-push`、`.flake8`、旧域 `skills/` 和
+  `.opencode/opencode.jsonc` 已随主线切换移除；当前 Go 主线只维护并发布单一 `skills/jms`
+  使用 skill；Go 发布不依赖这些脚本。
 - 不要提交 `bin/`、`dist/`、覆盖率产物、`config.yaml`、`.env` 或任何真实凭据。

@@ -14,8 +14,7 @@ tunnel/`serve`/`stat` 实现说明见 [docs/go-tunnel.md](docs/go-tunnel.md)；�
 - Python v0.2.0 已归档到原有 `v0.1.0`/`v0.2.0` 标签，不再从 `main` 恢复或发布。
 - Tunnel 参与者（本地 CLI、本地 owner、资产 helper）必须为可验证的匹配构建
   （`Version`+`Revision`）；不混用不同版本/revision 或 Python 实现，不自动上传 helper 或
-  修改服务端配置。`jms tunnel`/`serve`/`--via tunnel`/`jms stat` 当前是 v1.0.0 之后的
-  未发布主线改动。
+  修改服务端配置。`jms tunnel`/`serve`/`--via tunnel`/`jms stat` 随 **v1.1.0** 正式发布。
 - 优先修复真实问题，保持改动小而完整；不为了抽象而抽象，不引入没有明确用途的依赖。
 - 许可证为 **MIT + NO CLAUDE License (MITNC-1.0)**；许可证与发布约束见第 9 节。
 
@@ -169,8 +168,8 @@ git push origin v1.0.1
    验证归档与版本注入；
 4. 更新 README 发布状态、兼容性/限制和验收记录；若发布包含 tunnel，确认发布产物带可验证的
    `Version`+`Revision` 构建身份，并核对 `TUNNEL_CHECKLIST.md` 中真机复审结果
-   （TUN-12 在 `fb69299` 上完成；当前最终审阅树为 `93a46dc`，只增加 helper ready 顺序修复，
-   以 stress/race 测试复核）与仍在范围内的 NOT RUN 限制；
+   （TUN-12 在 `fb69299`、TUN-13 在 `2f03fb3`、TUN-14 在 `818e1a6` 上完成；`93a46dc`
+   的 helper ready 顺序修复以 stress/race 测试复核）与仍在范围内的 NOT RUN 限制；
 5. 创建并推送 annotated tag，监控 Release workflow，核对四个归档、
    `checksums.txt` 和产物内 `jms --version`。
 
