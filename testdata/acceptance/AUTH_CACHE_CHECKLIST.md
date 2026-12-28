@@ -105,11 +105,7 @@ After one cold `ls` in a fresh cache, all of the following completed with exit
 
 The independent audit window contained **0 platform logins** and 10 asset
 sessions (command/normal/SFTP); both queries had `boundary_complete: true` and
-`completion: "crossed_since"`. A separate warm-cache MCP process completed the
-`initialize` handshake (protocol `2025-06-18`) and `jms_ls` with
-`isError: false` and the expected asset. The fixed window
-`[2026-12-28T22:09:33+08:00, 2026-12-28T22:09:34+08:00)` around that call had
-zero asset sessions, zero platform logins, and complete queries.
+`completion: "crossed_since"`.
 
 ### Forced rejection and renewal
 

@@ -879,7 +879,7 @@ func TestHelpAndUsage(t *testing.T) {
 		code := h.run("--help")
 		h.requireExit(code, 0)
 		for _, want := range []string{
-			"config", "ls", "exec", "login", "sftp", "ssh-pipe", "mcp",
+			"config", "ls", "exec", "login", "sftp", "ssh-pipe",
 			"--version", "Usage:", "config add",
 		} {
 			requireContains(t, "help", h.out(), want)

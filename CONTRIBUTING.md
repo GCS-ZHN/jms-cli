@@ -24,21 +24,21 @@ tunnel/`serve`/`stat` 实现说明见 [docs/go-tunnel.md](docs/go-tunnel.md)；�
 - 非平凡改动使用生命周期短的分支（如 `feat/config-...`、`fix/ssh-...`、`docs/...`），
   通过 Pull Request 合入 `main`。纯文档或小型维护改动可由维护者直接提交，但必须
   通过同样的 CI。
-- 外部贡献必须经过维护者评审；涉及公开 API、CLI/MCP 契约、凭据、配置迁移或发布
+- 外部贡献必须经过维护者评审；涉及公开 API、CLI 契约、凭据、配置迁移或发布
   流程的改动要特别说明兼容性与安全影响。
 - 不强制推送 `main`，不改写共享分支历史，不删除或移动已发布标签。合并策略可以使
   用 merge commit 或 squash，但发布标签必须指向 `main` 历史上的提交。
 - 一个逻辑改动一个提交。提交信息用英文、带模块前缀，例如：
 
   ```text
-  cli: add mcp command and build version output
+  cli: add tunnel status command
   transfer: retry corrupted chunks after md5 mismatch
   docs: document config migration limits
   ```
 
 - PR 描述说明：改了什么、为什么、用户可见行为、测试与验收证据、已知限制。真实
   测试输出必须脱敏；`SKIP`、未运行和 fake 结果不能写成通过。
-- 行为、配置、CLI/MCP 契约、兼容性或开发流程变化时，同步更新 README、
+- 行为、配置、CLI 契约、兼容性或开发流程变化时，同步更新 README、
   DEVELOP.md、AGENTS.md、相关验收记录与本文档；tunnel/stat 细节同步更新
   `docs/go-tunnel.md` 与 `testdata/acceptance/TUNNEL_CHECKLIST.md`。
 
@@ -75,10 +75,10 @@ arm64，arm64 行为另需在本地 macOS 验证。每个矩阵任务
 2. `go mod tidy` 后确认 `go.mod`/`go.sum` 无差异；
 3. `go vet ./...`；
 4. `CI=1 go test -race ./...`；
-5. 构建 `bin/jms` 并冒烟 `--version`、`--help`、`mcp --help`。
+5. 构建 `bin/jms` 并冒烟 `--version`、`--help`。
 
 CI 不配置任何 JumpServer 凭据、真实配置或系统钥匙串权限。真实 JumpServer、PTY、
-rsync、tunnel 和 stdio MCP 验收由维护者在授权环境单独运行并记录到
+rsync 和 tunnel 验收由维护者在授权环境单独运行并记录到
 `testdata/acceptance/`（tunnel/`serve`/`stat` 记录到 `TUNNEL_CHECKLIST.md`）；本地 fake
 测试只用于协议回归，不是验收证据。Tunnel 真机验收还需要 KoKo 开启 VS Code 隧道/本地端口
 转发、真实本地 PTY/rsync/文件与匹配构建的资产 helper；`stat` 必须用固定窗口并在 owner
@@ -97,7 +97,6 @@ setup 后测量，写明未运行项。
 - `tunnel up|status|down`、`serve`、`--via tunnel`（仅 `tunnel`）、`jms stat` 的参数/窗口/
   退出码/输出 schema；tunnel status JSON 字段、`protocol_version`（本地=1）与
   `helper_protocol_version`（RPC=2）、构建身份/能力检查及不接管/不重放语义；
-- MCP 工具名、参数 schema、文本结果与错误前缀 `ERROR:`；
 - 配置路径、v1/v2 YAML 结构、凭据后端选择、迁移与安全删除行为；
 - SFTP/ssh-pipe 传输语义及 `auto` 后端的回退/不重试边界。
 
@@ -109,10 +108,9 @@ setup 后测量，写明未运行项。
 - 废弃接口或行为应先在文档和发布说明中声明，尽可能保留至少一个次版本后再移除。
 - v1 配置必须继续可读；v1 → v2 只能显式迁移，不得静默升级或自动降级。
   keyring 配置不得回退为 AES 明文/可解密凭据。
-- 不无理由改变全局 `--config`、`JMS_CONFIG`（仅 `mcp`）、后端回退、退出码和
-  MCP 工具契约。
-- Tunnel 与 `stat` 是 CLI-only 扩展；根包公开 API 与 MCP 工具不在本次改动中增加 tunnel/
-  stat 能力。修改 tunnel 协议版本、能力集合、status 字段或 helper 启动协议属于兼容性变更，
+- 不无理由改变全局 `--config`、后端回退、退出码和 CLI 契约。
+- Tunnel 与 `stat` 是 CLI-only 扩展；根包公开 API 不增加 tunnel/stat 能力。
+  修改 tunnel 协议版本、能力集合、status 字段或 helper 启动协议属于兼容性变更，
   需评估新旧构建/owner 的拒绝与显式停止策略，不得引入静默混版本或自动接管。
 
 ## 5. 依赖、工具链与工作流维护

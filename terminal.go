@@ -6,9 +6,9 @@
 // execution contract; backends that can relay an interactive shell expose the
 // additional InteractiveTerminal interface.
 //
-// The package registers both backends for their side effects. The CLI and MCP
-// adapters remain separate consumers of the internal packages and are not
-// affected by this facade.
+// The package registers both backends for their side effects. The CLI remains
+// a separate consumer of the internal packages and is not affected by this
+// facade.
 
 package jms
 

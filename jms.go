@@ -12,8 +12,7 @@
 // warnings/errors in exceptional cases such as a failed inline spot check or a
 // WebSocket prompt timeout); the facade never changes slog's configuration, so
 // applications can install their own handler to capture or silence them. The
-// MCP server and the CLI remain independent adapters and are not part of this
-// package.
+// CLI remains a separate adapter and is not part of this package.
 //
 // # Capabilities
 //

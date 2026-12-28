@@ -69,4 +69,3 @@ jobs:
         run: |
           ./bin/jms --version
           ./bin/jms --help >/dev/null
-          ./bin/jms mcp --help >/dev/null

@@ -4,11 +4,11 @@
 [![Release](https://github.com/GCS-ZHN/jms-cli/actions/workflows/release.yml/badge.svg)](https://github.com/GCS-ZHN/jms-cli/actions/workflows/release.yml)
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
 
-`jms` is a personal command-line client, Go library, and local MCP server for
-accessing assets behind a [JumpServer v4](https://docs.jumpserver.org/zh/v4/)
-bastion host: remote command execution, interactive terminal sessions, parallel
-SFTP transfers, rsync uploads through an SSH stdio bridge, reusable SSH
-tunnels, and current-user audit snapshots.
+`jms` is a personal command-line client and Go library for accessing assets
+behind a [JumpServer v4](https://docs.jumpserver.org/zh/v4/) bastion host:
+remote command execution, interactive terminal sessions, parallel SFTP
+transfers, rsync uploads through an SSH stdio bridge, reusable SSH tunnels, and
+current-user audit snapshots.
 
 It is a **client-side automation tool** — not a JumpServer server or management
 platform, and it does not implement JumpServer admin APIs (asset CRUD, user or
@@ -44,10 +44,8 @@ JumpServer service or a general-purpose daemon.
   platform logins with a fixed window and sanitized JSON.
 - `jms config` — multi-server YAML config v2 with OS-keyring-first credentials,
   AES file fallback, and explicit `v1 -> v2` migration.
-- Automatic Web-login reuse — later CLI or MCP invocations reuse encrypted
+- Automatic Web-login reuse — later CLI invocations reuse encrypted
   JumpServer session state instead of logging in and prompting for MFA again.
-- `jms mcp` — local MCP stdio server exposing seven headless tools to AI
-  assistants.
 - Go library — import `github.com/GCS-ZHN/jms-cli` (package `jms`) for config,
   authentication, terminals, and transfers without CLI side effects.
 
@@ -108,9 +106,8 @@ go build -o bin/jms ./cmd/jms
 ./bin/jms --version       # prints: jms version dev
 ```
 
-Release builds inject the version at link time; the same variable is used by
-both `jms --version` and the MCP server version. The release workflow injects
-the tag without its leading `v` (tag `v1.0.0` -> `1.0.0`):
+Release builds inject the version at link time for `jms --version`. The release
+workflow injects the tag without its leading `v` (tag `v1.0.0` -> `1.0.0`):
 
 ```bash
 go build -ldflags "-X github.com/GCS-ZHN/jms-cli.Version=1.0.0" -o bin/jms ./cmd/jms
@@ -136,7 +133,6 @@ rsync -avz -e 'jms ssh-pipe' ./project/ web-01@prod:/data/
 jms stat @prod --since 2026-01-01 --json   # sanitized current-user audit snapshot
 jms tunnel up web-01@prod                  # optional: create/reuse a persistent tunnel
 jms exec --via tunnel web-01@prod 'uname -a'
-jms mcp                                    # local MCP stdio server
 ```
 
 Target syntax is SSH-style: `<asset>[@<server>]`. The last `@` splits the
@@ -243,10 +239,10 @@ jms cache clear [server]
 
 `Login` reuses the API Bearer token and Django session cookie across processes.
 The first usable cache entry is created after a normal login. Later commands —
-including `stat`, unattended `exec`, WebSocket terminals, SFTP, `ssh-pipe`, MCP
-calls, and creation of a tunnel owner — authenticate only when the cached part
-is missing, expired, or explicitly rejected by JumpServer. Connection tokens
-and asset sessions are never cached.
+including `stat`, unattended `exec`, WebSocket terminals, SFTP, `ssh-pipe`, and
+creation of a tunnel owner — authenticate only when the cached part is missing,
+expired, or explicitly rejected by JumpServer. Connection tokens and asset
+sessions are never cached.
 
 If a WebSocket handshake rejects the cached session cookie, the client renews
 the session once before sending any terminal command. Renewal is a full login
@@ -529,82 +525,6 @@ larger than about 4 KB because of a KoKo half-close issue (stdin EOF tears down
 the channel). Use `jms sftp` for downloads; rsync uploads are the supported
 direction.
 
-### `jms mcp`
-
-```bash
-jms mcp
-```
-
-Starts a local [Model Context Protocol](https://modelcontextprotocol.io/)
-stdio server on stdin/stdout. stdout carries only MCP protocol messages;
-diagnostics and SDK logs go to stderr. The server exits when the client
-disconnects or the context is cancelled; `--help` prints usage without starting
-it.
-
-Configuration precedence for `mcp` only: explicit non-empty `--config PATH` >
-non-empty `JMS_CONFIG` environment variable > platform default config path.
-Other commands do not honor `JMS_CONFIG`. Each tool also accepts an optional
-`config_path` argument that overrides the server default for that call.
-
-Every tool is **stateless**: each call loads the config, authenticates a fresh
-session, and resolves its target; no session, token, or config state is shared
-between calls. Tools never prompt for MFA or other input and expose no
-interactive PTY. MFA must therefore be non-interactive (configure an OTP
-secret); a missing code fails with tool text beginning `ERROR: ...`. Tool
-failures are returned as `ERROR: <message>` text, never as secrets or protocol
-crashes.
-
-MCP client configuration using the binary (not `uv`/Python):
-
-```json
-{
-  "mcpServers": {
-    "jumpserver": {
-      "command": "/usr/local/bin/jms",
-      "args": ["mcp"]
-    }
-  }
-}
-```
-
-For opencode (for example in `opencode.jsonc`):
-
-```json
-{
-  "mcp": {
-    "jumpserver": {
-      "type": "local",
-      "command": ["jms", "mcp"]
-    }
-  }
-}
-```
-
-If `jms` is not on the client's `PATH`, use an absolute path in `command`.
-The `jms` server reports its implementation name as `jms` and its version from
-the same build variable as `jms --version`.
-
-Tools (exactly seven):
-
-| Tool | Required arguments | Optional arguments | Behavior |
-|---|---|---|---|
-| `jms_config_list` | — | `config_path` | List configured servers (default marked `*`); metadata only, no keyring access |
-| `jms_ls` | — | `server`, `keyword`, `config_path` | List authorized assets, or search all pages when `keyword` is non-empty |
-| `jms_resolve_asset` | `asset` | `server`, `config_path` | Resolve an asset to `name`, `address`, `account`, `protocol` |
-| `jms_exec` | `asset`, `command` | `server`, `timeout` (seconds, default `30`), `config_path` | Run a command using the `auto` backend; non-zero remote exit still returns captured output; output is trimmed |
-| `jms_sftp_upload` | `src` (local), `asset`, `dst` (remote) | `server`, `config_path` | Upload one file over SFTP with default MD5 verification |
-| `jms_sftp_download` | `asset`, `src` (remote), `dst` (local) | `server`, `config_path` | Download one file over SFTP with default MD5 verification |
-| `jms_sftp_relay` | `src_spec`, `dst_spec` | `config_path` | Stream a remote-to-remote relay; both specs must be `<asset>[@server]:<path>` |
-
-Successful upload/download/relay calls return `OK: uploaded ...`,
-`OK: downloaded ...`, or `OK: relayed ...`. Transfer tools use the library
-defaults: 4 workers, `full`/`seek`, MD5 verification on, no recursive flag, and
-no CLI-style chroot translation (`chroot "/"`). Use `jms sftp` for recursive
-trees and custom policies. Offline protocol/tool tests cover schemas,
-statelessness, error text, and secret handling; a real stdio MCP run over the
-authorized JumpServer passed all seven tools (including SFTP upload/download
-and same-asset relay), recorded in `testdata/acceptance/P2_CHECKLIST.md`.
-
 ### `jms tunnel`
 
 ```bash
@@ -847,8 +767,8 @@ logging — callbacks are injected for MFA and transfer progress/status. All
 network and transfer calls are context-first.
 
 Tunnel management, `--via tunnel` and `stat` are CLI-only in this change: no
-public Go library API and no MCP tool/flag was added for them. The root
-package's exported surface remains unchanged.
+public Go library API was added for them. The root package's exported surface
+remains unchanged.
 
 ```go
 package main
@@ -1025,11 +945,6 @@ github.com/GCS-ZHN/jms-cli`) for full contracts.
   a CLI-level real AES-to-keyring `config migrate`, and a real `-l debug` rerun
   are not separately verified; CI/headless runs skip keyring tests. A skip is
   not a pass.
-- **MCP**: real stdio MCP acceptance passed all seven tools, including SFTP
-  upload/download and same-asset relay (`P2_CHECKLIST.md` P2-M1..P2-M9). MCP
-  transfer tools use library defaults and do not expose
-  recursive/chroot/parallel options; cross-server relay via MCP remains
-  untested, as with the CLI path.
 - **Legacy Python interop**: Python v0.2.0 can read v1 files but cannot read a
   v2 keyring config. AES fallback is not equivalent to OS-keyring protection.
 - **Authentication cache**: cached Bearer and session-cookie values are

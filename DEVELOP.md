@@ -5,11 +5,11 @@
 > P0/P1 迁移记录见 [docs/go-p0.md](docs/go-p0.md)、[docs/go-p1.md](docs/go-p1.md)；
 > Tunnel/`serve`/`stat` 设计与协议细节见 [docs/go-tunnel.md](docs/go-tunnel.md)；
 > 验收证据与命令见 [e2e/README.md](e2e/README.md) 及
-> [testdata/acceptance/](testdata/acceptance/) 下的 `CHECKLIST.md`、`P1_CHECKLIST.md`、`P2_CHECKLIST.md`、`TUNNEL_CHECKLIST.md`。
+> [testdata/acceptance/](testdata/acceptance/) 下的 `CHECKLIST.md`、`P1_CHECKLIST.md`、`TUNNEL_CHECKLIST.md`。
 
 ## 1. 定位与范围
 
-- `jms` 是个人开发的 JumpServer v4 客户端工具：CLI + Go 库 + 本地 MCP stdio server。
+- `jms` 是个人开发的 JumpServer v4 客户端工具：CLI + Go 库。
   它不是 JumpServer 服务端、管理平台或 JumpServer 常驻服务，也不实现资产管理/用户/权限等
   管理 API。Tunnel 功能仅在客户端按目标启动本地 owner 进程，并在资产侧临时启动 `jms serve`
   helper；二者都不是 JumpServer 服务端组件或通用 daemon。
@@ -18,13 +18,13 @@
   不承诺构建/行为；交互登录只支持有真实 TTY 的 Linux/macOS 终端，非 TTY 必须干净报错。
 - Go 版本：`go.mod` 声明 **Go 1.27.5**；模块路径 `github.com/GCS-ZHN/jms-cli`。
 - 当前代码树是 Go 实现：P0（配置/认证/SSH exec）、P1（WS/交互终端/SFTP/ssh-pipe）、
-  P2（Go 公开库/MCP/发布与文档）已完成并在授权环境验收。Python v0.2.0 已从主线移除，
+  P2（Go 公开库/发布与文档）已完成并在授权环境验收。Python v0.2.0 已从主线移除，
   只保留在既有标签中作为历史。Go **v1.0.0** 为当前首个 Go 正式发布版本；CI/CD 已切换为
   Go 工作流，许可证为位于根目录的 MITNC-1.0。
 - v1.0.0 之后的主线新增 `jms tunnel up|status|down`、资产侧 `jms serve`、
   `exec`/`login`/`sftp`/`ssh-pipe` 的 `--via tunnel` 与 `jms stat`；这些改动尚未随新版本
   发布。真机验收见 `testdata/acceptance/TUNNEL_CHECKLIST.md`，实现说明见
-  [docs/go-tunnel.md](docs/go-tunnel.md)。公开 Go 库与 MCP 工具契约未因这组改动变化。
+  [docs/go-tunnel.md](docs/go-tunnel.md)。公开 Go 库契约未因这组改动变化。
 
 ## 2. 分层架构
 
@@ -32,7 +32,6 @@
 graph TD
     CMD["cmd/jms/ — 进程入口，只映射退出码"]
     CLI["internal/cli/ — Cobra 命令、flag、交互提示、输出、退出码"]
-    MCP["internal/mcp/ — MCP 7 个无状态工具"]
     ROOT["根包 jms（jms.go/config.go/auth.go/terminal.go/transfer.go/errors.go）— 公开库门面"]
     CFG["internal/config/ — schema、路径、钥匙串/AES、迁移"]
     JS["internal/jumpserver/ — 双重登录、MFA、资产、连接 token、REST 重试"]
@@ -46,8 +45,7 @@ graph TD
     STAT["internal/stat/ — 当前用户审计快照"]
 
     CMD --> CLI
-    CLI --> ROOT & CFG & JS & TR & XFER & BR & MCP & SSH & TUN & STAT
-    MCP --> CFG & JS & TR & XFER
+    CLI --> ROOT & CFG & JS & TR & XFER & BR & SSH & TUN & STAT
     ROOT --> CFG & JS & TR & XFER
     SSH & WS --> TR & JS & CON
     XFER --> SSH & JS
@@ -59,7 +57,7 @@ graph TD
 > 图中 `SSH & WS --> TR & JS & CON` 表示 ssh/ws 包依赖 transport 契约、jumpserver 与
 > console；`CLI --> SSH` 是 `ssh-pipe` 直接调用 `ssh.Dial` 的依赖；`TUN --> JS & SSH`
 > 表示 tunnel runtime 复用 jumpserver 会话与只读资产解析、并通过 transportssh 建立连接，
-> 并导入 helper/rpc/buildinfo。`internal/cli`、根包与 `internal/mcp` 还通过
+> 并导入 helper/rpc/buildinfo。`internal/cli` 与根包还通过
 > 空白 import 同时链接 `internal/transport/ssh` 与 `internal/transport/ws` 以触发后端
 > 自注册，图中省略这些注册边。
 
@@ -69,20 +67,20 @@ graph TD
    `internal/...` 不是契约。`internal/` 不得 import 根包（避免循环）；根包只做门面
    转发，不复制协议逻辑。
 2. **适配器不承载协议知识**：`internal/cli` 只做参数解析、提示、输出和退出码映射，
-   不直接拼 JumpServer HTTP 请求；`internal/mcp` 只做工具参数转换和文本结果。
-   协议细节在 `internal/jumpserver`（登录/资产/token/审计/会话交接），传输细节在
+   不直接拼 JumpServer HTTP 请求。协议细节在 `internal/jumpserver`（登录/资产/token/
+   审计/会话交接），传输细节在
    `internal/transport` 与 `internal/tunnel/rpc`。`stat` 的分页/脱敏逻辑在
    `internal/stat`，不进入 CLI 命令层。
 3. **库层零 CLI 副作用**：公开库调用不读 stdin、不提示、不向 stdout/stderr 打印结果
    或进度、不安装信号处理器、不改 `slog` 配置。交互一律注入回调
    （`LoginOptions.MFA`、`TransferOptions.Progress/Status`），诊断交给标准
-   `log/slog` 默认 logger（stderr/调用方 handler）。CLI 与 MCP 是两个独立适配器。
+   `log/slog` 默认 logger（stderr/调用方 handler）。CLI 是库之外的独立适配器。
 4. **`os.Exit` 只出现在 `cmd/jms/main.go`**；`cli.Run` 返回退出码，便于测试。
-   库与 MCP 不允许 `log.Fatal`。
+   库不允许 `log.Fatal`。
 5. **最小依赖**：能用标准库就不加依赖；新增第三方依赖必须说明必要性并在 `go.mod`/`go.sum`
    中可控。
 6. **Tunnel/stat 不扩大公开契约**：`internal/tunnel/...`、`internal/stat`、会话交接与审计
-   读取都只供 CLI 使用；根包 `jms` 与 MCP 不新增 tunnel 或 stat 的导出符号、工具或 flag。
+   读取都只供 CLI 使用；根包 `jms` 不新增 tunnel 或 stat 的导出符号或 flag。
 
 ### 模块职责
 
@@ -100,7 +98,6 @@ graph TD
 | `internal/console/` | 共享本地控制台：raw mode、Ctrl+]、SIGWINCH、尺寸同步、输出转发、终端恢复 |
 | `internal/transfer/` | SFTP 直接传输与远程中继引擎：规划、并行 worker、分块、md5 校验/坏块重试、split-files 合并、chroot、取消收尾 |
 | `internal/bridge/` | ssh-pipe 的单通道双向 stdio 中继，字节透明，保留远端退出码 |
-| `internal/mcp/` | 官方 MCP Go SDK 的 7 工具 server；`Options`/`Deps` 可注入；协议消息只走 stdout |
 | `internal/buildinfo/` | 工具构建身份 `Version`+`Revision`（来自 Go build metadata），严格比较与可验证性检查 |
 | `internal/stat/` | `jms stat` 的窗口校验、完整分页证明、字段白名单脱敏、摘要与 JSON 输出 |
 | `internal/tunnel/rpc/` | 有界版本化帧协议与 exec/pty/stdio/sftp 会话；心跳/取消/进程组清理；PTY 终端环境白名单 |
@@ -161,8 +158,7 @@ graph TD
 - 配置文件只有一个 `config.yaml`：`$XDG_CONFIG_HOME/jms/config.yaml`（设置时，macOS 也
   优先）否则 macOS `~/Library/Application Support/jms/config.yaml`、Linux
   `~/.config/jms/config.yaml`。**不自动发现 `./config.yaml`，不支持 `.env`**；所有命令接受
-  隐藏的 `--config PATH`。写入必须原子替换且从创建起 `0600`。`JMS_CONFIG` 只被 `jms mcp`
-  读取（优先级：非空 `--config` > 非空 `JMS_CONFIG` > 平台默认）。
+  隐藏的 `--config PATH`，未指定时使用平台默认路径。写入必须原子替换且从创建起 `0600`。
 - schema：v1（无 `id`、明文或 `enc:v1:`）可读；写入为 v2：
   `version: 2.0`、`default`、`servers.<alias>` 含随机持久 `id`、`host`、`username`、
   `credential_backend: keyring|aes`；keyring 模式 YAML 不含密钥字段，AES 模式写
@@ -171,7 +167,7 @@ graph TD
   `keyring` 强制、失败整次操作失败；`aes` 强制文件加密。读取严格按记录的 backend，
   **不自动降级**；钥匙串条目缺失/不可读必须明确报错。
 - `Load` 只读元数据，不访问钥匙串/不解密；只有 `Resolve` 读取凭据。因此
-  `config list`、MCP `jms_config_list` 不弹钥匙串请求。
+  `config list` 不弹钥匙串请求。
 - 钥匙串：`github.com/zalando/go-keyring`；macOS Keychain / Linux Secret Service；
   服务名固定 `jms-cli`；账户固定为 `<id>:password`、`<id>:otp`（`id` 随机、与 alias/host
   无关）。写入/迁移时用新 ID 先写新凭据，原子替换 YAML 成功后才删除旧 ID 条目；
@@ -234,9 +230,6 @@ graph TD
   context 的错误。错误用哨兵/类型化错误（`ErrInvalidSpec`、`ErrInvalidOption`、
   `ErrNotFound`、`ErrLocalIO`、`ErrSSH`、`ErrSFTP`、`ErrVerify`、`ErrRemoteCommand` 等），
   调用方用 `errors.Is/As` 判断。
-- MCP 的传输工具传 `transfer.Options{}`：库默认（4 workers、FULL/SEEK、md5 开启、
-  不启用递归、无 chroot 转换），与 CLI `sftp` 的 `--chroot ./` 默认不同；递归目录和自定义
-  策略走 CLI。
 - `ssh-pipe`（`internal/bridge.Relay`）：在一条 SSH exec 通道上双向复制 stdin/stdout/stderr，
   保留字节透明与远端退出码；stdin EOF 只发送 channel EOF；不重写 rsync 命令、不引入 PTY；
   stdout 只承载 rsync 协议字节，诊断与远端 stderr 走 stderr；不注入 MFA stdin 回调
@@ -375,25 +368,7 @@ graph TD
   时间窗口/时区、脱敏、JSON/人类输出、登录前捕获、flag 与退出码，全部离线、不接触真实
   凭据/钥匙串；不是验收证据。
 
-## 6. MCP（无状态工具）
-
-- 包 `internal/mcp` 暴露恰好 7 个工具：`jms_config_list`、`jms_ls`、`jms_resolve_asset`、
-  `jms_exec`、`jms_sftp_upload`、`jms_sftp_download`、`jms_sftp_relay`。不增加
-  tools/resources/prompts；名称、必填/可选参数、成功文本与 `ERROR: ...` 文本对齐既有契约。
-- **无状态**：每次调用重新打开配置、调用 `Login`、解析目标资产；不共享内存 session/token，
-  没有全局状态；但 `Login` 可命中跨进程加密 Web 认证缓存，从而无需重复登录。不读 stdin、
-  不弹 MFA 提示（未配置 OTP secret 且服务器要求 MFA 时返回 `ERROR:` 文本）。`jms_exec`
-  使用 `auto` 后端与整体超时（默认 30s，非正数报错）；
-  非零远端退出仍返回已捕获输出，不当作工具错误。
-- stdio 卫生：stdout 只写 MCP 协议消息；SDK/包日志走 stderr 的 slog；工具失败以文本结果
-  返回而不是协议崩溃。`jms mcp` 的版本来自根包 `jms.Version`；正常 EOF/取消退出 0。
-- 测试：`internal/mcp` 用官方 SDK 的内存传输 + 注入依赖覆盖协议、schema、文本、脱敏、
-  无状态与并发、stdout 卫生；真实 stdio 进程验收在 `e2e/live_mcp_test.go`（`TestLiveMCP`，
-  由 `JMS_E2E=1` + `JMS_TEST_*` 门控），记录在 `testdata/acceptance/P2_CHECKLIST.md`。
-  2026-12-27 负责人真实运行通过 P2-M1..P2-M9（7 个工具、同资产中继、配置不变与清理）。
-  本地/内存测试仍是回归，不冒充真机验收。
-
-## 7. 公开 Go 库
+## 6. 公开 Go 库
 
 - 门面文件：`jms.go`（包文档、`Version`）、`config.go`、`auth.go`、`terminal.go`、
   `transfer.go`、`errors.go`。所有导出符号必须有文档注释；导出签名不得暴露 `internal/`
@@ -405,7 +380,7 @@ graph TD
   （`auto` 仍只尝试内置 `ssh`/`ws`）。修改公开 API 需同步 README、包文档与测试；P2 之后
   不做无必要的 API 变更。
 
-## 8. 开发与测试规则
+## 7. 开发与测试规则
 
 ### 代码风格
 
@@ -434,13 +409,12 @@ make snapshot        # goreleaser release --snapshot --clean --skip=publish
 
 | 测试/套件 | 门控 | CI 行为 |
 |---|---|---|
-| 普通单测（配置、认证、SSH/WS 测试服务器、CLI/MCP fake） | 无 | 运行（`CI=1`） |
+| 普通单测（配置、认证、SSH/WS 测试服务器、CLI fake） | 无 | 运行（`CI=1`） |
 | `internal/config` `TestSystemKeyringIntegration` | 桌面默认运行；CI/CD、Linux 无会话 D-Bus、非支持 OS 或唯一服务预检失败时 Skip | **Skip**，且在接触钥匙串前跳过 |
 | `e2e` 整个包 | `JMS_E2E=1`（`TestMain`） | 未设置时惰性退出（仅编译检查），不构建 CLI、不联网 |
 | `TestFake*` 本地假服务 | `JMS_E2E=1` | 不运行；只做协议回归，**不是验收证据** |
 | P0/P1/P2 实时测试（`TestLive*`） | `JMS_E2E=1` + `JMS_TEST_HOST/USERNAME/PASSWORD/OTP/ASSET` | 不运行（无凭据，自动 Skip） |
 | `TestLiveConfigAddInteractiveKeyring` | 非 CI/CD + `JMS_E2E=1` + `JMS_TEST_*`（含 OTP）+ 唯一测试服务预检 | 不运行；只由负责人在真实 HOME 桌面按需运行 |
-| `TestLiveMCP` | `JMS_E2E=1` + `JMS_TEST_*`（含 OTP 与可用的 POSIX 资产） | 不运行 |
 | `internal/tunnel/rpc`、`helper`、`runtime` 包测试 | 无（Linux/macOS）；真实本地 PTY/子进程/Unix socket 与注入 opener；`daemon_identity_test.go` 覆盖 daemon 自身构建校验；`ssh_e2e_test.go` 绑定 loopback `:2222`，端口不可用则 skip | 运行（`CI=1`）；只做协议/生命周期回归，不是验收证据 |
 | `internal/jumpserver/revalidate_test.go` | 无（httptest/fake HTTP 会话） | 运行（`CI=1`）；覆盖实时权限列表通过/撤销/空列表回退，不是验收证据 |
 | `internal/stat`、`internal/cli` 的 stat/tunnel 测试 | 无（httptest/fake 会话、fake 依赖） | 运行（`CI=1`）；不接触真实账号/钥匙串，不是验收证据 |
@@ -467,16 +441,15 @@ CI（GitHub Actions）不配置任何服务器凭据，`CI=1` 让真实钥匙串
   配置。`stat` 验收使用固定窗口并在 owner setup 之后测量复用操作，不能仅凭一次空窗口就
   宣称一般正确；临时产物路径不是产品路径。
 - 记录位置：`testdata/acceptance/CHECKLIST.md`（P0）、`P1_CHECKLIST.md`（P1）、
-  `P2_CHECKLIST.md`（P2 MCP + 发布/版本记录）、`TUNNEL_CHECKLIST.md`（tunnel/serve/stat）；
-  迁移过程说明见 `docs/go-p0.md`、`docs/go-p1.md`。历史 Python 验收记录随 Python 源文件
+  `TUNNEL_CHECKLIST.md`（tunnel/serve/stat）；迁移过程说明见 `docs/go-p0.md`、
+  `docs/go-p1.md`。历史 Python 验收记录随 Python 源文件
   在主线切换时处理，不作为 Go 行为的证据。
 
-## 9. 发布、版本与 CI
+## 8. 发布、版本与 CI
 
 - 版本变量：根包 `jms.Version`，源码构建默认 `"dev"`；发布时用
   `-ldflags "-X github.com/GCS-ZHN/jms-cli.Version=<version>"` 注入。`jms --version` 输出
-  `jms version <value>`（exit 0）；MCP serverInfo 使用同一值。`version_test.go` 可用
-  `JMS_EXPECT_VERSION=<v>` 验证注入。
+  `jms version <value>`（exit 0）。`version_test.go` 可用 `JMS_EXPECT_VERSION=<v>` 验证注入。
 - **Tunnel 构建身份**：`internal/buildinfo` 从 Go build metadata 读取 `vcs.revision`，与
   `jms.Version` 组成 `Version+Revision`；源码 checkout 中的 `go build` 会带 revision，
   裸 `dev` 且无 revision 的二进制不能建立 tunnel。Tunnel 要求本地 CLI、owner 与 helper
@@ -493,7 +466,7 @@ CI（GitHub Actions）不配置任何服务器凭据，`CI=1` 让真实钥匙串
   避免 GitHub 托管 arm64 队列容量抖动；发布仍构建 amd64/arm64），每任务超时 20 分钟；
   同一 ref 的旧运行自动取消。检查 `gofmt`、`go mod tidy` 后 `go.mod`/`go.sum` 无差异、
   `go vet ./...`、`go test -race ./...`（`CI=1`）、`go build -o bin/jms ./cmd/jms`，以及
-  `--version`/`--help`/`mcp --help` 冒烟。不配置真实凭据、用户配置或真实钥匙串。
+  `--version`/`--help` 冒烟。不配置真实凭据、用户配置或真实钥匙串。
 - 发布：`.github/workflows/release.yml` 在 `v*` tag 上运行：checkout `fetch-depth: 0`；
   校验 tag 为合法 `vMAJOR.MINOR.PATCH[-prerelease]`、annotated 且提交在 `main` 上可达；
   setup-go 按 `go.mod`；`go test ./...`（`CI=1`，普通单测；e2e 惰性）；固定版本
@@ -510,16 +483,16 @@ CI（GitHub Actions）不配置任何服务器凭据，`CI=1` 让真实钥匙串
   与 `uv build` 校验已随主线切换移除；Go 发布只依赖 `ci.yml`、`release.yml` 与
   `.goreleaser.yaml`。
 
-## 10. 主线切换与首发记录
+## 9. 主线切换与首发记录
 
 - 已移除 Python 实现与工具：`src/`、`tests/`、`pyproject.toml`、`uv.lock`、`.flake8`、
-  `.python-version`、`skills/`、Python 时代 `scripts/`、`uv` 专用本地环境与旧 MCP 配置；
+  `.python-version`、`skills/`、Python 时代 `scripts/` 与 `uv` 专用本地环境；
   旧 Python CI/PyPI 工作流已删除。历史版本保留在已有的 `v0.1.0`、`v0.2.0` 标签中。
 - `docs/go-p0.md`、`docs/go-p1.md` 保留为阶段记录，其中“下一步”均指当时状态；最终状态以
-  本文件、README、P2 与 TUNNEL 验收记录为准。
+  本文件、README 与 TUNNEL 验收记录为准。
 - Go 主线以 **v1.0.0** 作为首个正式发布版本，GitHub Release 由 `release.yml` 从 `main`
   上的 annotated tag 构建；许可证随源码与归档保留为 MITNC-1.0。发布与真机验收结果记录在
-  `testdata/acceptance/P2_CHECKLIST.md` 和 GitHub Releases。
+  GitHub Releases。
 - `jms tunnel`/`serve`/`--via tunnel`/`jms stat` 及相应文档是 v1.0.0 之后新增的**未发布**
   主线改动；其真机验收记录在 `testdata/acceptance/TUNNEL_CHECKLIST.md`，尚未进入正式
   Release。后续发布由负责人按 CONTRIBUTING.md 决定版本号与 tag；在此之前 README 已注明

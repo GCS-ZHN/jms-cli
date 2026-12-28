@@ -10,8 +10,8 @@
   `exec` / `login` / `sftp` / `ssh-pipe` 的 `--via tunnel`；
 - `jms stat` 审计快照。
 
-这两块能力**没有**新增公开 Go 库 API，也没有新增或修改 MCP 工具；`jms mcp` 仍是原来的
-7 个无状态工具。`stat` 只增加 CLI 与内部可选接口，`tunnel` 全部位于 `internal/`。
+这两块能力**没有**新增公开 Go 库 API。`stat` 只增加 CLI 与内部可选接口，`tunnel` 全部
+位于 `internal/`。
 
 ## 1. 前提与边界
 
@@ -327,5 +327,5 @@ authentications.”** 结尾提醒审计会话不等同底层 SSH 认证次数�
   的 daemon 二进制拒绝路径由 `daemon_identity_test.go` 覆盖，未做真机换二进制验证。
 - `stat` 真机覆盖为一次固定窗口快照（窗口内 0 会话/0 登录、历史页完整）；多页大窗口、
   真实不完整分页报错与未知状态数据未在真机单独验收，由本地测试覆盖。
-- `--via tunnel` 仅支持 `tunnel` 一个值；没有公开库/MCP 的 tunnel 或 stat API。
+- `--via tunnel` 仅支持 `tunnel` 一个值；没有公开库的 tunnel 或 stat API。
 - KoKo 快速退出输出丢失仍适用（与 tunnel 无关的现有上游限制）；tunnel 操作不改变该行为。

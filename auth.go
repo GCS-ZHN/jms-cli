@@ -167,8 +167,8 @@ type LoginOptions struct {
 // and only performs the missing or expired authentication steps. Later API
 // requests and WebSocket handshakes can refresh a state that the server
 // explicitly rejects, once, without changing the retry rules for transport or
-// business errors. The cache is available to CLI, MCP and library callers
-// alike; a fresh login can be forced by clearing it.
+// business errors. The cache is available to CLI and library callers alike;
+// a fresh login can be forced by clearing it.
 //
 // Errors are secret-free: the password, OTP secret, OTP code, Bearer token,
 // cookies and connection-token values are redacted from server-supplied text.

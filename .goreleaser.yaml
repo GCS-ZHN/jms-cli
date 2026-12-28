@@ -21,8 +21,7 @@ builds:
       - arm64
     flags:
       - -trimpath
-    # The public root package variable jms.Version backs both `jms --version`
-    # and the MCP server implementation version.
+    # The public root package variable jms.Version backs `jms --version`.
     ldflags:
       - "-s -w -X github.com/GCS-ZHN/jms-cli.Version={{ .Version }}"
 
