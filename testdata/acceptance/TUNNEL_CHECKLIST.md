@@ -20,6 +20,13 @@ not change owner reuse or asset sessions. A warm-cache caveat applies to
 platform-login counts; see [AUTH_CACHE_CHECKLIST.md](AUTH_CACHE_CHECKLIST.md).
 Earlier observations remain evidence for the revisions named in each row.
 
+A post-rebase integration candidate with the Web cache enabled successfully
+reached the real JumpServer but could not establish a new asset KoKo link when
+TCP port 2222 timed out. No new owner remained, and the pre-existing owner was
+left untouched. New-build tunnel creation/handoff is therefore BLOCKED for that
+run; details and the offline coverage are recorded in
+[AUTH_CACHE_CHECKLIST.md](AUTH_CACHE_CHECKLIST.md).
+
 **Final reviewed tree is clean commit `93a46dc`** (`fb69299` + the helper
 ready-ordering fix). Earlier runs (TUN-1..TUN-11) were observed on `27f72d4`
 and remain evidence for that revision; TUN-12 is the final real reverification
