@@ -102,6 +102,9 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   退出码 N。`login` 正常结束/shell 关闭/Ctrl+] 为 0，非 TTY 为 1。`stat` 的非法时间/
   反向窗口/未来上界（逻辑错误）为 1，非法分页参数/时区/未知 flag 为 2，且都在访问配置/
   网络前失败；认证/API/不完整分页为 1。
+- 认证日志不得在缓存命中时打印“正在登录”的 INFO；真实初始认证才打印
+  `Authenticating to JumpServer`（带 `api_login`/`web_login`），后续恢复打印
+  `Reauthenticating JumpServer session`（带 `reason`）。
 - 后端：`-b auto|ssh|ws`（`websocket` 是 `ws` 别名），`auto` 只在连接建立阶段 SSH→WS
   回退；命令发出后绝不重试/切换/重发。WS 输出是合并流（无独立 stderr），会清理 ANSI/换行。
 - `--via`：只接受 `tunnel`；其他值是用法错误（exit 2）。`exec`/`login` 的 `--via tunnel`

@@ -59,7 +59,38 @@ type LoginOptions struct {
 	DisableAuthCache bool
 	// AuthCacheDir overrides the per-user authentication cache directory.
 	AuthCacheDir string
+	// AuthObserver is called when Login will actually authenticate and when a
+	// later rejection triggers reauthentication. It is not called for a pure
+	// cache hit. It may be called concurrently and must not call back into the
+	// session.
+	AuthObserver AuthObserver
 }
+
+// AuthEventKind classifies authentication work reported to an AuthObserver.
+type AuthEventKind string
+
+const (
+	// AuthEventLogin means Login needs to perform one or both authentication
+	// steps.
+	AuthEventLogin AuthEventKind = "login"
+	// AuthEventRefresh means a later rejected credential triggered new
+	// authentication.
+	AuthEventRefresh AuthEventKind = "refresh"
+)
+
+// AuthEvent describes one authentication outcome. APILogin and WebLogin report
+// whether those steps actually ran; they are not cache-source flags.
+type AuthEvent struct {
+	Kind     AuthEventKind
+	APILogin bool
+	WebLogin bool
+	// Reason identifies a refresh trigger: "api" or "websocket_cookie".
+	Reason string
+}
+
+// AuthObserver receives authentication outcomes. Implementations must be safe
+// for concurrent use and must not call back into the session.
+type AuthObserver func(AuthEvent)
 
 // SessionRefresher is implemented by sessions that can renew authentication
 // after a WebSocket handshake rejected its session cookie. Renewal may need a

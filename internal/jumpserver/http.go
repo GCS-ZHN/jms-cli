@@ -236,6 +236,7 @@ type session struct {
 	credentials    config.Server
 	loginOpts      LoginOptions
 	deps           loginDeps
+	authObserver   AuthObserver
 	cacheEligible  bool
 	autoRefresh    bool
 	cache          *authcache.Store

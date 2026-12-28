@@ -338,6 +338,7 @@ type testHarness struct {
 	loginErr       error
 	openBackendErr error
 	requireMFA     bool
+	authEvent      *jumpserver.AuthEvent
 	// openResult is what the injected OpenBackend returns. Nil means the
 	// exec-only fakeTerminal; set it to h.interactive (or another fake) to
 	// model an interactive or otherwise custom backend.
@@ -412,6 +413,9 @@ func (h *testHarness) deps() Deps {
 			h.loginCalls++
 			h.loginServers = append(h.loginServers, server)
 			h.lastLoginOpts = opts
+			if h.authEvent != nil && opts.AuthObserver != nil {
+				opts.AuthObserver(*h.authEvent)
+			}
 			session := h.session
 			if override, ok := h.sessionByServer[server.Name]; ok && override != nil {
 				session = override

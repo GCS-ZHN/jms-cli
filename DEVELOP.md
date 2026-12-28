@@ -215,6 +215,10 @@ graph TD
   文件仅当前用户可读写，损坏记录视为未命中。同一身份登录跨进程加锁，避免并行命令重复
   MFA；清除会轮换代次，使清理前开始、清理后才结束的登录不能把状态写回。`cache clear`
   不删除配置或钥匙串，也不终止已经打开的会话。
+- **认证日志**：CLI 通过 `LoginOptions.AuthObserver` 获得真实认证事件，不在调用登录前
+  无条件打印。纯缓存命中没有认证 INFO；实际初始登录打印 `Authenticating to JumpServer`
+  并带不会泄露凭据的 `api_login`/`web_login` 字段；401/403 或 WebSocket cookie 拒绝后的
+  重新认证打印 `Reauthenticating JumpServer session` 及 `reason`。
 
 ## 4. SFTP 引擎与 ssh-pipe
 

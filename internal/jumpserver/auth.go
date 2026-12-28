@@ -115,6 +115,7 @@ func loginWithDeps(ctx context.Context, server config.Server, opts LoginOptions,
 		// Cache setup is best-effort: authentication still works when the
 		// per-user cache directory is unavailable.
 	}
+	s.observe(AuthEvent{Kind: AuthEventLogin, APILogin: true, WebLogin: true})
 	// Step 1: API login for the Bearer token (MFA handled inside).
 	token, err := s.apiLogin(ctx, server, opts, deps)
 	if err != nil {
@@ -172,6 +173,7 @@ func newSession(server config.Server, opts LoginOptions, deps loginDeps) (*sessi
 		credentials:   server,
 		loginOpts:     opts,
 		deps:          deps,
+		authObserver:  opts.AuthObserver,
 		cacheEligible: opts.HTTPClient == nil || opts.HTTPClient.Jar == nil,
 	}, nil
 }

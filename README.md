@@ -232,6 +232,11 @@ where the form itself requires MFA a form-only refresh would produce an
 unauthenticated MFA-page cookie. Ordinary 403 permission errors, CSRF errors,
 and connection-token errors do not trigger renewal.
 
+Default `INFO` logs distinguish the paths: actual authentication logs
+`Authenticating to JumpServer` with `api_login`/`web_login` fields, a later
+recovery logs `Reauthenticating JumpServer session` with its reason, and a pure
+cache hit emits no authentication `INFO` line.
+
 Once a tunnel owner exists, its operations reuse the owner's in-memory API
 session and do not call `Login`; the disk authentication cache is not involved.
 A warm Web cache can therefore also prevent a new platform login when creating

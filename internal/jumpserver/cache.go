@@ -31,6 +31,12 @@ func (s *session) currentAuth() authState {
 	}
 }
 
+func (s *session) observe(event AuthEvent) {
+	if s.authObserver != nil {
+		s.authObserver(event)
+	}
+}
+
 func (s *session) setBearerToken(token string, expiresAt time.Time) {
 	s.mu.Lock()
 	s.bearerToken = token
@@ -100,8 +106,16 @@ func loginCached(ctx context.Context, s *session, server config.Server, opts Log
 		}
 	}
 
-	state := s.currentAuth()
-	if state.bearer == "" {
+	apiLoginNeeded := s.currentAuth().bearer == ""
+	webLoginNeeded := s.SessionID() == ""
+	if apiLoginNeeded || webLoginNeeded {
+		s.observe(AuthEvent{
+			Kind:     AuthEventLogin,
+			APILogin: apiLoginNeeded,
+			WebLogin: webLoginNeeded,
+		})
+	}
+	if apiLoginNeeded {
 		token, err := s.apiLogin(ctx, server, opts, deps)
 		if err != nil {
 			return nil, err
@@ -292,6 +306,7 @@ func (s *session) recoverBearer(ctx context.Context, rejected string) error {
 		s.mu.Unlock()
 		s.saveAuthLocked()
 	}
+	s.observe(AuthEvent{Kind: AuthEventRefresh, APILogin: true, Reason: "api"})
 	token, err := s.apiLogin(ctx, s.credentials, s.loginOpts, s.deps)
 	if err != nil {
 		return err
@@ -381,6 +396,9 @@ func (s *session) RefreshSession(ctx context.Context, rejected string) error {
 	}
 	s.dropAuthCookies()
 	s.setSessionMaterial("", "", time.Time{})
+	s.observe(AuthEvent{
+		Kind: AuthEventRefresh, APILogin: true, WebLogin: true, Reason: "websocket_cookie",
+	})
 	token, err := s.apiLogin(ctx, s.credentials, s.loginOpts, s.deps)
 	if err != nil {
 		return err

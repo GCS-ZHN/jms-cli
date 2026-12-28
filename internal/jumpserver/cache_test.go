@@ -33,9 +33,15 @@ func TestCachedLoginSkipsAuthenticationAcrossSessions(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	opts := testCacheOptions(t)
+	var events []AuthEvent
+	opts.AuthObserver = func(event AuthEvent) { events = append(events, event) }
 	cfg := testConfig(f.baseURL(), "")
 	if _, err := Login(context.Background(), cfg, opts); err != nil {
 		t.Fatalf("first Login: %v", err)
+	}
+	if len(events) != 1 || events[0].Kind != AuthEventLogin ||
+		!events[0].APILogin || !events[0].WebLogin {
+		t.Fatalf("cold Login events = %#v, want one API+web login event", events)
 	}
 	session, err := Login(context.Background(), cfg, opts)
 	if err != nil {
@@ -43,6 +49,9 @@ func TestCachedLoginSkipsAuthenticationAcrossSessions(t *testing.T) {
 	}
 	if session.SessionID() != testSessionID {
 		t.Fatalf("restored SessionID = %q", session.SessionID())
+	}
+	if len(events) != 1 {
+		t.Fatalf("cache-hit Login emitted auth events: %#v", events)
 	}
 	if got := len(f.requestsTo(http.MethodPost, authLoginPath)); got != 1 {
 		t.Fatalf("API login requests = %d, want 1", got)
@@ -138,6 +147,8 @@ func TestAPI401RefreshesBearerOnceAndRetriesOriginalRequest(t *testing.T) {
 		}
 	})
 	opts := testCacheOptions(t)
+	var events []AuthEvent
+	opts.AuthObserver = func(event AuthEvent) { events = append(events, event) }
 	cfg := testConfig(f.baseURL(), "")
 	session, err := Login(context.Background(), cfg, opts)
 	if err != nil {
@@ -164,6 +175,10 @@ func TestAPI401RefreshesBearerOnceAndRetriesOriginalRequest(t *testing.T) {
 	mu.Unlock()
 	if _, err := session.ListAssets(context.Background(), "", 10); err != nil {
 		t.Fatalf("ListAssets after server rejection: %v", err)
+	}
+	if len(events) != 2 || events[1].Kind != AuthEventRefresh ||
+		!events[1].APILogin || events[1].WebLogin || events[1].Reason != "api" {
+		t.Fatalf("API recovery events = %#v, want initial login plus API refresh", events)
 	}
 	if got := len(f.requestsTo(http.MethodPost, authLoginPath)); got != 2 {
 		t.Fatalf("API login calls = %d, want 2", got)
@@ -310,6 +325,8 @@ func TestRefreshSessionReauthenticatesAndAdoptsConcurrentReplacement(t *testing.
 		}
 	})
 	opts := testCacheOptions(t)
+	var events []AuthEvent
+	opts.AuthObserver = func(event AuthEvent) { events = append(events, event) }
 	cfg := testConfig(f.baseURL(), "")
 	sess, err := Login(context.Background(), cfg, opts)
 	if err != nil {
@@ -327,6 +344,11 @@ func TestRefreshSessionReauthenticatesAndAdoptsConcurrentReplacement(t *testing.
 	}
 	if err := refresher.RefreshSession(context.Background(), old); err != nil {
 		t.Fatalf("RefreshSession: %v", err)
+	}
+	if len(events) != 2 || events[1].Kind != AuthEventRefresh ||
+		!events[1].APILogin || !events[1].WebLogin ||
+		events[1].Reason != "websocket_cookie" {
+		t.Fatalf("refresh events = %#v, want one full reauthentication event", events)
 	}
 	if got := sess.SessionID(); got != "session-2" || got == old {
 		t.Fatalf("session cookie after refresh = %q", got)
@@ -361,6 +383,9 @@ func TestRefreshSessionReauthenticatesAndAdoptsConcurrentReplacement(t *testing.
 	}
 	if got := len(f.records()); got != before {
 		t.Fatalf("refresh adopted no cached replacement: requests grew from %d to %d", before, got)
+	}
+	if len(events) != 2 {
+		t.Fatalf("adopted refresh emitted auth events: %#v", events)
 	}
 	if sess.SessionID() != "session-2" {
 		t.Fatalf("session did not adopt cached replacement: %q", sess.SessionID())

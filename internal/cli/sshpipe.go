@@ -355,7 +355,7 @@ func runSSHPipe(ctx context.Context, deps Deps, req sshPipeRequest) error {
 	// No MFA callback: stdin belongs to the rsync/scp protocol. A configured
 	// OTP secret is still used automatically by jumpserver.Login; a server
 	// demanding interactive MFA fails cleanly instead of prompting.
-	session, err := deps.Login(ctx, server, jumpserver.LoginOptions{})
+	session, err := deps.Login(ctx, server, jumpserver.LoginOptions{AuthObserver: authLog(server.Name)})
 	if err != nil {
 		return sshPipeFatal(deps, fmt.Errorf("authenticate to server %q: %w", server.Name, err))
 	}
