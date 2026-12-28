@@ -19,7 +19,8 @@ JumpServer service or a general-purpose daemon.
 - Supported operating systems: **Linux and macOS** (amd64 and arm64 builds).
   Interactive login needs a real terminal. **Windows is not supported.**
 - `jms-cli` is the project name; `jms` is the binary, config name, and Go
-  package name.
+  package name. The curl installer exposes both `jumpserver` and `jms`, with
+  `jumpserver` as a symlink to `jms`.
 
 > **Release status.** Go **v1.0.0** is the first Go release and replaces the
 > Python implementation, which is archived under the earlier `v0.1.0` and
@@ -52,6 +53,27 @@ JumpServer service or a general-purpose daemon.
 
 Go **1.27.5 or newer** is required to build from source (see `go.mod`).
 
+### curl installer
+
+Install the latest GitHub Release for Linux or macOS (amd64/arm64). The script
+downloads the matching archive, verifies it against the release's
+`checksums.txt`, installs the binary as `jms`, and creates `jumpserver` as a
+relative symlink to it.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/GCS-ZHN/jms-cli/main/scripts/install.sh | sh
+```
+
+When run as root, it installs both commands into `/usr/local/bin`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/GCS-ZHN/jms-cli/main/scripts/install.sh | sudo sh
+```
+
+Otherwise it installs them into `~/.local/bin` without using `sudo`. The
+installer never edits shell configuration: if the install directory is not in
+your current `PATH`, it prints the line to add to your shell's startup file.
+
 ### GitHub Releases
 
 Download the archive for your OS/architecture from
@@ -64,7 +86,8 @@ the binary on your `PATH`.
 ```bash
 shasum -a 256 -c checksums.txt --ignore-missing   # verify the downloaded archive
 tar -xzf jms-cli_<version>_darwin_arm64.tar.gz
-sudo mv jms /usr/local/bin/
+sudo install -m 0755 jms /usr/local/bin/jms
+sudo ln -sfn jms /usr/local/bin/jumpserver
 ```
 
 ### Go install
