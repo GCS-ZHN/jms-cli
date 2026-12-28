@@ -28,6 +28,9 @@
   `--via` help 更新，`TUNNEL_CHECKLIST.md` TUN-12 是在 `fb69299` 上完成的最终真机复审；
   `93a46dc` 的 helper-ready 修复以 stress/race 测试复核，未重跑真机；更早 `27f72d4` 的
   TUN-1..TUN-11 仍作为该 revision 的证据保留。
+- `8a36396` 增加当前 owner 的累计操作次数（`pty_count`/`exec_count`/`sftp_count`/
+  `stdio_count` 与人类 `operations:` 行）；在 clean `2f03fb3` 构建上以 `1.1.0-dev` 完成
+  TUN-13 真机验证，并更新安装为本地 `jms-go` 与资产 `/usr/local/bin/jms` 供手动测试。
 - Python v0.2.0 源码/测试/工具已从主线移除，只保留在既有标签中作为历史；不要在普通任务里
   恢复或依赖 Python 实现。
 - 迁移记录：`docs/go-p0.md`、`docs/go-p1.md`；tunnel/stat 实现说明：`docs/go-tunnel.md`；
@@ -269,6 +272,8 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   TUN-12 真机复审在 `fb69299` 上完成（最新状态/实时权限 revalidation/SFTP/固定窗口
   stat/down）；`93a46dc` 只以 stress/race 复核 helper ready 顺序。更早 `27f72d4` 的
   TUN-1..TUN-11 仍作为该 revision 的证据保留。不要把三个提交混为同一提交。
+- `8a36396` 的累计次数功能在 `2f03fb3` 上完成 TUN-13 真机验证；该构建为 `1.1.0-dev`，
+  已作为手动测试版本安装到本机和资产侧，仍是未发布改动。
 - 许可证为位于根目录的 MITNC-1.0（`LicenseRef-MITNC-1.0`）；源码分发和发布归档必须保留
   `LICENSE`，不得删除或改写许可条件。
 - Python 时代的 `scripts/pre-commit`、`scripts/pre-push`、`.flake8`、`skills/` 和
