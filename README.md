@@ -29,6 +29,84 @@ JumpServer service or a general-purpose daemon.
 > `jms stat` are in the current source tree after v1.0.0 and are not part of
 > the v1.0.0 release artifact. For unreleased changes, build from source.
 
+## Start here
+
+### For humans
+
+1. [Install](#install) the binary on Linux or macOS.
+2. [Configure a JumpServer](#configuration-and-credentials) and follow the
+   [quick start](#quick-start).
+3. Use the [command reference](#commands) for exact flags, and check
+   [Known limitations](#known-limitations) before relying on rsync downloads
+   or tunnel features.
+4. If you drive `jms` from an AI coding assistant, install the
+   [agent skill](#for-agents) below.
+
+### For agents
+
+Install the repository's `jms` skill with the
+[`skills` CLI](https://github.com/vercel-labs/skills) (Node.js 22.20+):
+
+```bash
+npx skills add GCS-ZHN/jms-cli --list   # preview available skills
+npx skills add GCS-ZHN/jms-cli          # install
+```
+
+The skill entry point is [skills/jms/SKILL.md](skills/jms/SKILL.md). It
+routes to focused references for setup/auth, commands, transfers, tunnels,
+and troubleshooting; load the skill and only the reference needed for the
+task, not this entire README.
+
+- **Tunnel-first rule:** for `exec`, `login`, `sftp`, and `ssh-pipe`, prefer
+  `--via tunnel` when the JumpServer enables VS Code tunnels and SSH port
+  forwarding and a compatible helper exists. If either server feature is
+  disabled, tunnel establishment cannot succeed; use direct mode and do not
+  retry blindly. See [Tunnel-first guidance](#tunnel-first-guidance) and the
+  skill's [tunnel reference](skills/jms/references/tunnel.md).
+- **Safety:** never ask for passwords or OTP secrets in chat or place them on
+  command lines. `jms config add` and interactive MFA need a real TTY; leave
+  them to the user. `jms` does not manage JumpServer users, assets, or
+  permissions.
+- **Legacy skills:** the Python-era `jms-assets`, `jms-auth`, `jms-config`,
+  `jms-terminal`, and `jms-transfer` skills are not published by this Go
+  repository. If they are installed, remove or disable them so an agent does
+  not mix stale Python guidance with this skill.
+- Contributors working on this repository must also follow
+  [AGENTS.md](AGENTS.md).
+
+### Tunnel-first guidance
+
+> **Tunnel support is conditional.** `jms tunnel` works only when the
+> JumpServer/KoKo side enables **both** `ENABLE_VSCODE_SUPPORT` (VS Code-style
+> tunnels) and `ENABLE_LOCAL_PORT_FORWARD` (SSH local port forwarding). If
+> either is disabled, tunnel establishment cannot succeed; no client flag or
+> retry can work around it.
+
+When both features are enabled and a compatible asset helper is available,
+**prefer tunnel mode for `exec`, `login`, `sftp`, and `ssh-pipe`**:
+
+```bash
+jms exec --via tunnel web-01@prod 'uname -a'
+jms login --via tunnel web-01@prod
+jms sftp --via tunnel ./report.pdf web-01@prod:/tmp/report.pdf
+rsync -avz -e 'jms ssh-pipe --via tunnel' ./project/ web-01@prod:/data/
+```
+
+Reusing one tunnel owner avoids repeated login/MFA and extra asset sessions.
+Tunnel participants (local CLI, local owner, and asset helper) must share the
+same `Version` + verifiable `Revision`; `jms` never uploads a helper or
+changes server configuration. See [`jms tunnel`](#jms-tunnel) for setup and
+status fields.
+
+If server support is unknown, make one tunnel-first attempt. If setup fails
+because VS Code support/port forwarding is disabled, the helper is missing, or
+builds are incompatible, stop trying tunnel for that target and use direct
+mode. Fall back only when tunnel establishment failed **before** the remote
+operation started; never replay an already-started command, PTY session,
+transfer, or rsync stream. When support is already known to be disabled, go
+straight to direct mode. The same rules are encoded in the
+[agent skill](skills/jms/SKILL.md).
+
 ## Features
 
 - `jms exec` / `jms login` — remote commands and interactive PTYs over KoKo SSH
@@ -38,8 +116,9 @@ JumpServer service or a general-purpose daemon.
   MD5 verification with chunk retry, and remote-to-remote streaming relay.
 - `jms ssh-pipe` — `-e` stdio bridge for rsync uploads.
 - `jms tunnel` — persistent, reused SSH tunnels through KoKo's VS Code-style
-  tunnel support and a matching asset-side `jms serve` helper; `exec`, `login`,
-  `sftp` and `ssh-pipe` can use them with `--via tunnel`.
+  tunnel support and a matching asset-side `jms serve` helper (only where SSH
+  port forwarding and VS Code tunnels are enabled); when available, prefer
+  them for `exec`, `login`, `sftp` and `ssh-pipe` via `--via tunnel`.
 - `jms stat` — one-time, current-user audit snapshot of asset sessions and
   platform logins with a fixed window and sanitized JSON.
 - `jms config` — multi-server YAML config v2 with OS-keyring-first credentials,
@@ -126,13 +205,33 @@ the revision or build from the git checkout.
 jms config add prod                        # interactive; verifies login before saving
 jms ls                                     # assets on the default server
 jms ls @prod -q mysql                      # keyword search on server 'prod'
-jms exec web-01@prod 'uname -a'            # run a remote command
-jms login web-01@prod                      # interactive terminal, Ctrl+] to exit
+```
+
+If the JumpServer enables **both** VS Code tunnels and SSH local port forwarding
+(see [Tunnel-first guidance](#tunnel-first-guidance)), prefer tunnel mode:
+
+```bash
+jms tunnel up web-01@prod                  # create/reuse; may prompt for MFA
+jms exec --via tunnel web-01@prod 'uname -a'
+jms login --via tunnel web-01@prod         # interactive terminal, Ctrl+] to exit
+jms sftp --via tunnel ./report.pdf web-01@prod:/tmp/report.pdf
+rsync -avz -e 'jms ssh-pipe --via tunnel' ./project/ web-01@prod:/data/
+```
+
+If either server feature is disabled, tunnel setup cannot succeed; use direct
+mode instead:
+
+```bash
+jms exec web-01@prod 'uname -a'
+jms login web-01@prod
 jms sftp ./report.pdf web-01@prod:/tmp/report.pdf
 rsync -avz -e 'jms ssh-pipe' ./project/ web-01@prod:/data/
+```
+
+Audit snapshots are read-only and CLI-side:
+
+```bash
 jms stat @prod --since 2026-01-01 --json   # sanitized current-user audit snapshot
-jms tunnel up web-01@prod                  # optional: create/reuse a persistent tunnel
-jms exec --via tunnel web-01@prod 'uname -a'
 ```
 
 Target syntax is SSH-style: `<asset>[@<server>]`. The last `@` splits the
@@ -230,6 +329,11 @@ Safety properties:
 
 ## Commands
 
+Put `jms` options before the target. For the tunnel-capable commands (`exec`,
+`login`, `sftp`, `ssh-pipe`), prefer `--via tunnel` when both server tunnel
+features are enabled and a compatible helper exists; otherwise use direct mode.
+See [Tunnel-first guidance](#tunnel-first-guidance).
+
 ### `jms cache`
 
 ```bash
@@ -289,7 +393,8 @@ jms config migrate [alias] [--credential-backend auto|keyring|aes]
 - `add` prompts for host, username, hidden password (entered twice), and an
   optional hidden OTP secret. It validates full dual authentication (including
   MFA) against the server **before** saving; nothing is written on failure.
-  The first server becomes the default unless `--set-default` overrides.
+  The first server becomes the default; pass `--set-default` to make the
+  server being added the default.
 - `list` shows `Alias / Host / Username / Default` (default marked `*`) from
   metadata only.
 - `remove` removes one alias; `set-default` changes the default.
@@ -338,8 +443,9 @@ is joined with single spaces and sent once.
   setup fails. Once a command has been sent, failures never trigger a retry or
   fallback, and a remote command is never re-executed after a timeout or
   disconnect.
-- **`--via tunnel`**: routes the command through a persistent tunnel owner
-  (creating it first if none exists). The tunnel owns the SSH transport, so
+- **`--via tunnel`**: preferred when server support and a compatible helper
+  exist; routes the command through a persistent tunnel owner (creating it
+  first if none exists). The tunnel owns the SSH transport, so
   `--via tunnel` cannot be combined with an explicit `-b/--backend`; any other
   `--via` value is a usage error (exit 2). Remote exit status, separate SSH
   stdout/stderr and the `-t` timeout behavior are the same as direct SSH; a
@@ -373,8 +479,9 @@ A non-TTY stdin fails cleanly with exit code 1. Successful session end, remote
 shell close, and `Ctrl+]` exit are all exit code 0. Interactive mode needs a
 real terminal on Linux/macOS.
 
-`--via tunnel` routes the session through a persistent tunnel's PTY operation
-and cannot be combined with `-b/--backend`. Each login captures the real local
+`--via tunnel` is preferred when server support and a compatible helper exist;
+it routes the session through a persistent tunnel's PTY operation and cannot
+be combined with `-b/--backend`. Each login captures the real local
 terminal: `TERM` is forwarded after validation, falling back to
 `xterm-256color` when it is absent, `dumb` or invalid; only the allowlisted
 terminal variables (`COLORTERM`, `TERM_PROGRAM`, `TERM_PROGRAM_VERSION`,
@@ -400,6 +507,9 @@ configured default server. Direction is detected automatically:
 Destination paths follow `cp`-style semantics (an existing directory receives
 the source; otherwise the destination is the target path).
 
+When tunnel support is available, prefer `--via tunnel`; if it is not, use the
+direct form. See [Tunnel-first guidance](#tunnel-first-guidance).
+
 | Flag | Default | Meaning |
 |---|---|---|
 | `-j, --parallel N` | `4` | Number of parallel workers |
@@ -423,7 +533,8 @@ Transfer behavior:
   preallocated file (`seek`, default) or per-chunk part files merged with a
   remote `cat` (`split-files`).
 - After transfer, MD5 is verified against the remote file; failed chunks are
-  retried (3 verification rounds by default). `--no-verify` disables this.
+  re-transmitted for up to three rounds by default, then verified again.
+  `--no-verify` disables this.
 - Relay streams through bounded buffers between the two SFTP endpoints; local
   disk is not used. Both sides are resolved and authenticated independently,
   and `-R`/`--skip-hidden` apply to the relayed tree.
@@ -441,15 +552,20 @@ Transfer behavior:
   flags or transfer specs are usage errors (exit 2) before any network access.
 
 ```bash
+# Same-server upload/download (preferred when tunnel prerequisites are met):
+jms sftp --via tunnel ./data.tar.gz web-01@prod:/tmp/data.tar.gz
+jms sftp --via tunnel web-01@prod:/tmp/data.tar.gz ./data.tar.gz
+
+# Cross-server relay via tunnel is untested:
+jms sftp --via tunnel src@one:/data/out.bin dst@two:/backup/out.bin
+
+# Direct mode:
 jms sftp ./data.tar.gz web-01@prod:/tmp/data.tar.gz
 jms sftp web-01@prod:/tmp/data.tar.gz ./data.tar.gz
 jms sftp -R --skip-hidden ./project/ web-01@prod:/tmp/project/
 jms sftp -R -j 8 ./big/ web-01@prod:/data/
 jms sftp --no-verify web-01@prod:/tmp/f ./f
 jms sftp src@one:/data/out.bin dst@two:/backup/out.bin
-jms sftp --via tunnel ./data.tar.gz web-01@prod:/tmp/data.tar.gz
-jms sftp --via tunnel web-01@prod:/tmp/data.tar.gz ./data.tar.gz
-jms sftp --via tunnel src@one:/data/out.bin dst@two:/backup/out.bin
 ```
 
 Limits: cross-server relay has not been live-tested against two real
@@ -510,14 +626,14 @@ MFA prompt, so a configured OTP secret is used automatically and an
 interactive-MFA-only server fails cleanly.
 
 ```bash
-# Upload directory over rsync using the bridge (verified direction):
-rsync -avz -e 'jms ssh-pipe' ./project/ web-01@prod:/data/
-
-# Default configured server alias, matching login's target syntax:
+# Preferred when tunnel prerequisites are met (default alias):
 rsync -avz -e 'jms ssh-pipe --via tunnel' ./project/ web-01:/data/
 
-# Upload through a reused persistent tunnel:
+# Preferred when tunnel prerequisites are met (explicit server alias):
 rsync -avz -e 'jms ssh-pipe --via tunnel' ./project/ web-01@prod:/data/
+
+# Direct upload (verified direction):
+rsync -avz -e 'jms ssh-pipe' ./project/ web-01@prod:/data/
 ```
 
 **Known limitation:** rsync **downloads** over the bridge may hang for files
@@ -538,6 +654,13 @@ The local owner holds one authenticated KoKo SSH connection and one JumpServer
 API session; `exec --via tunnel`, `login --via tunnel`, `sftp --via tunnel`
 and `ssh-pipe --via tunnel` borrow that connection instead of logging in
 again.
+
+**Prefer tunnel mode for `exec`, `login`, `sftp`, and `ssh-pipe` when the
+server and build/helper prerequisites below are met.** If either server
+feature is disabled, tunnel establishment cannot succeed — do not retry it;
+use direct mode. If server support is unknown, make one tunnel-first attempt
+and fall back only when setup fails before the remote operation starts. Never
+replay an already-started command, PTY session, transfer, or rsync stream.
 
 **Prerequisites**
 
@@ -610,8 +733,8 @@ again.
 
 **Status fields**
 
-`tunnel up --json` and `tunnel status --json` use the same object; `tunnel
-status --json` without a target returns an array of all live Go owners.
+`tunnel up --json` and `tunnel status --json` use the same object;
+`tunnel status --json` without a target returns an array of all live Go owners.
 
 | Field | Meaning |
 |---|---|
@@ -632,8 +755,9 @@ status --json` without a target returns an array of all live Go owners.
 
 Status never exposes tokens or cookies. Human output prints daemon
 `protocol=1` and helper `protocol=2`; JSON exposes `protocol_version` and
-`helper_protocol_version` separately. `tunnel status`/`list` do not login,
-open an asset session or reset idle. Human output also has an `operations:`
+`helper_protocol_version` separately. `tunnel status` (with or without a
+target) and `tunnel down` do not log in, open an asset session or reset idle.
+Human output also has an `operations:`
 line showing `pty(logins)`, `exec`, `sftp` and `stdio` cumulative counts
 since the current owner started. Counters increase when an operation starts;
 internal SFTP verification commands do not inflate `exec`, and restarting the
@@ -661,18 +785,17 @@ jms tunnel down --all
 jms exec --via tunnel web-01@prod 'uname -a'
 ```
 
-Real acceptance on the current build covered pre-created/custom helper and
-auto-start (helper installed as `jms` on the asset login `PATH`), tunnel
-`exec` (separate stdout/stderr, remote non-zero exit), raw PTY login
-(`TERM`/`COLORTERM`/truecolor/resize/`Ctrl+]`), rsync upload through
-`ssh-pipe --via tunnel`, SFTP upload/download/same-asset relay, mismatch
-rejection, `--idle-timeout 0` and clean `down`. See
-[TUNNEL_CHECKLIST.md](testdata/acceptance/TUNNEL_CHECKLIST.md) for evidence and
-the NOT RUN list. A final real reverification on clean build `fb69299` re-ran
-readiness/exec/SFTP/fixed-window `stat`/`down` and exercised live
-permission-list revalidation against the real JumpServer. The final reviewed
-tree (`93a46dc`) adds only the helper ready-ordering fix, verified by helper
-stress and race tests (no live rerun was needed).
+Real acceptance spans several revisions, recorded in
+[TUNNEL_CHECKLIST.md](testdata/acceptance/TUNNEL_CHECKLIST.md): TUN-1..TUN-11
+ran on `27f72d4` (pre-created/custom helper and auto-start, tunnel `exec`, raw
+PTY login, rsync upload, SFTP upload/download/same-asset relay, mismatch
+rejection, `--idle-timeout 0`, and clean `down`); TUN-12 re-ran the flow on
+`fb69299`, including live permission-list revalidation; the helper
+ready-ordering fix in `93a46dc` was verified by stress/race tests without a
+live rerun. Later `1.1.0-dev` runs covered cumulative operation counters on
+`2f03fb3` (TUN-13) and host-only `ssh-pipe` default-alias handling, direct and
+via tunnel, on `818e1a6` (TUN-14). See the checklist for evidence and NOT RUN
+items.
 
 ### `jms serve`
 
@@ -872,8 +995,8 @@ alternative secret stores; omitting it uses the OS keyring. `RegisterBackend`
 adds application-specific terminal backends alongside the built-in `ssh` and
 `ws` backends. Diagnostics from the shared engine go through the standard
 `log/slog` default logger, never stdout; install an `slog` handler to capture
-or silence them. See the package documentation (`go doc
-github.com/GCS-ZHN/jms-cli`) for full contracts.
+or silence them. See the package documentation
+(`go doc github.com/GCS-ZHN/jms-cli`) for full contracts.
 
 ## Known limitations
 
@@ -901,32 +1024,28 @@ github.com/GCS-ZHN/jms-cli`) for full contracts.
 - **Tunnel prerequisites and compatibility**: tunnels require KoKo
   `ENABLE_VSCODE_SUPPORT` and `ENABLE_LOCAL_PORT_FORWARD` and a compatible
   `jms` build (tool version + verifiable revision, RPC protocol and
-  capabilities) for the local CLI, local owner and asset helper. Mixed
-  versions and Python owners do not interoperate. The owner checks its own
-  compiled build identity against the requested owner/helper build and RPC
-  protocol before restoring the session, so a swapped daemon binary is
+  capabilities) for the local CLI, local owner and asset helper. If either
+  server feature is disabled, tunnel establishment cannot succeed; use direct
+  mode. Mixed versions and Python owners do not interoperate. The owner checks
+  its own compiled build identity against the requested owner/helper build and
+  RPC protocol before restoring the session, so a swapped daemon binary is
   rejected. The matching helper must be installed on the asset login `PATH`
   as `jms` for auto-start, or the owner must be pre-created with
   `tunnel up --serve-command PATH`. `jms` does not upload helpers or change
   the server. Auto-start was live-tested only with the helper named `jms` on
   the asset login `PATH`.
-- **Tunnel acceptance scope**: real acceptance used one authorized server and
-  asset (`home_server@home`) and covered pre-created helper, auto-start,
-  `exec` reuse (separate stdout/stderr and remote exit code), raw PTY login
-  (`TERM`/`COLORTERM`/truecolor/resize/`Ctrl+]`), rsync upload through
-  `ssh-pipe --via tunnel`, SFTP upload/download/same-asset relay, mismatch
-  rejection, `--idle-timeout 0` and clean `down`. The final real reverification
-  ran on clean build `fb69299` (TUN-12 in
-  [TUNNEL_CHECKLIST.md](testdata/acceptance/TUNNEL_CHECKLIST.md), including
-  live permission-list revalidation of reused `exec`); the final reviewed tree
-  is `93a46dc`, which adds only the helper ready-ordering fix verified by
-  stress/race tests. Earlier `27f72d4` runs remain evidence for that revision.
-  Not live-tested: cross-server relay
-  through tunnels, Linux **local** CLI/desktop terminal behavior, real
-  401/session-expiry transitions, **rejection after a live permission
-  revocation**, natural 30-minute idle expiry, or `down --all` with live
-  Python owners. Local tests cover those code paths but are regression only;
-  see
+- **Tunnel acceptance scope**: initial runs (TUN-1..TUN-11) used `27f72d4`;
+  TUN-12 re-ran the flow on `fb69299`, including live permission-list
+  revalidation; `93a46dc` adds only the helper ready-ordering fix, verified by
+  stress/race tests. Later `1.1.0-dev` runs covered cumulative operation
+  counters on `2f03fb3` (TUN-13) and host-only `ssh-pipe` default-alias
+  handling on `818e1a6` (TUN-14). See
+  [TUNNEL_CHECKLIST.md](testdata/acceptance/TUNNEL_CHECKLIST.md) for the
+  recorded evidence. Not live-tested: cross-server relay through tunnels,
+  Linux **local** CLI/desktop terminal behavior, real 401/session-expiry
+  transitions, **rejection after a live permission revocation**, natural
+  30-minute idle expiry, or `down --all` with live Python owners. Local tests
+  cover those code paths but are regression only; see
   [TUNNEL_CHECKLIST.md](testdata/acceptance/TUNNEL_CHECKLIST.md).
 - **Tunnel SFTP**: the helper runs the asset's trusted system `sftp-server`
   (fixed absolute candidates) or the absolute `--sftp-server` override and
