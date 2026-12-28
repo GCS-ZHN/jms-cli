@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -39,6 +41,16 @@ func tunnelTargetSpec(target Target) string {
 	return target.Asset + "@" + target.Server
 }
 
+// newTunnelUsageID groups all channels of one user-visible CLI operation so
+// the owner counts it once.
+func newTunnelUsageID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return hex.EncodeToString(b[:])
+	}
+	return fmt.Sprintf("fallback-%d-%d", os.Getpid(), time.Now().UnixNano())
+}
+
 func runExecTunnel(
 	ctx context.Context,
 	deps Deps,
@@ -57,7 +69,7 @@ func runExecTunnel(
 	}
 	command := strings.Join(commandArgs, " ")
 	op, err := client.Open(ctx, runtime.OperationSpec{
-		Kind: runtime.OpExec, Command: command, LoginShell: false,
+		Kind: runtime.OpExec, Command: command, LoginShell: false, CountUsage: true,
 	})
 	if err != nil {
 		return fmt.Errorf("open tunnel command on %q: %w", target.Asset, err)
@@ -175,6 +187,7 @@ func runLoginTunnel(ctx context.Context, deps Deps, configPath string, target Ta
 	}
 	cols, rows := console.LocalSize(deps.StdinFile)
 	spec := terminalEnv(os.Environ(), cols, rows)
+	spec.CountUsage = true
 	op, err := client.Open(ctx, spec)
 	if err != nil {
 		return fmt.Errorf("open tunnel terminal for %q: %w", target.Asset, err)
@@ -224,7 +237,7 @@ func (p *tunnelBridgeProcess) Wait() error {
 func relayTunnelSSHPipe(ctx context.Context, client *runtime.Client, command string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	opener := bridge.ProcessOpenerFunc(func(ctx context.Context, remoteCommand string) (bridge.RemoteProcess, error) {
 		op, err := client.Open(ctx, runtime.OperationSpec{
-			Kind: runtime.OpStdio, Command: remoteCommand, LoginShell: false,
+			Kind: runtime.OpStdio, Command: remoteCommand, LoginShell: false, CountUsage: true,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("open tunnel stdio operation: %w", err)

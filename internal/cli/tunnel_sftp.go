@@ -27,6 +27,7 @@ func runSFTPTunnel(
 	splitPolicy transfer.ChunkSplitPolicy,
 ) error {
 	xferOpts := sftpTransferOptions(deps, opts, policy, splitPolicy)
+	usageID := newTunnelUsageID()
 	if relay := parsed.Relay; relay != nil {
 		src, err := findOrStartTunnel(ctx, deps, configPath, tunnelSpec(relay.SrcAsset, relay.SrcServer), tunnelStart{
 			Account: opts.account, ServeCommand: defaultServeCommand,
@@ -42,7 +43,7 @@ func runSFTPTunnel(
 		if err != nil {
 			return fmt.Errorf("relay destination: %w", err)
 		}
-		xferOpts.TransportConnector = &orderedTunnelConnector{clients: []*runtime.Client{src, dst}}
+		xferOpts.TransportConnector = &orderedTunnelConnector{clients: []*runtime.Client{src, dst}, usageID: usageID}
 		summary, err := transfer.Relay(
 			ctx, nil, tunnelAsset(src.Target()), nil, tunnelAsset(dst.Target()),
 			*relay, xferOpts,
@@ -62,7 +63,7 @@ func runSFTPTunnel(
 	if err != nil {
 		return err
 	}
-	xferOpts.TransportConnector = &orderedTunnelConnector{clients: []*runtime.Client{client}}
+	xferOpts.TransportConnector = &orderedTunnelConnector{clients: []*runtime.Client{client}, usageID: usageID}
 	summary, err := transfer.Direct(ctx, nil, tunnelAsset(client.Target()), *spec, xferOpts)
 	if err != nil {
 		return fmt.Errorf("sftp: %w", err)
@@ -93,6 +94,7 @@ type orderedTunnelConnector struct {
 	mu      sync.Mutex
 	clients []*runtime.Client
 	next    int
+	usageID string
 }
 
 func (c *orderedTunnelConnector) DialTransport(ctx context.Context, _ jumpserver.Session, _ jumpserver.Asset) (transfer.RemoteTransport, error) {
@@ -103,14 +105,15 @@ func (c *orderedTunnelConnector) DialTransport(ctx context.Context, _ jumpserver
 	}
 	client := c.clients[c.next]
 	c.next++
-	return &tunnelSFTPTransport{client: client, ops: make(map[*runtime.Operation]struct{})}, nil
+	return &tunnelSFTPTransport{client: client, usageID: c.usageID, ops: make(map[*runtime.Operation]struct{})}, nil
 }
 
 // tunnelSFTPTransport implements transfer.RemoteTransport over one tunnel
 // owner. Each SFTP session and each verification command gets its own RPC
 // channel; the owner's single SSH transport is still reused.
 type tunnelSFTPTransport struct {
-	client *runtime.Client
+	client  *runtime.Client
+	usageID string
 
 	mu     sync.Mutex
 	closed bool
@@ -121,7 +124,9 @@ func (t *tunnelSFTPTransport) NewSFTPClient(ctx context.Context) (*sftp.Client, 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	op, err := t.client.Open(ctx, runtime.OperationSpec{Kind: runtime.OpSFTP})
+	op, err := t.client.Open(ctx, runtime.OperationSpec{
+		Kind: runtime.OpSFTP, CountUsage: true, UsageID: t.usageID,
+	})
 	if err != nil {
 		return nil, err
 	}

@@ -77,7 +77,8 @@ func TestTunnelStatusViewReportsRequiredFields(t *testing.T) {
 			Protocol:  2, ServePID: 5678, ServePort: 40139,
 		},
 		ActiveOps: 2, IdleTimeout: 30 * time.Minute, IdleFor: 90 * time.Second,
-		Capabilities: []string{"exec", "pty"},
+		Capabilities:     []string{"exec", "pty"},
+		OperationsByKind: map[string]uint64{"pty": 3, "exec": 5, "sftp": 2, "stdio": 1},
 	}
 	view := tunnelStatusFor(status)
 	if view.DaemonVersion != "1.1.0" || view.HelperVersion != "1.1.0" {
@@ -94,6 +95,16 @@ func TestTunnelStatusViewReportsRequiredFields(t *testing.T) {
 	}
 	if view.IdleTimeout != "30m" {
 		t.Fatalf("idle timeout = %q", view.IdleTimeout)
+	}
+	if view.PTYCount != 3 || view.ExecCount != 5 || view.SFTPCount != 2 || view.StdioCount != 1 {
+		t.Fatalf("usage fields = %+v", view)
+	}
+	var human strings.Builder
+	if err := printTunnelStatus(&human, status, false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(human.String(), "operations: pty(logins)=3 exec=5 sftp=2 stdio=1") {
+		t.Fatalf("human status missing usage line:\n%s", human.String())
 	}
 }
 

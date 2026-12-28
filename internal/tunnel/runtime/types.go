@@ -237,7 +237,11 @@ type Status struct {
 	Capabilities []string       `json:"capabilities,omitempty"`
 	ActiveOps    int            `json:"active_ops"`
 	ActiveByKind map[string]int `json:"active_by_kind,omitempty"`
-	IdleTimeout  time.Duration  `json:"idle_timeout"`
+	// OperationsByKind holds cumulative high-level operation usage for this
+	// owner since it started. Unlike ActiveByKind, completed operations stay
+	// counted. Keys are operation kinds ("exec", "pty", "sftp", "stdio").
+	OperationsByKind map[string]uint64 `json:"operations_by_kind,omitempty"`
+	IdleTimeout      time.Duration     `json:"idle_timeout"`
 	// IdleDisabled reports that idle expiry is disabled. In that case
 	// IdleTimeout is zero and the owner stays alive until down or signal.
 	IdleDisabled bool `json:"idle_disabled,omitempty"`
@@ -268,10 +272,25 @@ type OperationSpec struct {
 	Cols       int               `json:"cols,omitempty"`
 	Rows       int               `json:"rows,omitempty"`
 	Env        map[string]string `json:"env,omitempty"`
+	// CountUsage marks one request belonging to a user-visible CLI operation
+	// for the owner's cumulative usage counters. Internal helper operations
+	// (for example SFTP verification commands) leave this false.
+	CountUsage bool `json:"count_usage,omitempty"`
+	// UsageID groups several request channels that are one user-visible
+	// operation. A sftp transfer may open multiple SFTP sessions and shares
+	// one ID, so it increments the sftp counter once. Empty IDs count each
+	// operation independently.
+	UsageID string `json:"usage_id,omitempty"`
 }
 
 // validate checks an operation spec before it is sent to a daemon.
 func (s OperationSpec) validate() error {
+	if len(s.UsageID) > 128 {
+		return fmt.Errorf("%w: usage id is too long", ErrUnsupported)
+	}
+	if s.UsageID != "" && !s.CountUsage {
+		return fmt.Errorf("%w: usage id requires count_usage", ErrUnsupported)
+	}
 	switch s.Kind {
 	case OpExec, OpStdio:
 		if strings.TrimSpace(s.Command) == "" {

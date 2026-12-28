@@ -62,15 +62,17 @@ type daemon struct {
 	idleTimeout  time.Duration
 	idleDisabled bool
 
-	mu           sync.Mutex
-	authExpired  bool
-	shuttingDown bool
-	activeOps    int
-	pendingOpens int
-	activeByKind map[OpKind]int
-	lastActivity time.Time
-	verifiedLink LinkInfo
-	shutdownReq  bool
+	mu              sync.Mutex
+	authExpired     bool
+	shuttingDown    bool
+	activeOps       int
+	pendingOpens    int
+	activeByKind    map[OpKind]int
+	operationCounts map[OpKind]uint64
+	usageSeen       map[string]time.Time
+	lastActivity    time.Time
+	verifiedLink    LinkInfo
+	shutdownReq     bool
 
 	// setupMu serializes asset link setup/verification.
 	setupMu sync.Mutex
@@ -226,6 +228,12 @@ func (d *daemon) buildStatus(compatible bool) Status {
 		}
 		st.IdleFor = idle
 	}
+	if len(d.operationCounts) > 0 {
+		st.OperationsByKind = make(map[string]uint64, len(d.operationCounts))
+		for kind, count := range d.operationCounts {
+			st.OperationsByKind[string(kind)] = count
+		}
+	}
 	return st
 }
 
@@ -261,6 +269,47 @@ func (d *daemon) opStarted(kind OpKind) {
 	d.activeByKind[kind]++
 	d.mu.Unlock()
 	d.signalActivity()
+}
+
+// maxTrackedUsageIDs bounds the deduplication set for multi-channel
+// user-visible operations. One CLI transfer normally uses far fewer channels;
+// oldest entries are evicted only after this many distinct operations.
+const maxTrackedUsageIDs = 4096
+
+// recordUsage increments the owner's cumulative usage counter for one
+// user-visible operation. Multiple channels carrying the same non-empty
+// UsageID (for example the base client and worker SFTP sessions of one sftp
+// transfer) count once. Internal operations with CountUsage false never
+// affect these counters.
+func (d *daemon) recordUsage(kind OpKind, count bool, usageID string) {
+	if !count {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if usageID != "" {
+		if _, seen := d.usageSeen[usageID]; seen {
+			return
+		}
+		if d.usageSeen == nil {
+			d.usageSeen = make(map[string]time.Time)
+		}
+		if len(d.usageSeen) >= maxTrackedUsageIDs {
+			var oldestID string
+			var oldest time.Time
+			for id, when := range d.usageSeen {
+				if oldestID == "" || when.Before(oldest) {
+					oldestID, oldest = id, when
+				}
+			}
+			delete(d.usageSeen, oldestID)
+		}
+		d.usageSeen[usageID] = time.Now()
+	}
+	if d.operationCounts == nil {
+		d.operationCounts = make(map[OpKind]uint64)
+	}
+	d.operationCounts[kind]++
 }
 
 // opFinished records a finished business operation, restarts the idle clock
@@ -715,6 +764,7 @@ func (d *daemon) handleOpen(sc *serverConn) {
 	}
 
 	d.opStarted(spec.Kind)
+	d.recordUsage(spec.Kind, spec.CountUsage, spec.UsageID)
 	pending = false
 	d.openPendingFinished()
 	defer d.opFinished(spec.Kind)

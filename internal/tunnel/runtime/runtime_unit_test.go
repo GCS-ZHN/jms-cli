@@ -565,6 +565,20 @@ func TestBuildStatusFields(t *testing.T) {
 	if st.ActiveOps != 0 || st.IdleFor > time.Second {
 		t.Fatalf("after finish: active=%d idle=%v", st.ActiveOps, st.IdleFor)
 	}
+	// Cumulative usage survives completion. Internal operations do not count
+	// and several channels sharing a usage ID count as one CLI operation.
+	d.recordUsage(OpExec, true, "")
+	d.recordUsage(OpExec, true, "")
+	d.recordUsage(OpPTY, true, "")
+	d.recordUsage(OpSFTP, true, "one-transfer")
+	d.recordUsage(OpSFTP, true, "one-transfer")
+	d.recordUsage(OpSFTP, true, "second-transfer")
+	d.recordUsage(OpStdio, true, "")
+	d.recordUsage(OpExec, false, "")
+	st = d.buildStatus(true)
+	if got := st.OperationsByKind; got["exec"] != 2 || got["pty"] != 1 || got["sftp"] != 2 || got["stdio"] != 1 {
+		t.Fatalf("usage counts = %v, want exec=2 pty=1 sftp=2 stdio=1", got)
+	}
 
 	// Helper death: link down, degraded, serve endpoint cleared, last helper
 	// identity and capabilities retained.
