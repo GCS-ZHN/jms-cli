@@ -148,8 +148,10 @@ graph TD
    `ErrAuth`，其余非 2xx 为 `*APIError`（带 status，匹配 `ErrAPI`）。错误文本必须脱敏，
    不包含密码、OTP、Bearer、cookie、token、`enc:v1:` 密文。
    启用认证缓存时，HTTP 401 或明确的认证 403 会先用缓存身份重新取得 Bearer 并重试原请求
-   一次；再次失败才返回原分类的错误。WebSocket 握手仅在明确拒绝会话 cookie 时刷新表单登录并换新 token
-   重试，普通 403、CSRF 和连接 token 错误不触发 cookie 刷新。
+   一次；再次失败才返回原分类的错误。WebSocket 握手仅在明确拒绝会话 cookie 时恢复一次；
+   恢复必须完整重做 API 登录/MFA 和表单登录，再换新 token 重试。表单登录本身也可能要求
+   MFA，单独重提表单只会拿到未认证的 MFA 页 cookie。普通 403、CSRF 和连接 token 错误不
+   触发会话恢复。
 7. **KoKo 快速退出竞态**：远端命令立即以非零状态退出时，KoKo 的上游 stdout/stderr 转发
    是尽力而为，可能全部丢失；退出码可靠。需要输出时让远端在退出前短暂延迟（约 0.3s）
    或重定向；CLI 不替用户改写命令。

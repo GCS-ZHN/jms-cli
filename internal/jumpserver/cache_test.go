@@ -285,21 +285,24 @@ func TestConcurrentColdLoginPerformsOneAuthentication(t *testing.T) {
 	}
 }
 
-func TestRefreshSessionCookieUpdatesCacheWithoutNewBearer(t *testing.T) {
+func TestRefreshSessionReauthenticatesAndAdoptsConcurrentReplacement(t *testing.T) {
 	var mu sync.Mutex
+	apiSequence := 0
 	sessionSequence := 0
-	current := ""
 	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, rec requestRecord) {
 		switch {
 		case rec.method == http.MethodPost && rec.path == authLoginPath:
-			writeJSON(w, http.StatusCreated, map[string]any{"token": testBearer})
+			mu.Lock()
+			apiSequence++
+			token := fmt.Sprintf("bearer-%d", apiSequence)
+			mu.Unlock()
+			writeJSON(w, http.StatusCreated, map[string]any{"token": token})
 		case rec.method == http.MethodGet && rec.path == formLoginPath:
 			setCSRFCookie(w)
 		case rec.method == http.MethodPost && rec.path == formLoginPath:
 			mu.Lock()
 			sessionSequence++
-			current = fmt.Sprintf("session-%d", sessionSequence)
-			sid := current
+			sid := fmt.Sprintf("session-%d", sessionSequence)
 			mu.Unlock()
 			http.SetCookie(w, &http.Cookie{Name: "jms_sessionid", Value: sid, Path: "/"})
 		default:
@@ -317,45 +320,50 @@ func TestRefreshSessionCookieUpdatesCacheWithoutNewBearer(t *testing.T) {
 		t.Fatal(err)
 	}
 	identity := store.Identity("jms-auth-v1", cfg.BaseURL(), cfg.Username, cfg.Password, cfg.OTPSecret)
-	snap, err := store.Load(identity)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Another process refreshed the Bearer while this session still holds the
-	// old one. A cookie refresh must not overwrite that newer value.
-	snap.BearerToken = "bearer-from-other-process"
-	snap.BearerExpiresAt = time.Now().Add(time.Hour)
-	snap.Revision = authcache.NewRevision()
-	if saved, err := store.Save(snap); err != nil || !saved {
-		t.Fatalf("seed concurrent Bearer = %v, %v", saved, err)
-	}
 	old := sess.SessionID()
 	refresher, ok := sess.(*session)
 	if !ok {
 		t.Fatal("Login did not return the concrete cache-capable session")
 	}
-	if err := refresher.RefreshSessionCookie(context.Background(), old); err != nil {
-		t.Fatalf("RefreshSessionCookie: %v", err)
+	if err := refresher.RefreshSession(context.Background(), old); err != nil {
+		t.Fatalf("RefreshSession: %v", err)
 	}
 	if got := sess.SessionID(); got != "session-2" || got == old {
 		t.Fatalf("session cookie after refresh = %q", got)
 	}
-	if got := len(f.requestsTo(http.MethodPost, authLoginPath)); got != 1 {
-		t.Fatalf("cookie refresh acquired a Bearer: API logins = %d", got)
+	if got := len(f.requestsTo(http.MethodPost, authLoginPath)); got != 2 {
+		t.Fatalf("session refresh API logins = %d, want 2 (full reauthentication)", got)
+	}
+	if got := len(f.requestsTo(http.MethodPost, formLoginPath)); got != 2 {
+		t.Fatalf("session refresh form logins = %d, want 2", got)
+	}
+	records := f.records()
+	if len(records) < 3 {
+		t.Fatalf("recorded requests = %d, want refresh sequence", len(records))
+	}
+	tail := records[len(records)-3:]
+	if tail[0].method != http.MethodPost || tail[0].path != authLoginPath ||
+		tail[1].method != http.MethodGet || tail[1].path != formLoginPath ||
+		tail[2].method != http.MethodPost || tail[2].path != formLoginPath {
+		t.Fatalf("refresh order = %s %s, %s %s, %s %s; want API then form",
+			tail[0].method, tail[0].path, tail[1].method, tail[1].path, tail[2].method, tail[2].path)
 	}
 	updated, err := store.Load(identity)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.BearerToken != "bearer-from-other-process" || updated.SessionID != "session-2" {
-		t.Fatalf("cookie refresh overwrote concurrent Bearer: %#v", updated)
+	if updated.BearerToken != "bearer-2" || updated.SessionID != "session-2" {
+		t.Fatalf("refreshed snapshot = %#v", updated)
 	}
 	before := len(f.records())
-	if err := refresher.RefreshSessionCookie(context.Background(), old); err != nil {
-		t.Fatalf("second RefreshSessionCookie: %v", err)
+	if err := refresher.RefreshSession(context.Background(), old); err != nil {
+		t.Fatalf("second RefreshSession: %v", err)
 	}
 	if got := len(f.records()); got != before {
 		t.Fatalf("refresh adopted no cached replacement: requests grew from %d to %d", before, got)
+	}
+	if sess.SessionID() != "session-2" {
+		t.Fatalf("session did not adopt cached replacement: %q", sess.SessionID())
 	}
 }
 

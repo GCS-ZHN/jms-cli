@@ -352,10 +352,10 @@ func open(ctx context.Context, session jumpserver.Session, asset jumpserver.Asse
 		if attempt == 1 {
 			var cookieErr *cookieRejectedError
 			if errors.As(err, &cookieErr) && rejectedCookie != "" {
-				if refresher, ok := session.(jumpserver.CookieRefresher); ok {
-					if refreshErr := refresher.RefreshSessionCookie(ctx, rejectedCookie); refreshErr != nil {
+				if refresher, ok := session.(jumpserver.SessionRefresher); ok {
+					if refreshErr := refresher.RefreshSession(ctx, rejectedCookie); refreshErr != nil {
 						if !errors.Is(refreshErr, jumpserver.ErrSessionCookieRefresh) {
-							return nil, fmt.Errorf("%w: refresh rejected session cookie: %w", ErrConnect, refreshErr)
+							return nil, fmt.Errorf("%w: renew session after rejected cookie: %w", ErrConnect, refreshErr)
 						}
 					}
 				}
@@ -530,7 +530,7 @@ func establish(
 }
 
 // cookieRejectedError marks a handshake rejected specifically because the
-// Django session cookie was not accepted. The caller may refresh that cookie
+// Django session cookie was not accepted. The caller may renew the session
 // once before any terminal command is sent.
 type cookieRejectedError struct {
 	cause error

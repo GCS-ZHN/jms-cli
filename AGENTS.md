@@ -160,7 +160,8 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
 4. **WS 终端**：`/koko/ws/terminal/`（不是 `/koko/ws/token/`），带 session cookie；输出为二进制
    帧、输入文本帧；marker 协议提取输出与远端退出码；应用层 JSON PING 保活（不用 WS opcode
    0x9）；失步/超时/取消后关闭终端；合并 stdout/stderr。握手只有明确拒绝 cookie（不是
-   token、CSRF 或普通权限 403）时才刷新表单登录并换新 token 重试一次。
+   token、CSRF 或普通权限 403）时才完整重认证（先 API/MFA 再表单登录）并换新 token
+   重试一次。表单登录自身可能要求 MFA，不能假设只重提表单即可建立 Web 会话。
 5. **SSH keepalive 30s**；**HTTP 重试**覆盖连接失败/超时与 502/503/504（total=3、backoff
    0.5s）。启用认证缓存时 401 或明确的认证 403 先刷新 Bearer 并重试原请求一次；
    其他非 2xx→`*APIError`，不因认证恢复而重放超时或结果不明的请求。

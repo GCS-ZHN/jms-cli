@@ -225,6 +225,13 @@ calls, and creation of a tunnel owner — authenticate only when the cached part
 is missing, expired, or explicitly rejected by JumpServer. Connection tokens
 and asset sessions are never cached.
 
+If a WebSocket handshake rejects the cached session cookie, the client renews
+the session once before sending any terminal command. Renewal is a full login
+(API and MFA first, then the form login), because on JumpServer deployments
+where the form itself requires MFA a form-only refresh would produce an
+unauthenticated MFA-page cookie. Ordinary 403 permission errors, CSRF errors,
+and connection-token errors do not trigger renewal.
+
 Once a tunnel owner exists, its operations reuse the owner's in-memory API
 session and do not call `Login`; the disk authentication cache is not involved.
 A warm Web cache can therefore also prevent a new platform login when creating
@@ -795,9 +802,12 @@ jms stat --timezone Asia/Shanghai --since '2026-12-27 10:00:00'
 ```
 
 `stat` is a measurement tool, not proof of general tunnel/session behavior:
-tunnel creation itself creates one platform login and one asset shell session;
-reused operations should add none. Use a fixed window around the operations
-you want to measure (see [TUNNEL_CHECKLIST.md](testdata/acceptance/TUNNEL_CHECKLIST.md)).
+tunnel creation always creates one asset shell session, while a platform login
+is recorded only when `Login` actually authenticates. A warm Web cache can
+therefore remove the owner-creation platform login; clear the cache before
+measuring tunnel-only behavior. Reused operations should add neither asset
+sessions nor platform logins. Use a fixed window around the operations you want
+to measure (see [TUNNEL_CHECKLIST.md](testdata/acceptance/TUNNEL_CHECKLIST.md)).
 
 ## Go library
 

@@ -218,11 +218,11 @@ func (s *loginSession) BaseURL() string { return s.inner.BaseURL() }
 // SessionID implements Session.
 func (s *loginSession) SessionID() string { return s.inner.SessionID() }
 
-// RefreshSessionCookie forwards the optional WebSocket cookie-renewal
-// capability without adding it to the public Session interface.
-func (s *loginSession) RefreshSessionCookie(ctx context.Context, rejected string) error {
-	if refresher, ok := s.inner.(jumpserver.CookieRefresher); ok {
-		return refresher.RefreshSessionCookie(ctx, rejected)
+// RefreshSession forwards the optional WebSocket session-renewal capability
+// without adding it to the public Session interface.
+func (s *loginSession) RefreshSession(ctx context.Context, rejectedCookie string) error {
+	if refresher, ok := s.inner.(jumpserver.SessionRefresher); ok {
+		return refresher.RefreshSession(ctx, rejectedCookie)
 	}
 	return jumpserver.ErrSessionCookieRefresh
 }
@@ -269,13 +269,13 @@ func (s internalSession) BaseURL() string { return s.session.BaseURL() }
 // SessionID implements jumpserver.Session.
 func (s internalSession) SessionID() string { return s.session.SessionID() }
 
-// RefreshSessionCookie forwards the optional renewal capability when the
-// public session implementation supplies it.
-func (s internalSession) RefreshSessionCookie(ctx context.Context, rejected string) error {
+// RefreshSession forwards the optional renewal capability when the public
+// session implementation supplies it.
+func (s internalSession) RefreshSession(ctx context.Context, rejectedCookie string) error {
 	if refresher, ok := s.session.(interface {
-		RefreshSessionCookie(context.Context, string) error
+		RefreshSession(context.Context, string) error
 	}); ok {
-		return refresher.RefreshSessionCookie(ctx, rejected)
+		return refresher.RefreshSession(ctx, rejectedCookie)
 	}
 	return jumpserver.ErrSessionCookieRefresh
 }

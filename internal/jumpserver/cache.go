@@ -345,11 +345,13 @@ func (s *session) adoptSnapshotParts(
 	return bearer, cookie
 }
 
-// RefreshSessionCookie renews only the Django form login after a WebSocket
-// handshake rejected the session cookie. It leaves a valid Bearer token
-// untouched. A concurrent process may already have installed a replacement,
-// in which case this session adopts it instead of logging in again.
-func (s *session) RefreshSessionCookie(ctx context.Context, rejected string) error {
+// RefreshSession renews authentication after a WebSocket handshake rejected
+// its session cookie. On servers where the Django form login requires MFA, a
+// form-only refresh yields an unauthenticated MFA-page cookie; the API login
+// and MFA must therefore complete first, just as in a cold Login. A concurrent
+// process may already have installed a replacement, in which case this
+// session adopts it instead of authenticating again.
+func (s *session) RefreshSession(ctx context.Context, rejected string) error {
 	if s.credentials.Username == "" || s.credentials.Password == "" {
 		return ErrSessionCookieRefresh
 	}
@@ -379,6 +381,12 @@ func (s *session) RefreshSessionCookie(ctx context.Context, rejected string) err
 	}
 	s.dropAuthCookies()
 	s.setSessionMaterial("", "", time.Time{})
+	token, err := s.apiLogin(ctx, s.credentials, s.loginOpts, s.deps)
+	if err != nil {
+		return err
+	}
+	s.setBearerToken(token.value, token.expiresAt)
+	s.redactor.add(token.value)
 	if err := s.formLogin(ctx, s.credentials); err != nil {
 		return err
 	}

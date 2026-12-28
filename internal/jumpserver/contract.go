@@ -61,10 +61,13 @@ type LoginOptions struct {
 	AuthCacheDir string
 }
 
-// CookieRefresher is implemented by sessions that can renew the Django form
-// login used by WebSocket without acquiring a new API token. rejected is the
-// jms_sessionid value the server just refused. It is an optional capability:
-// public Session implementations do not have to provide it.
-type CookieRefresher interface {
-	RefreshSessionCookie(ctx context.Context, rejected string) error
+// SessionRefresher is implemented by sessions that can renew authentication
+// after a WebSocket handshake rejected its session cookie. Renewal may need a
+// new API Bearer and MFA before the Django form login can establish a usable
+// Web session, so it is a full reauthentication rather than a cookie-only
+// operation. rejected is the jms_sessionid value the server just refused.
+// This is an optional capability; public Session interfaces need not provide
+// it.
+type SessionRefresher interface {
+	RefreshSession(ctx context.Context, rejectedCookie string) error
 }

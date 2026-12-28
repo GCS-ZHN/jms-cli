@@ -116,7 +116,7 @@ func (f *fakeSession) snapshotTokens() []jumpserver.Token {
 	return append([]jumpserver.Token(nil), f.tokens...)
 }
 
-func (f *fakeSession) RefreshSessionCookie(_ context.Context, rejected string) error {
+func (f *fakeSession) RefreshSession(_ context.Context, rejected string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.refreshCalls++
