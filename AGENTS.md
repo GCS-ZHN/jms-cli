@@ -119,9 +119,12 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   `status`/`down` 的人类输出与 JSON 字段以实际 `--help`/`internal/cli/tunnel.go` 为准；状态
   含 daemon/helper/client 版本+revision、`protocol_version`（本地线协议=1）、
   `helper_protocol_version`（资产 RPC=2）、`compatible`、本地 `pid`、单调 `uptime` 与
-  `uptime_seconds`、资产侧 `serve_pid`/`port`、`active_operations`、`idle_*`、`capabilities`。
+  `uptime_seconds`、资产侧 `serve_pid`/`port`、`active_operations`、`idle_*`、`capabilities`、
+  `pty_count`/`exec_count`/`sftp_count`/`stdio_count`（当前 owner 自启动以来已开始的高层
+  CLI 操作累计数；一次 sftp 传输多通道只计一次，内部 SFTP 验证 exec 不计数，失败取消不回滚）。
   人类输出 daemon 行 protocol=1、helper 行 protocol=2；状态/`down` 不登录、不建资产会话、
-  不重置 idle；不暴露 token/cookie。
+  不重置 idle；不暴露 token/cookie。人类另有
+  `operations: pty(logins)=N exec=N sftp=N stdio=N` 行。
 - `serve`：资产侧 helper（`--listen` 默认 `127.0.0.1:0`、`--protocol` 默认 2、
   `--sftp-server`、`--max-connections` 默认 16；tunnel 启动时传 64）。只接受 loopback；
   stdout 只走 announcement→token prompt→ready 启动协议，先宣告 build/protocol/能力、校验

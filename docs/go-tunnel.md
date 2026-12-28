@@ -189,12 +189,18 @@ KoKo SSH 连接上，以无 PTY 登录 shell 运行匹配版本的 helper，并�
 | `uptime`、`uptime_seconds` | owner 单调时钟 uptime（非墙钟差） |
 | `serve_pid`、`port` | **资产侧** helper PID 与资产 loopback 端口；不是本地监听端口 |
 | `active_operations` | 当前进行中的业务操作数 |
+| `pty_count`、`exec_count`、`sftp_count`、`stdio_count` | 当前 owner 自启动以来已开始的高层 CLI 操作累计数：`login`、`exec`、`sftp`、`ssh-pipe`；与当前活跃数分开，空闲退出/重启后归零 |
 | `idle_timeout`、`idle_disabled`、`idle_for` | idle 配置与当前空闲时长；禁用时 `idle_disabled: true`、`idle_timeout: "never"` |
 | `capabilities` | helper 实际宣布的 RPC 能力列表 |
 
 状态不包含 token、cookie 或密码。`tunnel status`/`list` 不登录、不打开资产会话、不重置
 idle；`tunnel down` 不登录。不同构建的 owner 仍可被状态显示（`compatible: false`），以便
 用匹配构建显式停止；不同本地线协议的 owner 无法查询。
+
+人类输出增加 `operations: pty(logins)=N exec=N sftp=N stdio=N`。计数在高层操作成功开始后
+增加（失败取消不回滚）。一次 `sftp` 传输打开的多个内部 SFTP 会话共享本地 usage ID，只计
+一次；传输引擎内部的 md5/合并/stat 等 exec 命令标记为非 usage，不增加 `exec_count`。
+usage 计数仅为本地诊断数据，不替代 JumpServer `stat` 审计。
 
 ## 6. `jms stat` 审计快照
 

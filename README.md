@@ -618,13 +618,18 @@ status --json` without a target returns an array of all live Go owners.
 | `uptime`, `uptime_seconds` | Monotonic owner uptime |
 | `serve_pid`, `port` | **Asset-side** helper PID and asset loopback port (not a local listener) |
 | `active_operations` | Current business operations |
+| `pty_count`, `exec_count`, `sftp_count`, `stdio_count` | Cumulative user-visible operations started on this owner (`login`, `exec`, `sftp`, `ssh-pipe`); one sftp transfer counts once even if it opens several internal SFTP channels |
 | `idle_timeout`, `idle_disabled`, `idle_for` | Idle policy and current idle time |
 | `capabilities` | Advertised helper capabilities (`exec`, `pty`, `stdio`, `sftp`) |
 
 Status never exposes tokens or cookies. Human output prints daemon
 `protocol=1` and helper `protocol=2`; JSON exposes `protocol_version` and
 `helper_protocol_version` separately. `tunnel status`/`list` do not login,
-open an asset session or reset idle.
+open an asset session or reset idle. Human output also has an `operations:`
+line showing `pty(logins)`, `exec`, `sftp` and `stdio` cumulative counts
+since the current owner started. Counters increase when an operation starts;
+internal SFTP verification commands do not inflate `exec`, and restarting the
+owner starts the counts at zero.
 
 **Terminal and SFTP behavior**
 

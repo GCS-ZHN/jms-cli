@@ -303,8 +303,12 @@ graph TD
   `ssh-pipe --help` 已说明 `--via tunnel` 须在目标前且该路径不读 MFA 提示。
 - **状态**：`tunnelStatusView` 是稳定投影，含 `state`/`link`/`auth`、三方版本+revision、
   `protocol_version`、`helper_protocol_version`、`compatible`、本地 `pid`、单调 `uptime` 与
-  `uptime_seconds`、资产侧 `serve_pid`/`port`、`active_operations`、`idle_*`、`capabilities`。
-  状态无 token/cookie；`tunnel status`/`down` 不登录、不建资产会话、不重置 idle。
+  `uptime_seconds`、资产侧 `serve_pid`/`port`、`active_operations`、`idle_*`、`capabilities`；
+  `pty_count`/`exec_count`/`sftp_count`/`stdio_count` 是当前 owner 生命周期内已开始的高层
+  CLI 操作累计数（人类行 `operations: pty(logins)=… exec=… sftp=… stdio=…`）。sftp 一次传输
+  的多个内部 SFTP 通道共享 usage ID 只计一次，内部 md5/合并 exec 不计入 exec；失败取消后
+  已开始次数不回滚。
+ 状态无 token/cookie；`tunnel status`/`down` 不登录、不建资产会话、不重置 idle。
 - **代码与测试**：`internal/tunnel/rpc`、`helper`、`runtime`、`internal/buildinfo`、
   `internal/jumpserver/{handoff.go,assets.go,errors.go}` 与
   `internal/cli/{tunnel.go,tunnel_ops.go,tunnel_sftp.go,serve.go}`
