@@ -415,9 +415,9 @@ rsync -avz -e 'jms ssh-pipe --via tunnel' ./file web-01@prod:/tmp/file
 ```
 
 An address accepted by JumpServer asset resolution (for example
-`192.168.31.78:/tmp/file`) also works as the host-only target under the default
-alias. The classic `-l` form is generated differently by rsync and keeps its
-explicit `<server>` argument.
+`<asset-address>:/tmp/file`) also works as the host-only target under the
+default alias. The classic `-l` form is generated differently by rsync and
+keeps its explicit `<server>` argument.
 
 jms options (`--config PATH`, `-l <asset>`, `--log-level LEVEL`, `--via tunnel`
 or `--via=tunnel`) are parsed only before the first positional token;

@@ -95,8 +95,8 @@ func TestParseSSHPipeArgs(t *testing.T) {
 		},
 		{
 			name: "openrsync_ip_target_with_via_uses_default_server",
-			args: []string{"--via", "tunnel", "192.168.31.78", "rsync", "--server", "."},
-			want: sshPipeRequest{Asset: "192.168.31.78", Server: "", RemoteCommand: "rsync --server .", Via: "tunnel"},
+			args: []string{"--via", "tunnel", "192.0.2.10", "rsync", "--server", "."},
+			want: sshPipeRequest{Asset: "192.0.2.10", Server: "", RemoteCommand: "rsync --server .", Via: "tunnel"},
 		},
 		{
 			name: "openrsync_last_at_splits",
