@@ -959,7 +959,7 @@ func TestHelpAndUsage(t *testing.T) {
 		h := newHarness(t)
 		code := h.run("ssh-pipe", "--help")
 		h.requireExit(code, 0)
-		for _, want := range []string{"classic rsync", "openrsync", "-l <asset>", "<asset>@<server>"} {
+		for _, want := range []string{"classic rsync", "openrsync", "-l <asset>", "<asset>[@<server>]"} {
 			requireContains(t, "ssh-pipe help", h.out(), want)
 		}
 		if h.errOut() != "" {

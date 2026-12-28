@@ -48,10 +48,14 @@ func newSSHPipeCommand(deps Deps, rootOpts *rootOptions) *cobra.Command {
 		Short: "Stdio bridge used as rsync/scp's -e transport",
 		Long: `Stdio bridge used as rsync/scp's -e transport.
 
-rsync invokes it in one of two forms (target = <asset>@<server>):
+rsync invokes it in one of two forms:
 
   classic rsync:  jms ssh-pipe -l <asset> <server> <remote command...>
-  openrsync:      jms ssh-pipe <asset>@<server> <remote command...>
+  openrsync:      jms ssh-pipe <asset>[@<server>] <remote command...>
+
+In the openrsync form, omitting @<server> uses the configured default
+JumpServer alias, just like "jms login <asset>". The optional @<server> form
+selects another configured alias.
 
 jms options (--config PATH, -l <asset>, --log-level LEVEL) are only parsed
 before the first positional token; everything from the target onward is passed
@@ -80,6 +84,7 @@ after "ssh-pipe".
 
 Examples:
   rsync -avz -e 'jms ssh-pipe' ./local/ my-asset@my-server:/data/
+  rsync -avz -e 'jms ssh-pipe --via tunnel' ./local/ my-asset:/data/
   rsync -avz -e 'jms ssh-pipe --via tunnel' ./local/ my-asset@my-server:/data/
   jms ssh-pipe -l my-asset my-server rsync --server --sender -logDtpre.iLsfx .`,
 		// Remote command arguments carry their own flags (rsync --server ...);
@@ -212,20 +217,30 @@ func parseSSHPipeArgs(args []string, defaultConfigPath string) (sshPipeRequest, 
 		return req, nil
 	}
 
-	// Openrsync form: <asset>@<server> <remote command...>. The last "@"
-	// splits the target; both sides must be non-empty.
+	// Openrsync form: <asset>[@<server>] <remote command...>. The last "@"
+	// splits an explicit server alias; without "@" the asset uses the
+	// configured default server alias, matching login's target syntax.
 	target := positional[0]
-	at := strings.LastIndex(target, "@")
-	if at <= 0 || at == len(target)-1 {
+	if target == "" {
 		return req, usagef(
-			"ssh-pipe: expected '-l <asset> <server> <remote command...>' or '<asset>@<server> <remote command...>' from rsync (got target %q)",
+			"ssh-pipe: expected '-l <asset> <server> <remote command...>' or '<asset>[@<server>] <remote command...>' from rsync (got an empty target)")
+	}
+	at := strings.LastIndex(target, "@")
+	if (at == 0 || at == len(target)-1) && at >= 0 {
+		return req, usagef(
+			"ssh-pipe: expected '-l <asset> <server> <remote command...>' or '<asset>[@<server>] <remote command...>' from rsync (got target %q)",
 			target)
 	}
 	if len(positional) < 2 {
 		return req, usagef("ssh-pipe: no remote command in args")
 	}
-	req.Asset = target[:at]
-	req.Server = target[at+1:]
+	if at < 0 {
+		req.Asset = target
+		req.Server = ""
+	} else {
+		req.Asset = target[:at]
+		req.Server = target[at+1:]
+	}
 	req.RemoteCommand = strings.Join(positional[1:], " ")
 	if req.RemoteCommand == "" {
 		return req, usagef("ssh-pipe: no remote command in args")
