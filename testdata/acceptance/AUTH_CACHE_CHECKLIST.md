@@ -144,6 +144,16 @@ zero asset sessions, zero platform logins, and complete queries.
   `cache status home` then reported no cached state; the next `ls` succeeded
   and recreated one record.
 
+### Authentication logging
+
+With the logging fix in commit `4f13410`, a cold `ls` against an empty isolated
+cache exited 0 and wrote exactly one default-level authentication line:
+`Authenticating to JumpServer server=home api_login=true web_login=true`.
+The next `ls` used the cache, exited 0, and wrote no authentication line at
+all (its stderr was empty). Unit regressions also verify that API and
+WebSocket recovery emit `Reauthenticating JumpServer session` with their
+`reason` and that cache hits emit no authentication event.
+
 ## Not run live
 
 - Revoking/expiring a server session and observing one automatic refresh.
