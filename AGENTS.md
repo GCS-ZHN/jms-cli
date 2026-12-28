@@ -31,6 +31,9 @@
 - `8a36396` 增加当前 owner 的累计操作次数（`pty_count`/`exec_count`/`sftp_count`/
   `stdio_count` 与人类 `operations:` 行）；在 clean `2f03fb3` 构建上以 `1.1.0-dev` 完成
   TUN-13 真机验证，并更新安装为本地 `jms-go` 与资产 `/usr/local/bin/jms` 供手动测试。
+- `f6d4a94` 修复 `ssh-pipe` openrsync 目标省略 `@server` 时错误拒绝的问题（与 login 一致使用
+  默认 alias）；clean `818e1a6` 以 `1.1.0-dev` 完成 TUN-14 直连与 `--via tunnel` 真机验证，
+  并已安装到本机与资产侧供手动测试。
 - Python v0.2.0 源码/测试/工具已从主线移除，只保留在既有标签中作为历史；不要在普通任务里
   恢复或依赖 Python 实现。
 - 迁移记录：`docs/go-p0.md`、`docs/go-p1.md`；tunnel/stat 实现说明：`docs/go-tunnel.md`；
@@ -276,6 +279,8 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   TUN-1..TUN-11 仍作为该 revision 的证据保留。不要把三个提交混为同一提交。
 - `8a36396` 的累计次数功能在 `2f03fb3` 上完成 TUN-13 真机验证；该构建为 `1.1.0-dev`，
   已作为手动测试版本安装到本机和资产侧，仍是未发布改动。
+- `f6d4a94` 的默认 alias 修复在 `818e1a6` 上完成 TUN-14 真机验证并安装为当前 `jms-go` /
+  资产 `/usr/local/bin/jms`。
 - 许可证为位于根目录的 MITNC-1.0（`LicenseRef-MITNC-1.0`）；源码分发和发布归档必须保留
   `LICENSE`，不得删除或改写许可条件。
 - Python 时代的 `scripts/pre-commit`、`scripts/pre-push`、`.flake8`、`skills/` 和
