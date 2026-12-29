@@ -73,14 +73,6 @@ const (
 	// DefaultCols and DefaultRows are used when a pty request omits a size.
 	DefaultCols = 80
 	DefaultRows = 24
-	// stdinWindowBytes is the initial and maximum outstanding stdin byte
-	// credit granted to a flow-controlled client. It bounds helper-side
-	// buffering while letting rsync burst ahead of a slow destination.
-	stdinWindowBytes = 1 << 20
-	// MaxStdinWindow bounds the stdin window a helper may advertise in ACK.
-	// It matches the current helper window; changing it requires a matching
-	// helper build (tunnel participants always share a build).
-	MaxStdinWindow = stdinWindowBytes
 	// MaxDimension is the largest accepted terminal width or height.
 	MaxDimension = 65535
 	// MaxTermLength is the largest accepted TERM value.

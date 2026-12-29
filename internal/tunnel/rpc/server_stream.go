@@ -32,9 +32,10 @@ var (
 // It is byte-bounded rather than frame-bounded: a flow-controlled client may
 // send many small frames (for example interactive keystrokes or small rsync
 // protocol writes), so limiting queued frames would let a compliant client
-// overflow long before it used its byte window. The byte limit equals
-// stdinWindowBytes, which also matches the old 32 x 32KiB frame budget for
-// legacy clients. The half-close marker consumes no buffer space, so a client
+// overflow long before it used its byte window. The byte limit equals the
+// configured handler window (DefaultStdinWindow = 1 MiB by default), which
+// also matches the old 32 x 32KiB frame budget for legacy clients. The
+// half-close marker consumes no buffer space, so a client
 // at its full window can still half-close stdin. The backing buffer is a ring
 // that grows lazily up to the limit and is retained across chunks, so a large
 // stream does not allocate once per 32 KiB frame.
@@ -205,7 +206,7 @@ func newOpState(ctx context.Context, h *Handler, reader *FrameReader, writer *Fr
 		reader:    reader,
 		writer:    writer,
 		cancelCh:  make(chan struct{}),
-		stdinQ:    newStdinQueue(stdinWindowBytes),
+		stdinQ:    newStdinQueue(h.cfg.StdinWindow),
 		stdinStop: make(chan struct{}),
 		stdinFlow: stdinFlow,
 	}
@@ -256,7 +257,7 @@ func (o *opState) sendError(code, message string) {
 // enqueueStdin queues one stdin chunk without blocking the control loop. It
 // returns false when the queue's byte limit would be exceeded. Flow-controlled
 // clients never fill the queue because their outstanding bytes are bounded by
-// stdinWindowBytes and the writer grants credit only after forwarding bytes,
+// the advertised window and the writer grants credit only after forwarding bytes,
 // so the control loop stays responsive to CANCEL, PING and RESIZE. A legacy or
 // noncompliant peer that exceeds the queue is still aborted with
 // stdin_overflow.

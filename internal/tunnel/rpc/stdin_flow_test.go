@@ -10,6 +10,100 @@ import (
 	"time"
 )
 
+// TestParseByteSizeAndStdinWindow verifies human-readable size parsing and the
+// configured stdin-window bounds.
+func TestParseByteSizeAndStdinWindow(t *testing.T) {
+	valid := []struct {
+		in   string
+		want int
+	}{
+		{"32768", 32768},
+		{"32KiB", 32 << 10},
+		{"32KB", 32 << 10},
+		{"512KiB", 512 << 10},
+		{"1MiB", 1 << 20},
+		{"1mib", 1 << 20},
+		{"2M", 2 << 20},
+		{"4MiB", 4 << 20},
+		{"64MiB", 64 << 20},
+		{" 1 MiB ", 1 << 20},
+	}
+	for _, tc := range valid {
+		got, err := ParseStdinWindow(tc.in)
+		if err != nil {
+			t.Errorf("ParseStdinWindow(%q): %v", tc.in, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("ParseStdinWindow(%q) = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+	invalid := []string{"", "0", "1", "31KiB", "65MiB", "1GiB", "-1", "+1", "1.5MiB", "abc", "1XiB", "1MiBB"}
+	for _, in := range invalid {
+		if _, err := ParseStdinWindow(in); err == nil {
+			t.Errorf("ParseStdinWindow(%q) accepted invalid value", in)
+		}
+	}
+}
+
+// TestServerStdinWindowNegotiation verifies the handler advertises its
+// configured window and rejects out-of-range configuration.
+func TestServerStdinWindowNegotiation(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		config int
+		want   int
+	}{
+		{name: "default", config: 0, want: DefaultStdinWindow},
+		{name: "configured", config: 2 << 20, want: 2 << 20},
+		{name: "minimum", config: MinStdinWindow, want: MinStdinWindow},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newRawPair(t, func(cfg *ServerConfig) { cfg.StdinWindow = tc.config })
+			if err := p.clientConn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatalf("set deadline: %v", err)
+			}
+			login := false
+			writeHello(t, p.clientConn, helloPayload(t, helloMetadata{
+				Protocol:         ProtocolVersion,
+				Token:            testToken,
+				Op:               OpStdio,
+				Command:          "cat",
+				LoginShell:       &login,
+				StdinFlowControl: true,
+			}))
+			r := NewFrameReader(p.clientConn)
+			typ, payload, err := r.ReadFrame()
+			if err != nil {
+				t.Fatalf("read ACK: %v", err)
+			}
+			if typ != FrameAck {
+				t.Fatalf("frame type = %s, want ack", frameTypeName(typ))
+			}
+			var ack ackMetadata
+			if err := decodeJSONObject(payload, &ack); err != nil {
+				t.Fatalf("decode ACK: %v", err)
+			}
+			if ack.StdinWindow != tc.want {
+				t.Fatalf("ACK stdin_window = %d, want %d", ack.StdinWindow, tc.want)
+			}
+		})
+	}
+	for _, bad := range []int{MinStdinWindow - 1, MaxStdinWindow + 1, -1} {
+		cfg := ServerConfig{
+			Token:            testToken,
+			Build:            testBuild,
+			Shell:            "/bin/sh",
+			TerminateGrace:   500 * time.Millisecond,
+			HandshakeTimeout: 2 * time.Second,
+			StdinWindow:      bad,
+		}
+		if _, err := NewHandler(cfg); err == nil {
+			t.Errorf("NewHandler accepted stdin window %d", bad)
+		}
+	}
+}
+
 // TestStdinQueueByteBoundedAndWraps verifies the helper's byte-bounded ring
 // queue across wraparound, the byte limit, and the half-close marker.
 func TestStdinQueueByteBoundedAndWraps(t *testing.T) {

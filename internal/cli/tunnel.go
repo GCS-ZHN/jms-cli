@@ -40,6 +40,7 @@ type tunnelOptions struct {
 	all          bool
 	serveCommand string
 	sftpServer   string
+	stdinWindow  string
 	idleTimeout  time.Duration
 }
 
@@ -49,6 +50,7 @@ type tunnelStart struct {
 	Protocol     string
 	ServeCommand string
 	SFTPPath     string
+	StdinWindow  int
 	Required     []string
 	IdleTimeout  time.Duration
 	DisableIdle  bool
@@ -99,15 +101,19 @@ func serverIdentity(server config.Server) runtime.ServerIdentity {
 // helperConfig builds the command and expected identity for the asset helper.
 // The build must match this binary exactly; protocol version is checked
 // separately by the runtime/helper startup handshake.
-func helperConfig(serveCommand, sftpServer string, required []string) runtime.HelperConfig {
+func helperConfig(serveCommand, sftpServer string, required []string, stdinWindow int) runtime.HelperConfig {
 	if strings.TrimSpace(serveCommand) == "" {
 		serveCommand = defaultServeCommand
+	}
+	if stdinWindow == 0 {
+		stdinWindow = rpc.DefaultStdinWindow
 	}
 	args := []string{
 		"serve",
 		"--listen", "127.0.0.1:0",
 		"--protocol", strconv.Itoa(rpc.ProtocolVersion),
 		"--max-connections", strconv.Itoa(tunnelHelperMaxConnections),
+		"--stdin-window", strconv.Itoa(stdinWindow),
 	}
 	if sftpServer != "" {
 		args = append(args, "--sftp-server", sftpServer)
@@ -202,7 +208,7 @@ func findOrStartTunnel(
 		},
 		SessionState: state,
 		BuildInfo:    manager.BuildInfo,
-		Helper:       helperConfig(start.ServeCommand, start.SFTPPath, start.Required),
+		Helper:       helperConfig(start.ServeCommand, start.SFTPPath, start.Required, start.StdinWindow),
 		IdleTimeout:  start.IdleTimeout,
 		DisableIdle:  start.DisableIdle,
 	}
@@ -245,11 +251,16 @@ func newTunnelUpCommand(deps Deps, rootOpts *rootOptions) *cobra.Command {
 		Short: "Establish or reuse a persistent tunnel to an asset",
 		Args:  exactlyOneTunnelTarget("tunnel up"),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			window, err := rpc.ParseStdinWindow(opts.stdinWindow)
+			if err != nil {
+				return usagef("invalid --stdin-window: %v", err)
+			}
 			client, err := findOrStartTunnel(cmd.Context(), deps, rootOpts.configPath, args[0], tunnelStart{
 				Account:      opts.account,
 				Protocol:     opts.protocol,
 				ServeCommand: opts.serveCommand,
 				SFTPPath:     opts.sftpServer,
+				StdinWindow:  window,
 				Required:     rpc.Capabilities(),
 				IdleTimeout:  opts.idleTimeout,
 				DisableIdle:  opts.idleTimeout == 0,
@@ -271,6 +282,8 @@ func newTunnelUpCommand(deps Deps, rootOpts *rootOptions) *cobra.Command {
 		"asset-side jms executable used as the tunnel helper")
 	cmd.Flags().StringVar(&opts.sftpServer, "sftp-server", "",
 		"absolute sftp-server path on the asset (default: trusted system paths)")
+	cmd.Flags().StringVar(&opts.stdinWindow, "stdin-window", "1MiB",
+		"helper stdin byte-credit window (e.g. 512KiB, 4MiB; 32KiB..64MiB)")
 	cmd.Flags().DurationVar(&opts.idleTimeout, "idle-timeout", runtime.DefaultIdleTimeout,
 		"retire after this much idle time; 0 means never")
 	cmd.Flags().BoolVar(&opts.jsonOut, "json", false, "emit status as JSON")

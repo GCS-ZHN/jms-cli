@@ -263,7 +263,9 @@ graph TD
 - **前置条件**：KoKo 需启用 `ENABLE_VSCODE_SUPPORT` 与 `ENABLE_LOCAL_PORT_FORWARD`。
   `jms` 不自动上传 helper、不修改服务端配置；相同构建的 helper 需以 `jms` 名称安装到资产
   登录 `PATH`（自动启动），或由 `tunnel up --serve-command PATH [--sftp-server ABS]`
-  预创建 owner。`exec`/`login`/`sftp`/`ssh-pipe` 的 `--via tunnel` 没有 `--serve-command`；
+  预创建 owner；`--stdin-window SIZE`（默认 `1MiB`、范围 `32KiB`..`64MiB`）可调整
+  helper RPC stdin credit 窗口，仅创建 owner 时生效。`exec`/`login`/`sftp`/`ssh-pipe` 的
+  `--via tunnel` 没有 `--serve-command`；
   自定义 helper 路径必须先用 `tunnel up` 建 owner。
 - **创建与复用**：仅创建 owner 时前台调用 `Login`（可能认证/MFA；`ssh-pipe --via tunnel`
   不弹 MFA 提示，只用已配置 OTP）；默认 Web 认证缓存可在暖状态省去这次认证。CLI 用
@@ -315,6 +317,9 @@ graph TD
   上传因此由 `stdin_overflow` 中止改为端到端背压（离线回归见
   `internal/tunnel/rpc/stdin_backpressure_test.go`、`stdin_flow_test.go` 与
   `internal/tunnel/runtime/stdin_relay_test.go`；真机 NFS 验收仍待单独执行）。
+  调优参数：`tunnel up --stdin-window SIZE` / `serve --stdin-window SIZE` 设置 helper
+  RPC 字节信用窗口（默认 `1MiB`，`32KiB`..`64MiB`，支持 `KiB`/`MiB` 后缀）；队列上限与
+  该窗口一致，客户端接受 ACK 窗口直到硬上限。runtime 本地 CLI↔owner 窗口仍为 `256KiB`。
 - **CLI `--via`**：仅接受 `tunnel`；`exec`/`login` 不允许与显式 `-b/--backend` 组合（exit 2）；
   `ssh-pipe` 的 `--via` 只在第一个位置参数前解析，且不注入 MFA stdin 提示。`exec --via tunnel`
   保持独立流/退出码与不重放；`login --via tunnel` 捕获本次真实 PTY 的 `TERM`（缺失/`dumb`/

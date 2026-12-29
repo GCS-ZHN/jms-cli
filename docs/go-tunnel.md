@@ -96,7 +96,10 @@ KoKo SSH 连接上，以无 PTY 登录 shell 运行匹配版本的 helper，并�
   或等其 idle 退出。
 - **helper 启动**：`tunnel up` 默认在资产登录 `PATH` 中查找名为 `jms` 的可执行文件并运行
   `jms serve ...`；可用 `--serve-command PATH` 指定其他资产侧路径/命令，用
-  `--sftp-server ABS_PATH` 指定绝对 sftp-server 路径。`exec`/`login`/`sftp`/`ssh-pipe` 的
+  `--sftp-server ABS_PATH` 指定绝对 sftp-server 路径，用 `--stdin-window SIZE` 调整
+  helper RPC stdin 字节信用窗口（默认 `1MiB`，范围 `32KiB`..`64MiB`，支持
+  `512KiB`/`4MiB` 等二进制后缀；创建 owner 时生效，已存在 owner 需先 `down` 再以新参数
+  `up`）。`exec`/`login`/`sftp`/`ssh-pipe` 的
   `--via tunnel` 没有 `--serve-command`，所以**自动启动**只适用于 helper 已以 `jms` 名称
   安装在资产登录 `PATH` 的情况；否则需先 `tunnel up --serve-command PATH` 预创建 owner。
   helper 参数由 owner 生成，不来自用户输入以外的 RPC 客户端。
@@ -109,7 +112,7 @@ KoKo SSH 连接上，以无 PTY 登录 shell 运行匹配版本的 helper，并�
 
 `jms serve` 是 `jms` 二进制中的资产侧 helper 命令（`--listen` 默认 `127.0.0.1:0`，
 `--protocol` 默认 2，`--max-connections` 默认 16，`tunnel` 启动时传入 64，`--sftp-server`
-可选绝对路径）。它不是通用网络服务：
+可选绝对路径，`--stdin-window` 默认 `1MiB`、范围 `32KiB`..`64MiB`）。它不是通用网络服务：
 
 - 只接受显式 loopback 监听地址（`127/8`、`::1` 或 `localhost`），非 loopback 在绑定前
   拒绝；绑定后报告实际 PID/端口。

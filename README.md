@@ -677,7 +677,7 @@ replay an already-started command, PTY session, transfer, or rsync stream.
   version and revision.
 - Install the matching `jms` release on the asset's login `PATH` as `jms` for
   automatic helper start, **or** pre-create the owner with
-  `jms tunnel up --serve-command PATH [--sftp-server ABS_PATH]`. The other
+  `jms tunnel up --serve-command PATH [--sftp-server ABS_PATH] [--stdin-window SIZE]`. The other
   `--via tunnel` commands have no `--serve-command` flag. `jms` does not upload
   a helper automatically or change server configuration.
 
@@ -689,6 +689,7 @@ replay an already-started command, PTY session, transfer, or rsync stream.
 | `--protocol PROTO` | — | Protocol override; must resolve to `ssh` |
 | `--serve-command PATH` | `jms` | Asset-side `jms` executable used as the helper |
 | `--sftp-server ABS_PATH` | — | Absolute asset `sftp-server` path; default probes trusted system paths |
+| `--stdin-window SIZE` | `1MiB` | Helper RPC stdin byte-credit window (`32KiB`..`64MiB`; accepts `KiB`/`MiB` suffixes) |
 | `--idle-timeout DURATION` | `30m` | Retire the owner after this much idle time; `0` means never |
 | `--json` | off | Emit status as JSON |
 
@@ -801,7 +802,7 @@ items.
 ### `jms serve`
 
 ```bash
-jms serve [--listen 127.0.0.1:0] [--protocol 2] [--sftp-server ABS_PATH] [--max-connections 16]
+jms serve [--listen 127.0.0.1:0] [--protocol 2] [--sftp-server ABS_PATH] [--stdin-window 1MiB] [--max-connections 16]
 ```
 
 Asset-side helper used by `jms tunnel`. It is started automatically inside a
@@ -814,8 +815,8 @@ Stdout is reserved for this startup handshake; diagnostics go to stderr. It
 exits when its stdin (the tunnel shell) closes or the context is cancelled,
 cancelling active sessions and process groups. The client, owner and helper
 must come from compatible builds. The tunnel owner invokes it with
-`--listen 127.0.0.1:0 --protocol 2 --max-connections 64` (and
-`--sftp-server ABS_PATH` when configured).
+`--listen 127.0.0.1:0 --protocol 2 --max-connections 64` (plus
+`--sftp-server ABS_PATH` and `--stdin-window` when configured).
 
 ### `jms stat`
 

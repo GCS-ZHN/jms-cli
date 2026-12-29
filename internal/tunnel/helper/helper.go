@@ -58,6 +58,10 @@ type Config struct {
 	// absolute path. Empty probes rpc.DefaultSFTPCandidates. It is never taken
 	// from the RPC client and never resolved through PATH or a shell.
 	SFTPPath string
+	// StdinWindow is the helper stdin byte-credit window in bytes. Zero
+	// selects rpc.DefaultStdinWindow (1 MiB); valid explicit values are
+	// rpc.MinStdinWindow..rpc.MaxStdinWindow.
+	StdinWindow int
 	// MaxConnections is the maximum number of concurrent RPC connections.
 	// Zero selects DefaultMaxConnections; extra connections are closed
 	// immediately after accept.
@@ -166,6 +170,12 @@ func NewServer(cfg Config) (*Server, error) {
 	}
 	if cfg.SFTPPath != "" && !filepath.IsAbs(cfg.SFTPPath) {
 		return nil, errors.New("helper: sftp-server override must be an absolute path")
+	}
+	if cfg.StdinWindow == 0 {
+		cfg.StdinWindow = rpc.DefaultStdinWindow
+	}
+	if err := rpc.ValidateStdinWindow(cfg.StdinWindow); err != nil {
+		return nil, fmt.Errorf("helper: %w", err)
 	}
 	if cfg.MaxConnections == 0 {
 		cfg.MaxConnections = DefaultMaxConnections
@@ -509,6 +519,7 @@ func (s *Server) Run(ctx context.Context) error {
 		Protocol:          s.cfg.Protocol,
 		Shell:             s.cfg.Shell,
 		SFTPPath:          s.cfg.SFTPPath,
+		StdinWindow:       s.cfg.StdinWindow,
 		TerminateGrace:    s.cfg.TerminateGrace,
 		HandshakeTimeout:  s.cfg.HandshakeTimeout,
 		ShutdownRequested: func() { s.requestStop(nil) },

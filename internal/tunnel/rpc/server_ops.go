@@ -121,9 +121,9 @@ func (h *Handler) runPipedCommand(
 // stdinFlowWindow returns the initial stdin byte credit advertised in ACK. It
 // is nonzero only when the operation accepts stdin and the client opted into
 // flow control; peers that did not opt in keep the legacy behavior.
-func stdinFlowWindow(hello *helloMetadata, allowStdin bool) int {
+func stdinFlowWindow(hello *helloMetadata, allowStdin bool, stdinWindow int) int {
 	if allowStdin && hello != nil && hello.StdinFlowControl {
-		return stdinWindowBytes
+		return stdinWindow
 	}
 	return 0
 }
@@ -154,7 +154,7 @@ func (h *Handler) serveStdio(ctx context.Context, reader *FrameReader, writer *F
 		_ = writeErrorFrame(writer, ErrorCodeBadRequest, err.Error())
 		return err
 	}
-	return h.runPipedCommand(ctx, reader, writer, newShellCommand(h, hello.Command, login), true, stdinFlowWindow(hello, true), ErrorCodeExecFailed, "cannot start command")
+	return h.runPipedCommand(ctx, reader, writer, newShellCommand(h, hello.Command, login), true, stdinFlowWindow(hello, true, h.cfg.StdinWindow), ErrorCodeExecFailed, "cannot start command")
 }
 
 // serveSFTP starts a trusted system sftp-server directly (no shell, no PATH
@@ -169,7 +169,7 @@ func (h *Handler) serveSFTP(ctx context.Context, reader *FrameReader, writer *Fr
 	cmd := exec.Command(path)
 	cmd.Env = os.Environ()
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	return h.runPipedCommand(ctx, reader, writer, cmd, true, stdinFlowWindow(hello, true), ErrorCodeSFTPUnavailable, "cannot start sftp-server")
+	return h.runPipedCommand(ctx, reader, writer, cmd, true, stdinFlowWindow(hello, true, h.cfg.StdinWindow), ErrorCodeSFTPUnavailable, "cannot start sftp-server")
 }
 
 // servePTY allocates a real pty, starts the user's login shell as a session
@@ -215,7 +215,7 @@ func (h *Handler) servePTY(ctx context.Context, reader *FrameReader, writer *Fra
 		_ = writeErrorFrame(writer, ErrorCodePTYFailed, "cannot start login shell: "+err.Error())
 		return err
 	}
-	stdinWindow := stdinFlowWindow(hello, true)
+	stdinWindow := stdinFlowWindow(hello, true, h.cfg.StdinWindow)
 	o := newOpState(ctx, h, reader, writer, stdinWindow > 0)
 	if err := o.h.sendAck(o.writer, stdinWindow); err != nil {
 		proc.terminate(h.cfg.TerminateGrace)

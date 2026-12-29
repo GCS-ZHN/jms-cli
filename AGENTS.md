@@ -123,7 +123,8 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   可验证的源码 revision（`buildinfo`）；裸 `dev` 无 revision 不能建立 tunnel。
 - `tunnel`：`up [flags] <asset>[@<server>]`、`status [target]`、`down [--all] [target]`；`up`
   的 flag 为 `--account`、`--protocol`（须解析为 ssh）、`--serve-command`（默认 `jms`）、
-  `--sftp-server`（绝对路径）、`--idle-timeout`（默认 30m，0=永不过期）、`--json`；`status`
+  `--sftp-server`（绝对路径）、`--stdin-window`（默认 1MiB，32KiB..64MiB）、`--idle-timeout`
+  （默认 30m，0=永不过期）、`--json`；`status`
   为 `--account`/`--protocol`/`--json`；`down` 为 `--all`/`--account`/`--protocol`。`up`/
   `status`/`down` 的人类输出与 JSON 字段以实际 `--help`/`internal/cli/tunnel.go` 为准；状态
   含 daemon/helper/client 版本+revision、`protocol_version`（本地线协议=1）、
@@ -135,7 +136,7 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   不重置 idle；不暴露 token/cookie。人类另有
   `operations: pty(logins)=N exec=N sftp=N stdio=N` 行。
 - `serve`：资产侧 helper（`--listen` 默认 `127.0.0.1:0`、`--protocol` 默认 2、
-  `--sftp-server`、`--max-connections` 默认 16；tunnel 启动时传 64）。只接受 loopback；
+  `--sftp-server`、`--stdin-window` 默认 1MiB、`--max-connections` 默认 16；tunnel 启动时传 64）。只接受 loopback；
   stdout 只走 announcement→token prompt→ready 启动协议，先宣告 build/protocol/能力、校验
   通过后才接收私有 token；退出时清理活跃 session/进程组。正常由 owner 启动，不是通用服务。
 - `stat`：`stat [server]`（可带或不带 `@`）；flag `--since`/`--until`/`--timezone`

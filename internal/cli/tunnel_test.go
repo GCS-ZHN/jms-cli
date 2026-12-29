@@ -128,3 +128,21 @@ func TestSSHPipeParserAcceptsViaBeforeTarget(t *testing.T) {
 		t.Fatal("missing --via value accepted")
 	}
 }
+
+func TestHelperConfigPassesStdinWindow(t *testing.T) {
+	cfg := helperConfig("jms", "", []string{"stdio"}, 4<<20)
+	want := []string{"serve", "--stdin-window", "4194304"}
+	joined := strings.Join(cfg.Args, " ")
+	for _, token := range want {
+		if !strings.Contains(joined, token) {
+			t.Errorf("helper args %q missing %q", joined, token)
+		}
+	}
+	if idx := strings.Index(joined, "--stdin-window 4194304"); idx < 0 {
+		t.Fatalf("helper args %q missing --stdin-window 4194304", joined)
+	}
+	def := helperConfig("jms", "", []string{"stdio"}, 0)
+	if !strings.Contains(strings.Join(def.Args, " "), "--stdin-window 1048576") {
+		t.Fatalf("default helper args %q missing default --stdin-window", strings.Join(def.Args, " "))
+	}
+}

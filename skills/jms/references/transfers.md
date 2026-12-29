@@ -151,6 +151,14 @@ files larger than about 4 KB because of a KoKo half-close issue (stdin EOF
 tears down the channel). Only rsync uploads are supported/verified. Use
 `jms sftp` for downloads, including through a tunnel.
 
+**Slow destinations (tunnel upload):** current builds negotiate byte-credit
+stdin backpressure between owner and helper, so a slow destination (NFS, many
+small files, default incremental recursion) backpressures rsync instead of
+aborting with `stdin_overflow`. Tune the helper RPC window at owner creation:
+`jms tunnel up --stdin-window 4MiB <target>` (default `1MiB`, range
+`32KiB`..`64MiB`); down/re-up an existing owner to change it. On older builds
+(v1.1.0 and earlier) `rsync --no-inc-recursive` is only an interim workaround.
+
 Examples:
 
 ```bash

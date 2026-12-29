@@ -463,12 +463,14 @@ credit 都保留，正确性由 helper RPC credit 补全，而不是靠增大 ru
 - **legacy 队列上界**：不协商 credit 的 peer 仍受同一个 1 MiB 字节队列限制（不按帧数
   放大）；队列是 `[]byte` 缓冲，另有每轮最多 32 KiB 的写入临时缓冲与切片开销。相对基线
   “32 帧、每帧最大 1 MiB（极端理论上 32 MiB）”，该上界反而收紧了。
-- **后续调优（可选，非本次正确性必需）**：可评估 `jms serve` 的 `--stdin-window` 或
-  环境变量（以及独立于 runtime 的 256 KiB 窗口调优），但：
-  - 只在完成真实慢 NFS 与高 RTT 基准后决定默认值和是否暴露；
-  - 旋钮只影响吞吐/内存权衡，不影响协议正确性；
-  - 要明确它属于哪一跳（helper RPC 窗口与 runtime 本地窗口是两个量），避免同时新增两个
-    互相混淆的开关。当前最小修复不带新 CLI flag/env。
+- **已保留的调优参数**：`jms tunnel up --stdin-window SIZE` 与
+  `jms serve --stdin-window SIZE`（默认 `1MiB`，可选 `32KiB`..`64MiB`，支持
+  `512KiB`/`4MiB` 等二进制后缀；值非法为用法错误）。它只调整 helper RPC 字节信用窗口
+  与 helper 队列上限，创建 owner 时生效，已存在 owner 需先 `down` 再用新参数 `up`；
+  runtime 本地 CLI↔owner 的 256KiB 窗口仍是独立量，不新增第二个混淆开关。窗口调大只
+  影响每活动操作的 helper 内存/突发容忍度，不改变正确性；默认值保持 1MiB，后续仍可基于
+  真机高延迟/慢 NFS 基准决定是否调整默认值。客户端 ACK 接受上限 `MaxStdinWindow=64MiB`
+  与默认值拆分，调大窗口不会被旧 1MiB 校验拒绝。
 
 ### 5.4 诊断与错误处理
 
@@ -529,13 +531,14 @@ issue 的首版建议是让 `enqueueStdin` 在 `select` 中等待 `cancelCh`。�
 | 文件 | 变更（符号/主题） |
 |---|---|
 | `internal/tunnel/rpc/frame.go` | 新增 `FrameStdinWindow`（14）、`FrameStdinClosed`（15）、类型校验与名称 |
-| `internal/tunnel/rpc/protocol.go` | `helloMetadata.StdinFlowControl`、`ackMetadata.StdinWindow`、窗口帧 payload、`ErrStdinClosed`、窗口上限常量与校验 |
+| `internal/tunnel/rpc/protocol.go`、`stdin_window.go` | `helloMetadata.StdinFlowControl`、`ackMetadata.StdinWindow`、窗口帧 payload、`ErrStdinClosed`、默认/最小/最大窗口常量、`ParseByteSize`/`ParseStdinWindow`/`ValidateStdinWindow` |
 | `internal/tunnel/rpc/client.go` | `OpenStdio`/`OpenPTY`/`OpenSFTP` 请求流控并把 ACK 窗口传给会话；校验 ACK 窗口 |
-| `internal/tunnel/rpc/server.go`、`server_ops.go` | 按操作和协商结果在 ACK 中返回初始窗口；传递是否启用流控 |
+| `internal/tunnel/rpc/server.go`、`server_ops.go` | `ServerConfig.StdinWindow`（默认 1MiB，校验范围）；按操作和协商结果在 ACK 中返回初始窗口；传递是否启用流控 |
 | `internal/tunnel/rpc/server_stream.go` | 1 MiB 窗口与字节有界 `stdinQueue`、`stdinWriter` 写成功后的 credit 归还、`FrameStdinClosed`、EXIT 前停止/等待 stdin writer；保持非阻塞 `controlLoop` |
 | `internal/tunnel/rpc/session.go` | `sessionBase` credit 记账、等待/唤醒、关闭唤醒、`stdinWriteMu` 写序、窗口/关闭帧解析与校验 |
 | `internal/tunnel/rpc/session_stdio.go`、`session_pty.go`、`session_sftp.go` | 构造时接收窗口；pump 处理 `FrameStdinWindow`/`FrameStdinClosed`；`CloseWrite` 通过 sessionBase 串行化；finish 先标记关闭再通知 done |
 | `internal/tunnel/runtime/server.go`、`frame.go` | daemon 的 stdin relay 也改为按字节有界队列（256 KiB 上限），避免小帧占满槽位阻塞本地控制帧读取；按实际写入字节归还 runtime credit，处理 partial write |
+| `internal/tunnel/helper/helper.go`、`internal/cli/serve.go`、`internal/cli/tunnel.go` | helper `Config.StdinWindow` / `--stdin-window`；`tunnel up --stdin-window` 解析并传给 helper；`--stdin-window` 不改变 status schema |
 | `internal/tunnel/rpc/stdin_backpressure_test.go` | 慢消费者（3 MiB / 4096 次 1 字节写）与取消回归（见 §3.1） |
 | `internal/tunnel/rpc/stdin_flow_test.go` | 写序、远端关闭 stdin、legacy 协商/退回、非法 ACK 窗口等协议边界测试 |
 
