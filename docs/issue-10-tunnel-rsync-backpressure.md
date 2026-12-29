@@ -11,10 +11,14 @@
 > 了当前离线复跑结果）。
 >
 > **证据边界**：§3.1 的离线 baseline 复现已在本环境实际运行；修复实现落地后，当前离线
-> 工作树复跑复现测试均通过。本环境没有配置 `JMS_TEST_*` 真机凭据（`JMS_E2E`、
-> `JMS_TEST_HOST/USERNAME/PASSWORD/OTP/ASSET` 均未设置），因此真实 JumpServer/NFS 的
-> 复现与全部真机验收项均为 **NOT RUN / BLOCKED**。`internal/tunnel/...` 下的包级测试是
-> 离线回归，**不是验收证据**，不能据此声称真机通过。
+> 工作树复跑复现测试均通过。随后在 2026-12-29 使用本机已配置的真实 JumpServer
+> （server `home` / 资产 `home_server`，KoKo tunnel 可用）完成真机复现与修复验证，
+> 记录见 [TUNNEL_CHECKLIST.md](../testdata/acceptance/TUNNEL_CHECKLIST.md) 的 **TUN-15**：
+> 基线 `9fa1da1` 在真实 KoKo tunnel + 真实 rsync 的慢消费者场景下复现
+> `stdin_overflow`（exit 10，0 文件落地）；修复构建 `b3e4d79` 在同一场景、默认增量递归
+> 大树和 `--stdin-window 4MiB` 下均 exit 0 且哈希一致。资产只有本地 ext4，**没有 NFS**，
+> 因此真实 NFS v3、68GB/152k 文件完整树与吞吐/内存基准仍为 **NOT RUN**；离线包级测试仍
+> 只是回归，不替代 NFS/全规模验收。
 
 ## 1. 摘要
 
@@ -188,14 +192,24 @@ Wait=({Code:0 Signal:0}, rpc: helper error (stdin_overflow): stdin queue is full
 `ok github.com/GCS-ZHN/jms-cli/internal/tunnel/rpc 2.152s`。该结果来自离线包测试，**不是**
 §6.2 的真机验收证据；修复提交若继续修改测试/实现，应在最终提交上重跑。
 
-### 3.2 真实 JumpServer/NFS 复现
+### 3.2 真实 JumpServer 复现（2026-12-29，TUN-15）
 
-**状态：NOT RUN / BLOCKED。** 本环境没有真实 JumpServer/KoKo 的授权访问，也未配置
-`JMS_TEST_HOST`、`JMS_TEST_USERNAME`、`JMS_TEST_PASSWORD`、`JMS_TEST_OTP`、
-`JMS_TEST_ASSET` 或 `JMS_E2E`；没有可用的资产侧 helper 安装路径与慢 NFS 目标。issue #10
-正文与 follow-up 的表格是问题报告者的真机证据，本文只做转述，**没有在本环境重跑，也不能
-把任何本地 fake/离线结果当作真机复现通过**。真实的复现/验证步骤与清单见 §6.2；在真机执行
-前，所有真机行保持 NOT RUN。
+本机配置的真实 JumpServer（server `home`，资产 `home_server`，通过 KoKo tunnel）已用于
+真机复现与验证；详细脱敏记录见 `testdata/acceptance/TUNNEL_CHECKLIST.md` 的 TUN-15。
+
+- 基线 `9fa1da1`（本地 CLI 与资产临时 helper 同 revision）快速本地 ext4 场景
+  1280 文件/160MiB 默认增量递归成功（约 7s），说明快速盘本身不必然触发旧队列溢出。
+- 真实的慢消费者场景：在真实 tunnel 上运行真实 `rsync`，用资产侧临时 `--rsync-path`
+  包装器把远端 stdin 消费限速到约 320KiB/s，负载 128 文件/4MiB。基线约 1s 后 exit 10，
+  输出与 issue 一致的 `rpc: helper error (stdin_overflow): stdin queue is full` 和 rsync
+  broken pipe，远端 0 文件落地。
+- 修复构建 `b3e4d79` 在默认 1MiB 窗口下同一慢消费者场景约 13s 完成，exit 0，128 文件
+  全部落地且排序 sha256 聚合与本地一致；同一 owner 的快速 1280 文件/160MiB 默认增量递归
+  约 8s 完成且哈希一致。用 `--stdin-window 4MiB` 新建 owner 后，资产 helper 命令行确认
+  收到 `--stdin-window 4194304`，慢消费者场景再次 exit 0 且哈希一致；非法
+  `--stdin-window 65MiB` 在创建前以 exit 2 拒绝。
+- **未执行**：真实 NFS v3 目标、68GB/152,235 文件完整树、吞吐/RSS 基准（资产仅有本地
+  ext4），不能把本地 ext4 + 限速包装器的结果当作 NFS/全规模验收。
 
 ## 4. 根因链路
 
@@ -581,6 +595,9 @@ issue 的首版建议是让 `enqueueStdin` 在 `select` 中等待 `cancelCh`。�
      大流量 full-duplex、取消清理等测试继续通过。
    - `TestStdinQueueByteBoundedAndWraps` 覆盖 helper 字节环形队列的回绕、字节上限与
      half-close 标记。
+   - `TestParseByteSizeAndStdinWindow`、`TestServerStdinWindowNegotiation` 与
+     `TestHelperConfigPassesStdinWindow` 覆盖 `--stdin-window` 解析/边界、ACK 自定义窗口
+     与 helper 参数传递；全量离线测试通过。
    - 已用 `-race -count=5` 重跑上述 10 个新增/握手测试，全部通过（见 §6.1.4）。
 
 3. **runtime / bridge / helper 既有回归**：
@@ -619,29 +636,30 @@ issue 的首版建议是让 `enqueueStdin` 在 `select` 中等待 `cancelCh`。�
      仓库；CI 上按正常 GOCACHE 运行即可。
    - 注意：离线测试覆盖的是 helper RPC/runtime 的确定性慢消费者与取消路径，**不**覆盖
      真实 NFS 元数据/刷写、KoKo/SSH 缓冲、152,235 文件级树或真实 JumpServer 审计行为；
-     真机项仍全部 NOT RUN（§6.2）。离线通过不能被引用为真机验收（AGENTS.md 规则）。
+     真实 KoKo + 慢消费者 rsync 验证见 TUN-15，其余 NFS/全规模项仍 NOT RUN（§6.2）。
+     离线通过不能被引用为 NFS/全规模真机验收。
 
-### 6.2 真机验收清单（当前全部 NOT RUN / BLOCKED）
+### 6.2 真机验收清单（TUN-15 部分执行）
 
-**阻塞原因**：本环境无真实 JumpServer/KoKo 访问、无资产侧安装匹配 helper 的权限、无慢
-NFS 目标，且 `JMS_TEST_*`/`JMS_E2E` 均未设置。以下各项必须在获得授权的真实环境执行，并将
-结果（含 revision、环境、脱敏命令/输出）补记到
-[TUNNEL_CHECKLIST.md](../testdata/acceptance/TUNNEL_CHECKLIST.md) 的新 TUN 行（建议编号
-`TUN-15`；不改写 TUN-1..TUN-14 的历史）。**当前状态一律 NOT RUN，不是 PASS。**
+2026-12-29 已使用授权配置的真实 JumpServer/KoKo/资产执行 TUN-15（本地 CLI、owner 与
+临时资产 helper 匹配构建）；结果已记入
+[TUNNEL_CHECKLIST.md](../testdata/acceptance/TUNNEL_CHECKLIST.md)。资产只有本地 ext4、
+没有 NFS，因此 NFS/68GB 全树/内存基准仍为 NOT RUN，不能把本地 ext4 + 限速包装器的
+PASS 当作 NFS 或全规模验收。
 
 | 编号 | 检查项 | 步骤摘要（实际命令按授权环境调整） | 通过标准 | 当前状态 |
 |---|---|---|---|---|
-| L1 | 匹配构建与链路就绪 | 用同一干净修复 revision 构建本地 `jms` 与资产 helper；核对 `--version`、版本/revision；启动或复用 tunnel 后 `jms tunnel status --json` | CLI/owner/helper 的 version+revision 相同；`compatible: true`；`protocol_version: 1`、`helper_protocol_version: 2`；无 token/cookie 泄漏 | **NOT RUN（BLOCKED）** |
-| L2 | 慢 NFS + 多小文件、默认增量递归 | 在 issue 等价 NFS 或同等慢目标上，`rsync -avz -e 'jms ssh-pipe --via tunnel' ./src/ asset:/unique/path/`，**不传** `--no-inc-recursive`、不传 `--bwlimit`；先 40 文件/17 MB，再 200 文件/92 MB（或授权规模） | rsync exit 0；无 `stdin_overflow`、无 broken pipe；远端文件数与字节/校验和一致；stdout 仅 rsync 协议字节 | **NOT RUN（BLOCKED）** |
-| L3 | 大文件树（默认增量递归） | 使用约 68 GB / 152,235 文件（或经授权的代表性子集/完整 DVC cache 树）重复 L2；可先记录阶段耗时 | 完整完成、远端文件数与字节匹配、无中断；不得以 `--no-inc-recursive` 替代 | **NOT RUN（BLOCKED）** |
-| L4 | 本地 ext4 对照回归 | 对本地快盘 `/var/tmp` 的完整树执行默认增量递归上传（issue follow-up 中约 595 文件即失败的场景） | 不再出现 `stdin_overflow`；exit 0；文件数/字节一致 | **NOT RUN（BLOCKED）** |
-| L5 | 取消/中断清理 | 在 L2/L3 传输中途 Ctrl-C/信号中断 `rsync`（勿影响既有无关进程）；检查资产侧无遗留 `rsync --server`/子进程组，owner 仍可用 | 本次操作及时结束；进程组清理；`tunnel status --json` 的 `active_operations` 回到 0；后续新上传成功 | **NOT RUN（BLOCKED）** |
-| L6 | 操作计数与审计 | 记录 L2/L3 前后的 `tunnel status --json`；如验证复用，按 TUN-12/TUN-13 方法在操作窗口前后检查 `stdio_count` 与 `sessions`/`logins`；必要时先 `jms cache clear` | 每次 `ssh-pipe` 只增加一次 `stdio_count`（与 TUN-13 语义一致）；复用操作不增加资产会话/平台登录（窗口与分页证据完整）；无额外 owner 登录；仅作诊断/计数核对 | **NOT RUN（BLOCKED）** |
-| L7 | 内存与观测 | 大文件树传输期间采样本地 CLI、owner、资产 helper 的 RSS；检查日志/错误输出；对比传输前后 | helper 内存有界且不随传输文件数/总量线性增长；无 `stdin_overflow`；日志无 payload/token；CLI/owner 无异常增长 | **NOT RUN（BLOCKED）** |
-| L8 | 发布过渡 workaround（可选对照） | 在旧构建或未升级环境执行 `rsync --no-inc-recursive` 已知用例；修复构建上确认不传该参数也成功 | 旧环境记录仍为 workaround；新构建默认增量递归成功；不把旧构建的 workaround 当作修复验证 | **NOT RUN（BLOCKED）** |
+| L1 | 匹配构建与链路就绪 | 用同一干净修复 revision 构建本地 `jms` 与资产 helper；核对 `--version`、版本/revision；启动或复用 tunnel 后 `jms tunnel status --json` | CLI/owner/helper 的 version+revision 相同；`compatible: true`；`protocol_version: 1`、`helper_protocol_version: 2`；无 token/cookie 泄漏 | **PASS（TUN-15；基线 `9fa1da1` 与修复 `b3e4d79` 均验证）** |
+| L2 | 慢 NFS + 多小文件、默认增量递归 | 在 issue 等价 NFS 或同等慢目标上，`rsync -avz -e 'jms ssh-pipe --via tunnel' ./src/ asset:/unique/path/`，**不传** `--no-inc-recursive`、不传 `--bwlimit`；先 40 文件/17 MB，再 200 文件/92 MB（或授权规模） | rsync exit 0；无 `stdin_overflow`、无 broken pipe；远端文件数与字节/校验和一致；stdout 仅 rsync 协议字节 | **NOT RUN（NFS 不可用）**；等价的真实 tunnel 慢消费者场景基线 FAIL、修复 PASS（TUN-15） |
+| L3 | 大文件树（默认增量递归） | 使用约 68 GB / 152,235 文件（或经授权的代表性子集/完整 DVC cache 树）重复 L2；可先记录阶段耗时 | 完整完成、远端文件数与字节匹配、无中断；不得以 `--no-inc-recursive` 替代 | **NOT RUN（资产仅有本地 ext4，未跑 68GB/152k 规模）** |
+| L4 | 本地 ext4 对照回归 | 对本地快盘 `/var/tmp` 的完整树执行默认增量递归上传（issue follow-up 中约 595 文件即失败的场景） | 不再出现 `stdin_overflow`；exit 0；文件数/字节一致 | **PASS（TUN-15：修复构建 1280 文件/160MiB 默认增量递归 exit 0，哈希一致；慢消费者包装器场景基线 FAIL 修复 PASS）** |
+| L5 | 取消/中断清理 | 在 L2/L3 传输中途 Ctrl-C/信号中断 `rsync`（勿影响既有无关进程）；检查资产侧无遗留 `rsync --server`/子进程组，owner 仍可用 | 本次操作及时结束；进程组清理；`tunnel status --json` 的 `active_operations` 回到 0；后续新上传成功 | **NOT RUN（未在真机传输中途中断；离线取消测试通过）** |
+| L6 | 操作计数与审计 | 记录 L2/L3 前后的 `tunnel status --json`；如验证复用，按 TUN-12/TUN-13 方法在操作窗口前后检查 `stdio_count` 与 `sessions`/`logins`；必要时先 `jms cache clear` | 每次 `ssh-pipe` 只增加一次 `stdio_count`（与 TUN-13 语义一致）；复用操作不增加资产会话/平台登录（窗口与分页证据完整）；无额外 owner 登录；仅作诊断/计数核对 | **NOT RUN（未做固定窗口审计；仅观察到 stdio_count 增长）** |
+| L7 | 内存与观测 | 大文件树传输期间采样本地 CLI、owner、资产 helper 的 RSS；检查日志/错误输出；对比传输前后 | helper 内存有界且不随传输文件数/总量线性增长；无 `stdin_overflow`；日志无 payload/token；CLI/owner 无异常增长 | **NOT RUN（未采集 RSS/吞吐基准）** |
+| L8 | 发布过渡 workaround（可选对照） | 在旧构建或未升级环境执行 `rsync --no-inc-recursive` 已知用例；修复构建上确认不传该参数也成功 | 旧环境记录仍为 workaround；新构建默认增量递归成功；不把旧构建的 workaround 当作修复验证 | **PASS（修复构建不传 `--no-inc-recursive` 的 L4 场景成功；旧构建 workaround 未在本轮重跑，沿用 issue 报告证据）** |
 
-清单只列验证计划；未获得真实环境前不得运行 fake 并记入验收表。L1 的构建一致性是前提，
-不满足时 L2–L8 的结果没有意义。
+真实执行结果以 TUN-15 为准；L2/L3/L5/L6/L7 仍是 NOT RUN，不得用本地 ext4/限速包装器
+替代 NFS 与全规模结论。
 
 ### 6.3 记录与证据要求
 
@@ -667,18 +685,20 @@ NFS 目标，且 `JMS_TEST_*`/`JMS_E2E` 均未设置。以下各项必须在获�
 | 错误/退出语义变化 | 慢消费者对遵守协议的 client 不再产生错误，这是预期行为；legacy 的 `stdin_overflow` 错误码与文本保留。要确保 runtime 不会把“暂时等待 credit”误判成 helper 失败或 session closed；`ignoreEndedSession` 等既有语义需回归。 |
 | 状态/schema 与 CLI 契约 | 不增加 status JSON 字段，不改 CLI flag/退出码、stdout 协议纯净性；只新增内部可选协议字段/帧。若后续要暴露窗口调优，需单独评估文档、默认值、上限和兼容性。 |
 | 构建身份与发布 | 修复必须同 revision 构建本地 CLI/owner/helper 并一起部署；旧 owner 要退出/重启，资产 helper 需手动更新。过渡期旧 v1.1.0 + `--no-inc-recursive` 仍可用。发布说明必须写明。 |
-| 真机证据缺口 | 当前没有真实 JumpServer/NFS 验证；离线用 `sleep; cat` 模拟慢消费者，不能覆盖 NFS 元数据/刷写、大型树、KoKo/SSH 真实缓冲行为。issue 报告是旧修订的证据，修复后的结论必须等 §6.2 真机结果；在此之前不得宣称生产问题已解决。 |
+| 真机证据缺口 | 已在真实 KoKo tunnel + 真实 rsync 的慢消费者场景复现基线 `stdin_overflow` 并验证修复/调优 flag（TUN-15）；但资产无 NFS，68GB/152k 文件完整树、吞吐/RSS 基准仍未跑。离线 `sleep; cat` 测试也不能覆盖 NFS 元数据/刷写；不得把本地 ext4 + 限速包装器当作 NFS/全规模生产结论。 |
 | 其他 stdin 操作受影响 | helper credit 覆盖 `stdio`/`pty`/`sftp` 的 stdin；SFTP 上传与交互 PTY 也受益于背压，但其输出/交互时序与取消路径需回归（尤其 PTY resize 与控制帧）；应跑既有 rpc/runtime 测试并加协议边界测试。 |
 
-未决问题（需要实现落地/基准/真机后决定）：
+未决问题（需要基准/真实 NFS 后决定）：
 
-1. 1 MiB 窗口在目标网络/NFS 环境下的吞吐是否足够？是否需要且如何提供 `--stdin-window`
-   或环境变量（默认 1 MiB，明确上限/内存代价）？当前不将其作为最小修复的一部分。
+1. 1 MiB 默认窗口在目标网络/NFS 环境下的吞吐是否足够？`--stdin-window`（`tunnel up`
+   与 `serve`，默认 1 MiB，32 KiB..64 MiB）已提供用于调优；真实 NFS 上的最佳默认值与
+   吞吐/RSS 基准仍待测量。
 2. 是否需要在 helper 端显式统计并拒绝“未协商却超过窗口”的 client，以把诊断从“队列满”
    提前为协议错误？合规 client 不应触发；队列保护已覆盖有界内存。
 3. runtime 本地 256 KiB 窗口是否需要独立调优？当前保留；高吞吐场景先做基准。
-4. 真实 NFS 上 `--no-inc-recursive` 与默认增量递归在修复后的行为是否完全一致？以 §6.2
-   的完整树验收为准。
+4. 真实 NFS 上 `--no-inc-recursive` 与默认增量递归在修复后的行为是否完全一致？以及
+   1 MiB 默认窗口在慢 NFS/高 BDP 下的吞吐是否足够？需在真实 NFS 环境补齐 TUN-15 的
+   L2/L3/L5/L6/L7 项目。
 
 ## 8. 结论
 
@@ -687,5 +707,6 @@ NFS 目标，且 `JMS_TEST_*`/`JMS_E2E` 均未设置。以下各项必须在获�
 真正写入子进程 stdin 后归还发送配额，client 在 credit 不足时等待，可在保持控制循环
 非阻塞、取消/resize 响应、内存有界和 legacy 退化的前提下，把慢目标从“突发即中止”变成
 端到端背压。`v1.1.0` 用户在此之前可继续用 `rsync --no-inc-recursive` 规避；修复构建需要
-CLI、owner、helper 同 revision 一起部署，发布前必须完成离线回归与真机 NFS 验收，并如实
-记录所有尚未执行的项目为 NOT RUN/BLOCKED。
+CLI、owner、helper 同 revision 一起部署。离线回归与真实 KoKo + 慢消费者 rsync 验证
+（TUN-15）已完成；发布前仍需在真实 NFS 环境完成 TUN-15 中标注 NOT RUN 的全规模/基准
+项目，并如实记录。
