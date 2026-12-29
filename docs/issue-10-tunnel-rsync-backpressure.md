@@ -624,12 +624,11 @@ issue 的首版建议是让 `enqueueStdin` 在 `select` 中等待 `cancelCh`。�
 
    实际结果：
    - `gofmt -l .` 无输出；`go vet ./...` 通过。
-   - `CI=1 go test ./... -skip 'PTY|TestRealSSHHelperEndToEnd|TestInteractive|/pty' -count=1`
-     全部包通过（跳过的是沙箱无法分配 `/dev/ptmx` 的 PTY 用例；未修复基线主线同样报
-     `open /dev/ptmx: operation not permitted`，与本次改动无关）。未跳过时 `go test ./...`
-     仅在这些 PTY 环境用例失败，其余包全部通过。
-   - `CI=1 go test -race ./internal/tunnel/... -skip 'PTY|TestRealSSHHelperEndToEnd|/pty' -count=1`
-     通过（helper/rpc/runtime 三包）。
+   - 最终 `CI=1 go test ./... -count=1` **全部包通过**（含 PTY 用例）。早期受限沙箱环境
+     曾因禁止 `/dev/ptmx` 只能跳过 PTY 用例（基线主线同样报 `open /dev/ptmx: operation not
+     permitted`，与本次改动无关）；在允许真实本地 PTY 的环境下完整套件已通过。
+   - 最终 `CI=1 go test -race ./internal/tunnel/... -count=1` 通过（helper/rpc/runtime
+     三包，含 PTY）。
    - 新增/握手 10 个 RPC 测试 `-race -count=5`：通过（28.8 s，无竞态/无 flake）；
      runtime 的 2 个新增 relay 测试 `-race -count=5`：通过（2.2 s）。
    - 本环境 `GOCACHE` 因沙箱限制指向临时目录（如 `/tmp/jms-go-cache-repro`），不影响代码
