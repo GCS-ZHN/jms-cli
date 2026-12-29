@@ -32,6 +32,12 @@ func defaultPathFor(goos, home string, getenv func(string) string) (string, erro
 			return filepath.Join(home, "Library", "Application Support", appName, "config.yaml"), nil
 		}
 		return filepath.Join(home, ".config", appName, "config.yaml"), nil
+	case "windows":
+		appData := strings.TrimSpace(getenv("APPDATA"))
+		if appData == "" {
+			return "", fmt.Errorf("config: locate Windows application data directory: APPDATA is not set")
+		}
+		return filepath.Join(appData, appName, "config.yaml"), nil
 	default:
 		return "", fmt.Errorf("config: unsupported operating system %q", goos)
 	}

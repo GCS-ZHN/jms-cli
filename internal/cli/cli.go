@@ -25,7 +25,6 @@ import (
 	"github.com/GCS-ZHN/jms-cli/internal/transfer"
 	"github.com/GCS-ZHN/jms-cli/internal/transport"
 	transportssh "github.com/GCS-ZHN/jms-cli/internal/transport/ssh"
-	"github.com/GCS-ZHN/jms-cli/internal/tunnel/runtime"
 )
 
 // Exit codes returned by Run.
@@ -274,16 +273,11 @@ func Run(ctx context.Context, args []string, deps Deps) int {
 	if args == nil {
 		args = []string{}
 	}
-	// The local tunnel owner re-executes this binary with a single internal
-	// daemon argument. It reads secret startup state only from inherited
-	// stdin and reports readiness on inherited fd 3; it must not be parsed as
-	// a normal CLI invocation or write to stdout.
-	if len(args) == 1 && args[0] == runtime.HiddenDaemonCommand {
-		if err := runtime.RunDaemon(buildVersion()); err != nil {
-			fmt.Fprintf(deps.Stderr, "Error: tunnel daemon: %v\n", err)
-			return ExitRuntime
-		}
-		return ExitOK
+	// The local tunnel owner re-executes this binary with an internal daemon
+	// argument. The platform implementation handles it before Cobra parses
+	// normal CLI arguments.
+	if handled, code := runHiddenDaemon(args, deps); handled {
+		return code
 	}
 
 	remaining, presets := splitLeadingRootFlags(args)

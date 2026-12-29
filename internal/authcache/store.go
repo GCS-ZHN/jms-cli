@@ -19,7 +19,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -161,24 +160,13 @@ func (s *Store) ensureDirectory() error {
 	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 		return errors.New("authcache: cache directory is not a real directory")
 	}
-	if err := checkOwner(info); err != nil {
+	if err := checkOwner(s.dir, info); err != nil {
 		return fmt.Errorf("authcache: %w", err)
 	}
 	if info.Mode().Perm()&0o077 != 0 {
 		if err := os.Chmod(s.dir, 0o700); err != nil {
 			return fmt.Errorf("authcache: restrict directory permissions: %w", err)
 		}
-	}
-	return nil
-}
-
-func checkOwner(info os.FileInfo) error {
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return errors.New("cannot determine file owner")
-	}
-	if int(stat.Uid) != os.Getuid() {
-		return errors.New("cache state belongs to another user")
 	}
 	return nil
 }
@@ -237,15 +225,16 @@ func (s *Store) Lock(ctx context.Context, key string) (func(), error) {
 	}
 	locked := false
 	for {
-		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			locked = true
-			break
-		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) {
+		var busy bool
+		busy, err = tryLockFile(f)
+		if err != nil {
 			_ = f.Close()
 			releaseChannel()
 			return nil, fmt.Errorf("authcache: lock authentication state: %w", err)
+		}
+		if !busy {
+			locked = true
+			break
 		}
 		timer := time.NewTimer(25 * time.Millisecond)
 		select {
@@ -262,7 +251,7 @@ func (s *Store) Lock(ctx context.Context, key string) (func(), error) {
 	}
 	return func() {
 		if locked {
-			_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+			_ = unlockFile(f)
 		}
 		_ = f.Close()
 		releaseChannel()
@@ -275,7 +264,7 @@ func (s *Store) openLockFile(name string) (*os.File, error) {
 		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 			return nil, errors.New("authcache: unsafe lock file")
 		}
-		if err := checkOwner(info); err != nil {
+		if err := checkOwner(path, info); err != nil {
 			return nil, fmt.Errorf("authcache: lock file: %w", err)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -301,7 +290,7 @@ func (s *Store) readPrivateFile(name string, limit int64) ([]byte, error) {
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("authcache: unsafe %s file", name)
 	}
-	if err := checkOwner(info); err != nil {
+	if err := checkOwner(path, info); err != nil {
 		return nil, fmt.Errorf("authcache: %s: %w", name, err)
 	}
 	f, err := os.Open(path)
@@ -328,7 +317,7 @@ func (s *Store) writePrivateFile(name string, data []byte) error {
 		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 			return fmt.Errorf("authcache: unsafe destination %s", name)
 		}
-		if err := checkOwner(info); err != nil {
+		if err := checkOwner(path, info); err != nil {
 			return fmt.Errorf("authcache: %s: %w", name, err)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -643,7 +632,7 @@ func StatusList(dir string) ([]Status, error) {
 	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 		return nil, errors.New("authcache: cache directory is not a real directory")
 	}
-	if err := checkOwner(info); err != nil {
+	if err := checkOwner(abs, info); err != nil {
 		return nil, fmt.Errorf("authcache: %w", err)
 	}
 	s := &Store{dir: abs, channels: make(map[string]chan struct{}), LockTimeout: 5 * time.Minute}
