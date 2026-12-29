@@ -47,4 +47,21 @@
 // build identity, RPC protocol and capabilities on stdout; the helper package
 // owns that startup protocol and the client checks it before writing the
 // token. See package github.com/GCS-ZHN/jms-cli/internal/tunnel/helper.
+//
+// # Stdin flow control
+//
+// Clients that open a pty, stdio or sftp operation set stdin_flow_control in
+// HELLO. The helper acknowledges with an initial stdin_window (bytes) in ACK
+// and sends STDIN_WINDOW frames after it successfully writes stdin bytes to
+// the child, returning byte credit. A client must not exceed the window and
+// blocks Write when credit is exhausted without holding the frame-writer lock,
+// so the helper control loop stays free to process CANCEL, PING and RESIZE
+// while a slow child applies backpressure. The helper buffers stdin in a
+// byte-bounded queue (1 MiB) with a separate half-close marker, so many small
+// frames cannot overflow before the byte window is used. If the child closes
+// stdin, the helper sends STDIN_CLOSED; pending writes fail with
+// ErrStdinClosed while output and the exit status still complete normally.
+// Peers that do not negotiate keep the legacy no-credit behavior and the
+// stdin_overflow guard; the extension is part of protocol version 2 and is
+// only used after negotiation.
 package rpc

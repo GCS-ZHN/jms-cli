@@ -68,8 +68,8 @@ no client-side workaround. Do not keep retrying tunnel mode in that case.
 A tunnel also requires:
 
 - a compatible helper on the asset: matching `jms` on the asset login `PATH`,
-  or an owner pre-created with `jms tunnel up --serve-command PATH` (and
-  optional `--sftp-server ABS_PATH`);
+  or an owner pre-created with `jms tunnel up --serve-command PATH` (plus
+  optional `--sftp-server ABS_PATH` and `--stdin-window SIZE`);
 - local CLI, local owner and asset helper with the same build `Version` and
   source `Revision` (plus compatible protocols/capabilities);
 - the target protocol resolving to `ssh`.
@@ -200,6 +200,15 @@ Read only the reference needed for the current task.
 - `ssh-pipe` downloads larger than about 4 KB can hang because of a KoKo
   half-close issue; use `sftp` for downloads. Only rsync uploads are supported
   through `ssh-pipe`.
+- **rsync upload to slow destinations in tunnel mode:** tunnel RPC now uses
+  byte-credit stdin backpressure, so slow NFS-like targets should slow the
+  transfer instead of aborting with `stdin_overflow` (matching CLI/owner/helper
+  builds required). If an existing owner was created with the old behavior or
+  the default 1 MiB window is too small for a high-latency/slow target, stop
+  it and re-create it with `jms tunnel up --stdin-window 4MiB <target>`
+  (`32KiB`..`64MiB`; larger windows trade memory for burst tolerance). On
+  older builds (v1.1.0 and earlier), `rsync --no-inc-recursive` is an interim
+  workaround; it is not needed on fixed builds.
 - `stat` reads only the current user's audit records; audit sessions are not
   counts of underlying SSH authentications.
 - The current mainline `jms tunnel`, `jms serve`, `--via tunnel`, and

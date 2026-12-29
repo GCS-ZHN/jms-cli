@@ -14,22 +14,26 @@ type FrameType byte
 
 // Frame types. The values 1..12 match the historical Python v1 layout; the
 // Go protocol adds FrameStdioEOF to half-close stdio/sftp stdin without
-// cancelling the operation. A protocol version mismatch is rejected during
-// HELLO, so the two layouts are never mixed.
+// cancelling the operation, FrameStdinWindow for optional stdin flow-control
+// credit and FrameStdinClosed for a flow-controlled remote stdin that closed.
+// A protocol version mismatch is rejected during HELLO, so the two layouts
+// are never mixed.
 const (
-	FrameHello    FrameType = 1  // client -> helper: JSON hello metadata
-	FrameAck      FrameType = 2  // helper -> client: JSON ack metadata
-	FrameStdout   FrameType = 3  // helper -> client: raw stdout / merged pty output
-	FrameStderr   FrameType = 4  // helper -> client: raw stderr
-	FrameExit     FrameType = 5  // helper -> client: JSON exit status
-	FrameCancel   FrameType = 6  // client -> helper: cancel the operation
-	FrameResize   FrameType = 7  // client -> helper: JSON pty window size
-	FramePing     FrameType = 8  // either direction: keepalive request
-	FramePong     FrameType = 9  // either direction: keepalive reply
-	FrameShutdown FrameType = 10 // client -> helper: stop the helper endpoint
-	FrameStdin    FrameType = 11 // client -> helper: raw stdin bytes
-	FrameError    FrameType = 12 // helper -> client: JSON error metadata
-	FrameStdioEOF FrameType = 13 // client -> helper: half-close stdio/sftp stdin
+	FrameHello       FrameType = 1  // client -> helper: JSON hello metadata
+	FrameAck         FrameType = 2  // helper -> client: JSON ack metadata
+	FrameStdout      FrameType = 3  // helper -> client: raw stdout / merged pty output
+	FrameStderr      FrameType = 4  // helper -> client: raw stderr
+	FrameExit        FrameType = 5  // helper -> client: JSON exit status
+	FrameCancel      FrameType = 6  // client -> helper: cancel the operation
+	FrameResize      FrameType = 7  // client -> helper: JSON pty window size
+	FramePing        FrameType = 8  // either direction: keepalive request
+	FramePong        FrameType = 9  // either direction: keepalive reply
+	FrameShutdown    FrameType = 10 // client -> helper: stop the helper endpoint
+	FrameStdin       FrameType = 11 // client -> helper: raw stdin bytes
+	FrameError       FrameType = 12 // helper -> client: JSON error metadata
+	FrameStdioEOF    FrameType = 13 // client -> helper: half-close stdio/sftp stdin
+	FrameStdinWindow FrameType = 14 // helper -> client: JSON stdin byte credit
+	FrameStdinClosed FrameType = 15 // helper -> client: remote stdin closed
 )
 
 // Frame codec limits. MaxFramePayload is the largest allowed payload; the
@@ -53,7 +57,7 @@ const (
 // validFrameType reports whether t is a frame type this protocol version
 // defines.
 func validFrameType(t FrameType) bool {
-	return t >= FrameHello && t <= FrameStdioEOF
+	return t >= FrameHello && t <= FrameStdinClosed
 }
 
 // frameTypeName returns a short diagnostic name for t. It never includes
@@ -86,6 +90,10 @@ func frameTypeName(t FrameType) string {
 		return "error"
 	case FrameStdioEOF:
 		return "stdin-eof"
+	case FrameStdinWindow:
+		return "stdin-window"
+	case FrameStdinClosed:
+		return "stdin-closed"
 	default:
 		return fmt.Sprintf("0x%02x", byte(t))
 	}

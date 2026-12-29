@@ -22,13 +22,16 @@ JumpServer service or a general-purpose daemon.
   package name. The curl installer exposes both `jumpserver` and `jms`, with
   `jumpserver` as a symlink to `jms`.
 
-> **Release status.** Go **v1.1.0** is the current release. It adds reusable
-> tunnels, `jms serve`, `--via tunnel`, `jms stat`, the `jms` agent skill and
-> cached Web-login reuse, and removes the local MCP server. Go **v1.0.0** was
-> the first Go release and replaced the Python implementation, which is
-> archived under the earlier `v0.1.0` and `v0.2.0` tags. Releases are built
-> from `main` by the GoReleaser workflow and published on GitHub Releases. For
-> unreleased changes, build from source.
+> **Release status.** Go **v1.1.1** is the current release. It is a bugfix
+> release for tunnel-mode `ssh-pipe`/`rsync` uploads: helper stdin now uses
+> byte-credit backpressure instead of aborting with `stdin_overflow` when a
+> slow destination lags, and owner creation accepts `--stdin-window SIZE` for
+> tuning. Go **v1.1.0** added reusable tunnels, `jms serve`, `--via tunnel`,
+> `jms stat`, the `jms` agent skill and cached Web-login reuse, and removed the
+> local MCP server. Go **v1.0.0** was the first Go release and replaced the
+> Python implementation, which is archived under the earlier `v0.1.0` and
+> `v0.2.0` tags. Releases are built from `main` by the GoReleaser workflow and
+> published on GitHub Releases. For unreleased changes, build from source.
 
 ## Start here
 
@@ -159,7 +162,7 @@ your current `PATH`, it prints the line to add to your shell's startup file.
 Download the archive for your OS/architecture from
 [GitHub Releases](https://github.com/GCS-ZHN/jms-cli/releases):
 `jms-cli_<version>_<os>_<arch>.tar.gz` (e.g.
-`jms-cli_1.1.0_darwin_arm64.tar.gz`). Each release also publishes
+`jms-cli_1.1.1_darwin_arm64.tar.gz`). Each release also publishes
 `checksums.txt` with SHA256 sums. Verify the archive, extract `jms`, and place
 the binary on your `PATH`.
 
@@ -174,7 +177,7 @@ sudo ln -sfn jms /usr/local/bin/jumpserver
 
 ```bash
 go install github.com/GCS-ZHN/jms-cli/cmd/jms@latest
-go install github.com/GCS-ZHN/jms-cli/cmd/jms@v1.1.0   # pin the current release
+go install github.com/GCS-ZHN/jms-cli/cmd/jms@v1.1.1   # pin the current release
 ```
 
 ### Build from source
@@ -187,11 +190,11 @@ go build -o bin/jms ./cmd/jms
 ```
 
 Release builds inject the version at link time for `jms --version`. The release
-workflow injects the tag without its leading `v` (tag `v1.1.0` -> `1.1.0`):
+workflow injects the tag without its leading `v` (tag `v1.1.1` -> `1.1.1`):
 
 ```bash
-go build -ldflags "-X github.com/GCS-ZHN/jms-cli.Version=1.1.0" -o bin/jms ./cmd/jms
-./bin/jms --version       # jms version 1.1.0
+go build -ldflags "-X github.com/GCS-ZHN/jms-cli.Version=1.1.1" -o bin/jms ./cmd/jms
+./bin/jms --version       # jms version 1.1.1
 ```
 
 For `jms tunnel`, every participant must carry a verifiable version **and**
@@ -677,7 +680,7 @@ replay an already-started command, PTY session, transfer, or rsync stream.
   version and revision.
 - Install the matching `jms` release on the asset's login `PATH` as `jms` for
   automatic helper start, **or** pre-create the owner with
-  `jms tunnel up --serve-command PATH [--sftp-server ABS_PATH]`. The other
+  `jms tunnel up --serve-command PATH [--sftp-server ABS_PATH] [--stdin-window SIZE]`. The other
   `--via tunnel` commands have no `--serve-command` flag. `jms` does not upload
   a helper automatically or change server configuration.
 
@@ -689,6 +692,7 @@ replay an already-started command, PTY session, transfer, or rsync stream.
 | `--protocol PROTO` | — | Protocol override; must resolve to `ssh` |
 | `--serve-command PATH` | `jms` | Asset-side `jms` executable used as the helper |
 | `--sftp-server ABS_PATH` | — | Absolute asset `sftp-server` path; default probes trusted system paths |
+| `--stdin-window SIZE` | `1MiB` | Helper RPC stdin byte-credit window (`32KiB`..`64MiB`; accepts `KiB`/`MiB` suffixes) |
 | `--idle-timeout DURATION` | `30m` | Retire the owner after this much idle time; `0` means never |
 | `--json` | off | Emit status as JSON |
 
@@ -801,7 +805,7 @@ items.
 ### `jms serve`
 
 ```bash
-jms serve [--listen 127.0.0.1:0] [--protocol 2] [--sftp-server ABS_PATH] [--max-connections 16]
+jms serve [--listen 127.0.0.1:0] [--protocol 2] [--sftp-server ABS_PATH] [--stdin-window 1MiB] [--max-connections 16]
 ```
 
 Asset-side helper used by `jms tunnel`. It is started automatically inside a
@@ -814,8 +818,8 @@ Stdout is reserved for this startup handshake; diagnostics go to stderr. It
 exits when its stdin (the tunnel shell) closes or the context is cancelled,
 cancelling active sessions and process groups. The client, owner and helper
 must come from compatible builds. The tunnel owner invokes it with
-`--listen 127.0.0.1:0 --protocol 2 --max-connections 64` (and
-`--sftp-server ABS_PATH` when configured).
+`--listen 127.0.0.1:0 --protocol 2 --max-connections 64` (plus
+`--sftp-server ABS_PATH` and `--stdin-window` when configured).
 
 ### `jms stat`
 
@@ -1014,6 +1018,15 @@ or silence them. See the package documentation
 - **rsync download**: the `ssh-pipe` bridge can hang on downloads larger than
   about 4 KB due to KoKo's half-close behavior. Only the upload direction is
   verified; use `jms sftp` for downloads.
+- **rsync upload to slow destinations (tunnel mode, fixed in v1.1.1)**: v1.1.0
+  and earlier abort a large tunnel-mode upload with `stdin_overflow` when a
+  slow destination (for example NFS) fills the helper's 1 MiB stdin queue.
+  v1.1.1 negotiates byte-credit stdin backpressure between owner and helper,
+  so a slow destination applies backpressure instead of aborting; owner
+  creation also accepts `--stdin-window SIZE` for tuning. Upgrade the local
+  CLI, owner and asset helper together; on older builds,
+  `rsync --no-inc-recursive -e 'jms ssh-pipe --via tunnel'` is an interim
+  workaround that still gives up default incremental recursion.
 - **WS output**: the WebSocket terminal merges stdout and stderr into one
   cleaned text stream. It is not a byte-equivalent substitute for SSH's
   separate channels, and fast-exit output is subject to the same KoKo race.
@@ -1042,7 +1055,10 @@ or silence them. See the package documentation
   counters on `2f03fb3` (TUN-13) and host-only `ssh-pipe` default-alias
   handling on `818e1a6` (TUN-14). See
   [TUNNEL_CHECKLIST.md](testdata/acceptance/TUNNEL_CHECKLIST.md) for the
-  recorded evidence. Not live-tested: cross-server relay through tunnels,
+  recorded evidence. TUN-15 verified the v1.1.1 stdin-backpressure fix and
+  `--stdin-window` on a real KoKo tunnel with a throttled real rsync consumer;
+  real NFS and the 68 GiB/152k-file full tree remain NOT RUN. Not live-tested:
+  cross-server relay through tunnels,
   Linux **local** CLI/desktop terminal behavior, real 401/session-expiry
   transitions, **rejection after a live permission revocation**, natural
   30-minute idle expiry, or `down --all` with live Python owners. Local tests

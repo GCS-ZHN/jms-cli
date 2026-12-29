@@ -30,7 +30,7 @@ Additional requirements:
   a release artifact that carries the identity.
 - Asset-side helper: install the matching `jms` executable on the asset login
   `PATH` as `jms` for automatic start, **or** pre-create the owner with
-  `jms tunnel up --serve-command PATH [--sftp-server ABS_PATH]`. Other
+  `jms tunnel up --serve-command PATH [--sftp-server ABS_PATH] [--stdin-window SIZE]`. Other
   `--via tunnel` commands have no `--serve-command` or `--sftp-server` flag.
   `jms` never uploads a helper or changes server configuration.
 
@@ -95,12 +95,13 @@ Reuse adds neither.
 | `--protocol PROTO` | — | Protocol override; must resolve to `ssh` |
 | `--serve-command PATH` | `jms` | Asset-side executable used as the helper |
 | `--sftp-server ABS_PATH` | — | Absolute asset `sftp-server` path; default probes trusted system paths |
+| `--stdin-window SIZE` | `1MiB` | Helper RPC stdin byte-credit window (`32KiB`..`64MiB`; accepts `KiB`/`MiB` suffixes). Applies only when creating an owner; down/re-up an existing owner to change it |
 | `--idle-timeout DURATION` | `30m` | Retire owner after this idle time; `0` means never |
 | `--json` | off | Emit status as JSON |
 
 ```bash
 jms tunnel up web-01@prod --json
-jms tunnel up web-01@prod --serve-command /opt/jms/jms --sftp-server /usr/lib/openssh/sftp-server
+jms tunnel up web-01@prod --serve-command /opt/jms/jms --sftp-server /usr/lib/openssh/sftp-server --stdin-window 4MiB
 ```
 
 ### `tunnel status`
@@ -216,6 +217,27 @@ MFA, including when it would create a new owner. Direct fallback can succeed
 only with a non-interactive login path (OTP configured or usable Web cache).
 See [transfers](transfers.md) for the download limitation and argument forms.
 
+### Tuning tunnel stdin backpressure
+
+Tunnel `ssh-pipe` uses byte-credit stdin flow control between owner and helper.
+A slow destination (for example NFS) now applies backpressure instead of
+aborting with `stdin_overflow` when CLI, owner and helper are matching fixed
+builds. `--stdin-window SIZE` on `tunnel up` (or the matching `jms serve` flag)
+sets the helper RPC credit window:
+
+| Value | Trade-off |
+|---|---|
+| default `1MiB` | Safe general default; matches the old helper queue budget |
+| `512KiB` | Lower per-operation helper memory, less burst tolerance |
+| `4MiB`..`16MiB` | More tolerance for slow/long-latency destinations; more helper memory per active stdin operation |
+| max `64MiB` | Hard protocol bound; generally unnecessary unless measured |
+
+The window is fixed at owner creation. Stop and re-create an owner
+(`jms tunnel down <target>` then `jms tunnel up --stdin-window 4MiB <target>`)
+to apply a new value. The local CLI↔owner hop keeps its separate 256KiB credit.
+On older builds without this fix, use `rsync --no-inc-recursive` only as an
+interim workaround; do not require it on fixed builds.
+
 ## Status JSON for agents
 
 `tunnel up --json` and `tunnel status --json` share this object schema. Check
@@ -257,6 +279,7 @@ are not a substitute for `jms stat`.
 | Tunnel setup reports missing VS Code/port-forwarding support or fails to establish | A required server feature is likely disabled; tunnel cannot work here. Do not retry in a loop. Use direct mode where possible. |
 | `tunnel`/`stat` missing from `jms --help` | Installed binary predates these features (for example the v1.0.0 artifact). Use a build that includes them. |
 | Asset-side helper not found | Install matching `jms` on the asset login `PATH`, or have the user pre-create an owner with `--serve-command PATH`; otherwise use direct mode. `jms` never uploads helpers. |
+| rsync upload fails with `stdin_overflow` (queue full) | Old/mismatched build or legacy peer: upgrade CLI, owner and helper to matching builds. On a fixed build, slow targets use backpressure; if needed stop and recreate the owner with a larger `--stdin-window` (e.g. `4MiB`). On an old build only, `rsync --no-inc-recursive` is an interim workaround. |
 | Build/revision/protocol mismatch or `compatible: false` | Tunnel participants are incompatible. Tunnel mode is unavailable for that owner/helper; use direct mode or matching builds. Do not take over, kill, or delete an incompatible owner unless it is yours and you use a compatible build with `tunnel down`. |
 | MFA prompt when creating an owner, or authentication needs interactive input | Agents without a TTY cannot complete it. Ask the user to run `jms tunnel up` in a TTY or configure OTP first. `ssh-pipe --via tunnel` never prompts, so it needs a non-interactive login path (OTP or usable cache) or an existing owner. |
 | `auth_expired` in status or 401/auth error from a reused owner | Stop that owner (`jms tunnel down <target>`) and recreate it (`jms tunnel up <target>`), which may need a TTY/MFA. Do not assume a new command will silently refresh the session. |

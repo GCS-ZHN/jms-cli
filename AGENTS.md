@@ -18,8 +18,14 @@
 ## 当前状态
 
 - 当前代码树是 Go 实现：P0/P1/P2 已落地（配置/认证/SSH/WS/PTY/SFTP/中继/ssh-pipe/
-  公开库/发布配置与文档）。Go **v1.1.0** 是当前正式发布版本（v1.0.0 是首个 Go 正式发布
-  版本）；CI/CD 已切换为 Go 工作流，当前许可证为 MITNC-1.0。
+  公开库/发布配置与文档）。Go **v1.1.1** 是当前正式发布版本（v1.1.0 为上一发布，v1.0.0
+  是首个 Go 正式发布版本）；CI/CD 已切换为 Go 工作流，当前许可证为 MITNC-1.0。
+- **v1.1.1** 是 issue #10 的 bugfix release：helper RPC 增加可选协商的 stdin 字节 credit
+  背压、按字节有界的环形队列、`FrameStdinClosed` 与写序/取消修正；runtime daemon relay
+  改为字节队列；`tunnel up`/`serve` 新增 `--stdin-window SIZE`（默认 1 MiB，32 KiB..64 MiB）。
+  真机 TUN-15 在基线 `9fa1da1` 复现真实 KoKo tunnel + 真实 rsync 的慢消费者
+  `stdin_overflow`（exit 10），在修复构建 `b3e4d79` 同场景、默认增量递归 1280 文件/160 MiB
+  及 `--stdin-window 4MiB` 下均 exit 0 且哈希一致；真实 NFS/68 GB 全树/吞吐基准仍 NOT RUN。
 - **v1.1.0** 包含 tunnel（`tunnel up|status|down`、`serve`、`--via tunnel`）、`jms stat`、
   Web 登录状态缓存与 `skills/jms` 使用 skill，并移除本地 MCP server；公开 Go 库契约未因
   tunnel/stat 变化。设计与协议见 `docs/go-tunnel.md`，真机验收见
@@ -123,7 +129,8 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   可验证的源码 revision（`buildinfo`）；裸 `dev` 无 revision 不能建立 tunnel。
 - `tunnel`：`up [flags] <asset>[@<server>]`、`status [target]`、`down [--all] [target]`；`up`
   的 flag 为 `--account`、`--protocol`（须解析为 ssh）、`--serve-command`（默认 `jms`）、
-  `--sftp-server`（绝对路径）、`--idle-timeout`（默认 30m，0=永不过期）、`--json`；`status`
+  `--sftp-server`（绝对路径）、`--stdin-window`（默认 1MiB，32KiB..64MiB）、`--idle-timeout`
+  （默认 30m，0=永不过期）、`--json`；`status`
   为 `--account`/`--protocol`/`--json`；`down` 为 `--all`/`--account`/`--protocol`。`up`/
   `status`/`down` 的人类输出与 JSON 字段以实际 `--help`/`internal/cli/tunnel.go` 为准；状态
   含 daemon/helper/client 版本+revision、`protocol_version`（本地线协议=1）、
@@ -135,7 +142,7 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   不重置 idle；不暴露 token/cookie。人类另有
   `operations: pty(logins)=N exec=N sftp=N stdio=N` 行。
 - `serve`：资产侧 helper（`--listen` 默认 `127.0.0.1:0`、`--protocol` 默认 2、
-  `--sftp-server`、`--max-connections` 默认 16；tunnel 启动时传 64）。只接受 loopback；
+  `--sftp-server`、`--stdin-window` 默认 1MiB、`--max-connections` 默认 16；tunnel 启动时传 64）。只接受 loopback；
   stdout 只走 announcement→token prompt→ready 启动协议，先宣告 build/protocol/能力、校验
   通过后才接收私有 token；退出时清理活跃 session/进程组。正常由 owner 启动，不是通用服务。
 - `stat`：`stat [server]`（可带或不带 `@`）；flag `--since`/`--until`/`--timezone`

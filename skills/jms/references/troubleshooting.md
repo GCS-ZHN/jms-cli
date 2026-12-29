@@ -152,6 +152,12 @@ context.
 - **rsync download hang**: `ssh-pipe` can hang on downloads larger than about
   4 KB because of KoKo half-close behavior. Use `jms sftp` for downloads; do
   not retry the hang or claim rsync downloads are supported.
+- **Tunnel-mode rsync `stdin_overflow` on slow destinations**: upgrade the
+  local CLI, owner and asset helper to matching fixed builds. Current builds
+  apply byte-credit stdin backpressure; for a slow/high-latency target,
+  recreate the owner with a larger `jms tunnel up --stdin-window 4MiB
+  <target>` (default `1MiB`, max `64MiB`). On old builds only,
+  `rsync --no-inc-recursive` is an interim workaround.
 - **Corrupted stdout on `ssh-pipe`**: stdout must contain only rsync protocol
   bytes. Stop logging or wrapping it; run the bridge only as rsync's `-e`
   transport with its own stdout intact.

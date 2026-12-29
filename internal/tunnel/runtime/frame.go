@@ -95,11 +95,6 @@ type windowMsg struct {
 // frames (cancel, resize) able to overtake stdin flow control.
 const stdinWindowBytes = 256 * 1024
 
-// stdinQueueChunks bounds the daemon's stdin chunk queue. It is comfortably
-// larger than stdinWindowBytes/streamChunkSize so a compliant client can
-// never block the local frame reader by sending stdin.
-const stdinQueueChunks = 32
-
 // resizeMsg carries a PTY size update.
 type resizeMsg struct {
 	Cols int `json:"cols"`
