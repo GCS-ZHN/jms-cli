@@ -120,10 +120,18 @@ local `jms`, `jumpserver`, and `jms-go` installs were updated to the official
 v1.1.1 artifact. No new live tunnel run was performed with the final release
 artifact; TUN-15 live evidence was collected on clean fixed build `b3e4d79`
 (same code as the release merge, differing only in release-status docs and
-the merge commit). The asset helper previously installed from an older dev
-build is not build-compatible with v1.1.1 and must be updated separately
-before using tunnels. This release verification is not a substitute for live
-acceptance.
+the merge commit). The asset could not download the GitHub release asset
+directly (timeout), so the official Linux amd64 archive and `checksums.txt`
+were transferred with `jms sftp`; the asset-side SHA256 matched
+`checksums.txt`, and the same extract/install/symlink steps were run as root.
+Both the system helper `/usr/local/bin/jms` and the login-PATH-preferred
+`~/.local/bin/jms` (plus their `jumpserver` symlinks) now report
+`jms version 1.1.1` with module `v1.1.1`, revision `93e5b1db...`, and
+`vcs.modified=false`. After the user-local update, `jms tunnel up home_server`
+with the default `jms` helper auto-start reported daemon/helper/client `1.1.1`
++ `93e5b1db...`, `compatible: true`, and `exec --via tunnel` returned
+`installed-v1.1.1-ok`; the owner was stopped with `tunnel down --all`. This
+release verification is not a substitute for live slow-consumer/NFS acceptance.
 
 Runs TUN-1..TUN-11 were performed on `27f72d4`. Post-review changes landed in
 `fb69299` (daemon self-build verification, live permission-list revalidation,
