@@ -28,6 +28,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,6 +46,16 @@ func TestMain(m *testing.M) {
 		os.Exit(runTestHelper(name, os.Args[1:]))
 	}
 	os.Exit(m.Run())
+}
+
+// requirePOSIXShellServer skips tests whose in-process remote shell executes
+// commands through /bin/sh. The transfer engine and local-file tests remain
+// cross-platform; only the shell-backed fake server is Unix-only.
+func requirePOSIXShellServer(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("test server runs remote commands through /bin/sh, which Windows does not provide")
+	}
 }
 
 // ──── test helper commands (GNU coreutils subset) ─────────────────

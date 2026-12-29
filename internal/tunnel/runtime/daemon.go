@@ -1,5 +1,3 @@
-//go:build linux || darwin
-
 package runtime
 
 import (
@@ -8,10 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
-	"os/signal"
-	"syscall"
 	"time"
 
 	"github.com/GCS-ZHN/jms-cli/internal/buildinfo"
@@ -38,26 +33,32 @@ type daemonOptions struct {
 // readiness descriptor.
 //
 // RunDaemon reads one [StartupConfig] JSON object from stdin to EOF (the
-// secret-bearing handoff), writes exactly one [Readiness] JSON line to fd 3
-// ([ReadinessFD]) and closes fd 3, then serves until the idle timeout, an
-// explicit down request, or SIGINT/SIGTERM. It returns nil after a graceful
-// shutdown and an error (with a non-secret message) on startup failure. It
-// never writes secrets to argv, the environment, files or logs.
+// secret-bearing handoff), writes exactly one [Readiness] JSON line to the
+// parent-provided readiness channel and closes it, then serves until the idle
+// timeout, an explicit down request, or a termination signal. On Linux and
+// macOS the readiness channel is inherited descriptor 3 ([ReadinessFD]); on
+// Windows it is a named pipe created by the parent whose non-secret name is
+// passed in [ReadinessPipeEnv]. It returns nil after a graceful shutdown and
+// an error (with a non-secret message) on startup failure. It never writes
+// secrets to argv, the environment, files or logs.
 func RunDaemon(version string) error {
-	fd := os.NewFile(ReadinessFD, "readiness")
-	if fd == nil {
-		return fmt.Errorf("%w: readiness descriptor %d is unavailable", ErrStartup, ReadinessFD)
+	readiness, err := openDaemonReadiness()
+	if err != nil {
+		return err
 	}
 	own := buildinfo.Current(version)
 	if err := own.Validate(); err != nil {
-		return fmt.Errorf("%w: daemon build identity: %v", ErrStartup, err)
+		startupErr := fmt.Errorf("%w: daemon build identity: %v", ErrStartup, err)
+		code, message := codeForError(startupErr)
+		_ = writeReadiness(readiness, Readiness{OK: false, Code: code, Error: message})
+		return startupErr
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := daemonSignalContext(context.Background())
 	defer stop()
 	return runDaemon(ctx, daemonOptions{
 		newOpener: newSSHOpener,
 		stdin:     os.Stdin,
-		readiness: fd,
+		readiness: readiness,
 		ownBuild:  &own,
 	})
 }
@@ -132,7 +133,7 @@ func runDaemon(ctx context.Context, opts daemonOptions) error {
 		return fail(err)
 	}
 	targetKey := target.key()
-	socketPath, lockPath, err := socketPathFor(dir, targetKey)
+	endpointPath, lockPath, err := socketPathFor(dir, targetKey)
 	if err != nil {
 		return fail(err)
 	}
@@ -167,7 +168,7 @@ func runDaemon(ctx context.Context, opts daemonOptions) error {
 		buildInfo:    cfg.BuildInfo,
 		session:      session,
 		opener:       opener,
-		socketPath:   socketPath,
+		endpointPath: endpointPath,
 		lockPath:     lockPath,
 		lock:         lock,
 		pid:          os.Getpid(),
@@ -189,9 +190,9 @@ func runDaemon(ctx context.Context, opts daemonOptions) error {
 			_ = d.opener.Close()
 			d.opener = nil
 		}
-		if d.socketID != (fileIdentity{}) {
-			_ = removeOwnedSocket(d.socketPath, d.socketID)
-			d.socketID = fileIdentity{}
+		if d.endpointID != (endpointIdentity{}) {
+			_ = removeLocalEndpoint(d.endpointPath, d.endpointID)
+			d.endpointID = endpointIdentity{}
 		}
 		if d.lock != nil {
 			_ = d.lock.Close()
@@ -215,8 +216,8 @@ func runDaemon(ctx context.Context, opts daemonOptions) error {
 		return fail(err)
 	}
 
-	// 6. Bind the owner-only Unix socket, then start accepting clients.
-	if err := d.bindSocket(); err != nil {
+	// 6. Bind the owner-only local endpoint, then start accepting clients.
+	if err := d.bindEndpoint(); err != nil {
 		cleanup()
 		return fail(err)
 	}
@@ -231,7 +232,7 @@ func runDaemon(ctx context.Context, opts daemonOptions) error {
 	}()
 	go d.idleLoop()
 
-	// 7. Readiness is written only after the socket is listening and the
+	// 7. Readiness is written only after the endpoint is listening and the
 	// asset link is ready.
 	if err := writeReadiness(opts.readiness, Readiness{
 		OK:              true,
@@ -320,41 +321,22 @@ func isClassified(err error) bool {
 	return false
 }
 
-// bindSocket removes only an owned stale socket, binds a fresh owner-only
-// Unix socket and records its inode identity for cleanup.
-func (d *daemon) bindSocket() error {
-	if err := prepareStaleSocket(d.socketPath); err != nil {
+// bindEndpoint removes only an owned stale endpoint, binds a fresh owner-only
+// local endpoint (Unix socket or Windows named pipe) and records its identity
+// for cleanup.
+func (d *daemon) bindEndpoint() error {
+	listener, id, err := bindLocalEndpoint(d.endpointPath)
+	if err != nil {
 		return err
 	}
-	addr := &net.UnixAddr{Name: d.socketPath, Net: "unix"}
-	listener, err := net.ListenUnix("unix", addr)
-	if err != nil {
-		return fmt.Errorf("listen on tunnel socket: %w", err)
-	}
-	listener.SetUnlinkOnClose(false)
-	if err := os.Chmod(d.socketPath, 0o600); err != nil {
-		_ = listener.Close()
-		_ = os.Remove(d.socketPath)
-		return fmt.Errorf("secure tunnel socket: %w", err)
-	}
-	info, err := ownedSocketInfo(d.socketPath)
-	if err != nil {
-		_ = listener.Close()
-		return fmt.Errorf("verify tunnel socket: %w", err)
-	}
-	id, err := identityOf(info)
-	if err != nil {
-		_ = listener.Close()
-		return fmt.Errorf("identify tunnel socket: %w", err)
-	}
 	d.listener = listener
-	d.socketID = id
+	d.endpointID = id
 	return nil
 }
 
 // shutdown stops accepting clients, aborts active operations, closes the asset
 // link/helper, waits a bounded time for handlers, removes only this owner's
-// socket and releases the per-target lock.
+// local endpoint and releases the per-target lock.
 func (d *daemon) shutdown() {
 	d.shutdownOnce.Do(func() {
 		d.mu.Lock()
@@ -403,9 +385,9 @@ func (d *daemon) shutdown() {
 		case <-time.After(DefaultCancelGrace):
 		}
 
-		if d.socketID != (fileIdentity{}) {
-			_ = removeOwnedSocket(d.socketPath, d.socketID)
-			d.socketID = fileIdentity{}
+		if d.endpointID != (endpointIdentity{}) {
+			_ = removeLocalEndpoint(d.endpointPath, d.endpointID)
+			d.endpointID = endpointIdentity{}
 		}
 		if d.lock != nil {
 			_ = d.lock.Close()

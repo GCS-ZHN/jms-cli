@@ -1,8 +1,5 @@
 //go:build linux || darwin
 
-// Package console relays an interactive remote terminal to the local POSIX
-// terminal. Backends adapt their protocol to the small Remote interface while
-// this package owns raw mode, Ctrl+] disconnect, resize events and restoration.
 package console
 
 import (
@@ -19,12 +16,6 @@ import (
 
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
-)
-
-const (
-	// pollInterval bounds how long the relay can go without noticing a remote
-	// close when the local keyboard is idle.
-	pollInterval = 100 * time.Millisecond
 )
 
 // Relay enters raw mode on the local terminal and relays between it and
@@ -158,6 +149,19 @@ func Relay(ctx context.Context, remote Remote, opts Options) error {
 			return errors.New("console: stdin is no longer usable")
 		}
 	}
+}
+
+// checkInteractive reports whether in/out satisfy the local console
+// requirements on Linux and macOS. Only stdin must be a terminal; stdout is
+// left to the caller's io.Writer just as before.
+func checkInteractive(in *os.File, _ io.Writer) error {
+	if in == nil {
+		return ErrNotTerminal
+	}
+	if !term.IsTerminal(int(in.Fd())) {
+		return ErrNotTerminal
+	}
+	return nil
 }
 
 // localSize returns the terminal size, falling back to 80x24 when the ioctl

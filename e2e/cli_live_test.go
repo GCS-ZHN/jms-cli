@@ -111,9 +111,7 @@ func TestLiveLS(t *testing.T) {
 		if got := readFileString(t, e.configPath); got != before {
 			t.Errorf("live ls mutated the temp config")
 		}
-		if got := fileMode(t, e.configPath); got != 0o600 || got != beforeMode {
-			t.Errorf("config mode after live ls = %o, want 0600 unchanged", got)
-		}
+		requireFileModeUnchanged(t, e.configPath, beforeMode, 0o600)
 	})
 
 	t.Run("server_arg", func(t *testing.T) {
@@ -213,9 +211,7 @@ func TestLiveConfigAddInteractiveAES(t *testing.T) {
 			t.Errorf("saved OTP secret failed independent v1 decryption (err=%v, match=%v)", err, got == lv.otp)
 		}
 	}
-	if got := fileMode(t, e.configPath); got != 0o600 {
-		t.Errorf("live config after add mode = %o, want 0600", got)
-	}
+	requireFileMode(t, e.configPath, 0o600)
 	e.secrets = append(e.secrets, srv.Password, srv.OTPSecret)
 
 	list := e.run("config", "list", "--config", e.configPath)

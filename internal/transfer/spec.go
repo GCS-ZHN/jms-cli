@@ -1,6 +1,9 @@
 package transfer
 
-import "strings"
+import (
+	"runtime"
+	"strings"
+)
 
 // ParseRemoteSpec parses an "asset[@server]:path" remote specification.
 //
@@ -35,13 +38,23 @@ func ParseRemoteSpec(spec string) (asset, server, remotePath string, err error) 
 // ParseTransferSpec determines the transfer direction from an sftp-style
 // "<src> <dst>" argument pair.
 //
-// A side counts as remote when it contains a colon; local POSIX paths never
-// do. One remote + one local yields ParsedSpec.Direct (upload when dst is
-// remote, download when src is remote); both remote yields
-// ParsedSpec.Relay; neither remote is an error wrapping ErrInvalidSpec.
+// A side counts as remote when it contains a colon and is not a Windows-local
+// path on Windows: drive-qualified paths ("C:\data" or "C:data") and UNC paths
+// ("\\server\share") are local. A one-letter asset name therefore collides
+// with a drive letter; use an explicit server alias ("C@server:/path") to
+// address it remotely. On macOS and Linux local POSIX paths never contain a
+// colon. One remote + one local yields ParsedSpec.Direct (upload when dst is
+// remote, download when src is remote); both remote yields ParsedSpec.Relay;
+// neither remote is an error wrapping ErrInvalidSpec.
 func ParseTransferSpec(src, dst string) (ParsedSpec, error) {
-	srcRemote := strings.Contains(src, ":")
-	dstRemote := strings.Contains(dst, ":")
+	return parseTransferSpecFor(runtime.GOOS, src, dst)
+}
+
+// parseTransferSpecFor is the testable form of ParseTransferSpec for an
+// explicit operating system.
+func parseTransferSpecFor(goos, src, dst string) (ParsedSpec, error) {
+	srcRemote := isRemoteTransferSpec(goos, src)
+	dstRemote := isRemoteTransferSpec(goos, dst)
 
 	if !srcRemote && !dstRemote {
 		return ParsedSpec{}, specErrorf(
@@ -82,4 +95,28 @@ func ParseTransferSpec(src, dst string) (ParsedSpec, error) {
 		Asset: asset, Server: server, RemotePath: remotePath,
 		LocalPath: dst, IsUpload: false,
 	}}, nil
+}
+
+// isRemoteTransferSpec reports whether s uses the remote
+// "<asset>[@<server>]:<path>" syntax on goos. Windows drive-qualified and UNC
+// paths are local even though they may contain a colon.
+func isRemoteTransferSpec(goos, s string) bool {
+	if goos == "windows" && isWindowsLocalPath(s) {
+		return false
+	}
+	return strings.Contains(s, ":")
+}
+
+// isWindowsLocalPath recognizes drive-qualified paths (absolute or relative)
+// and UNC paths. A single letter followed by a colon is a drive, so a
+// one-letter asset name must use the "<asset>@<server>:<path>" form.
+func isWindowsLocalPath(s string) bool {
+	if len(s) >= 2 && isASCIILetter(s[0]) && s[1] == ':' {
+		return true
+	}
+	return strings.HasPrefix(s, `\\`) || strings.HasPrefix(s, `//`)
+}
+
+func isASCIILetter(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }

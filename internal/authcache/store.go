@@ -160,7 +160,13 @@ func (s *Store) ensureDirectory() error {
 	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 		return errors.New("authcache: cache directory is not a real directory")
 	}
+	if err := rejectReparsePoint(s.dir, info); err != nil {
+		return fmt.Errorf("authcache: %w", err)
+	}
 	if err := checkOwner(s.dir, info); err != nil {
+		return fmt.Errorf("authcache: %w", err)
+	}
+	if err := securePrivatePath(s.dir, true); err != nil {
 		return fmt.Errorf("authcache: %w", err)
 	}
 	if info.Mode().Perm()&0o077 != 0 {
@@ -264,6 +270,9 @@ func (s *Store) openLockFile(name string) (*os.File, error) {
 		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 			return nil, errors.New("authcache: unsafe lock file")
 		}
+		if err := rejectReparsePoint(path, info); err != nil {
+			return nil, fmt.Errorf("authcache: lock file: %w", err)
+		}
 		if err := checkOwner(path, info); err != nil {
 			return nil, fmt.Errorf("authcache: lock file: %w", err)
 		}
@@ -278,6 +287,10 @@ func (s *Store) openLockFile(name string) (*os.File, error) {
 		_ = f.Close()
 		return nil, fmt.Errorf("authcache: secure lock file: %w", err)
 	}
+	if err := securePrivatePath(path, false); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("authcache: lock file: %w", err)
+	}
 	return f, nil
 }
 
@@ -290,7 +303,13 @@ func (s *Store) readPrivateFile(name string, limit int64) ([]byte, error) {
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("authcache: unsafe %s file", name)
 	}
+	if err := rejectReparsePoint(path, info); err != nil {
+		return nil, fmt.Errorf("authcache: %s: %w", name, err)
+	}
 	if err := checkOwner(path, info); err != nil {
+		return nil, fmt.Errorf("authcache: %s: %w", name, err)
+	}
+	if err := securePrivatePath(path, false); err != nil {
 		return nil, fmt.Errorf("authcache: %s: %w", name, err)
 	}
 	f, err := os.Open(path)
@@ -317,6 +336,9 @@ func (s *Store) writePrivateFile(name string, data []byte) error {
 		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 			return fmt.Errorf("authcache: unsafe destination %s", name)
 		}
+		if err := rejectReparsePoint(path, info); err != nil {
+			return fmt.Errorf("authcache: %s: %w", name, err)
+		}
 		if err := checkOwner(path, info); err != nil {
 			return fmt.Errorf("authcache: %s: %w", name, err)
 		}
@@ -331,6 +353,10 @@ func (s *Store) writePrivateFile(name string, data []byte) error {
 	cleanup := func() {
 		_ = f.Close()
 		_ = os.Remove(tmp)
+	}
+	if err := securePrivatePath(tmp, false); err != nil {
+		cleanup()
+		return fmt.Errorf("authcache: secure %s: %w", name, err)
 	}
 	if _, err := f.Write(data); err != nil {
 		cleanup()
@@ -632,7 +658,13 @@ func StatusList(dir string) ([]Status, error) {
 	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 		return nil, errors.New("authcache: cache directory is not a real directory")
 	}
+	if err := rejectReparsePoint(abs, info); err != nil {
+		return nil, fmt.Errorf("authcache: %w", err)
+	}
 	if err := checkOwner(abs, info); err != nil {
+		return nil, fmt.Errorf("authcache: %w", err)
+	}
+	if err := securePrivatePath(abs, true); err != nil {
 		return nil, fmt.Errorf("authcache: %w", err)
 	}
 	s := &Store{dir: abs, channels: make(map[string]chan struct{}), LockTimeout: 5 * time.Minute}

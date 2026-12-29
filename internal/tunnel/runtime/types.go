@@ -1,5 +1,3 @@
-//go:build linux || darwin
-
 package runtime
 
 import (
@@ -22,13 +20,23 @@ const (
 	// RunDaemon.
 	HiddenDaemonCommand = "__tunnel-daemon"
 
-	// ProtocolVersion is the local Unix-socket client/daemon protocol version.
-	// A client and daemon may only exchange messages when both agree on it.
+	// ProtocolVersion is the local owner/client wire protocol version. A client
+	// and daemon may only exchange messages when both agree on it. The
+	// transport is a Unix socket on Linux/macOS and a named pipe on Windows;
+	// the frames are identical on both.
 	ProtocolVersion = 2
 
 	// ReadinessFD is the inherited descriptor (ExtraFiles[0] in the child)
-	// used by the daemon to report readiness to its parent.
+	// used by the daemon to report readiness to its parent on Linux and macOS.
+	// Windows cannot pass extra descriptors, so it names an owner-only readiness
+	// pipe in ReadinessPipeEnv instead.
 	ReadinessFD = 3
+
+	// ReadinessPipeEnv is the environment variable through which the parent
+	// CLI passes the non-secret, parent-created Windows readiness pipe name to
+	// the daemon. Startup configuration and session credentials never travel
+	// through the environment.
+	ReadinessPipeEnv = "JMS_TUNNEL_READINESS_PIPE"
 
 	// DefaultIdleTimeout is how long an owner with no active operations stays
 	// alive after its last business operation finished.
@@ -44,7 +52,7 @@ const (
 	DefaultProbeTimeout = 2 * time.Second
 
 	// DefaultStopTimeout bounds how long Manager.Down waits for a stopped
-	// owner's socket to disappear.
+	// owner's local endpoint to disappear.
 	DefaultStopTimeout = 5 * time.Second
 
 	// DefaultCancelGrace bounds how long shutdown waits for operation
@@ -162,7 +170,8 @@ type StartupConfig struct {
 	RuntimeDir string `json:"runtime_dir,omitempty"`
 }
 
-// Readiness is the single JSON line a daemon writes to ReadinessFD before it
+// Readiness is the single JSON line a daemon writes to its readiness channel
+// (fd 3 on Linux/macOS, the parent-created readiness pipe on Windows) before it
 // starts serving or exits on startup failure.
 type Readiness struct {
 	OK              bool           `json:"ok"`
@@ -375,8 +384,8 @@ func (t Target) validate() error {
 	return nil
 }
 
-// canonicalKey returns the full target key used for socket routing and exact
-// binding checks. Fields are length-prefixed so different targets cannot
+// canonicalKey returns the full target key used for local endpoint routing and
+// exact binding checks. Fields are length-prefixed so different targets cannot
 // collide through delimiter ambiguity.
 func (t Target) canonicalKey() string {
 	t = t.normalize()

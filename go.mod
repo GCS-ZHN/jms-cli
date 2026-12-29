@@ -3,6 +3,7 @@ module github.com/GCS-ZHN/jms-cli
 go 1.27.5
 
 require (
+	github.com/Microsoft/go-winio v0.6.4
 	github.com/gorilla/websocket v1.5.3
 	github.com/pkg/sftp v1.13.13
 	github.com/pquerna/otp v1.5.0

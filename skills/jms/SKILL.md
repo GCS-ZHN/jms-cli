@@ -17,9 +17,12 @@ description: >-
 license: LicenseRef-MITNC-1.0
 compatibility: >-
   Requires the jms CLI on PATH, an existing user-configured JumpServer v4
-  account, and a real TTY for interactive login. Linux and macOS only. Tunnel
-  features additionally require server-side VS Code tunnels and local port
-  forwarding plus a matching jms helper on the asset.
+  account, and a real TTY or Windows console for interactive login. Linux and
+  macOS are released; the Windows amd64 client is implemented but not part of
+  a release until real Windows acceptance completes. Tunnel features
+  additionally require server-side VS Code tunnels and local port forwarding
+  plus a matching jms helper on the asset (Linux/macOS asset helper; Windows
+  assets are not supported).
 ---
 
 # jms — JumpServer v4 CLI

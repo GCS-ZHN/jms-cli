@@ -190,8 +190,10 @@ jms forward down --all
   expiry. A server 401/session rejection marks `auth_expired`; the owner does
   not log in again, and subsequent operations fail until the owner is
   recreated.
-- Local control uses only an owner-only Unix domain socket for the current
-  user; no local TCP listener is created.
+- Local control uses only an owner-only local endpoint: a Unix domain socket on
+  Linux/macOS or a current-user-only named pipe on Windows (with peer process
+  SID checks). No local TCP listener is created. The Windows client still uses
+  a Linux/macOS `jms serve` helper on the asset.
 - Default idle timeout is 30 minutes with no active operations. Active
   operations keep the owner alive. `tunnel status`, `tunnel down`, read-only
   probes, and failed open attempts do not reset idle. An accepted operation in

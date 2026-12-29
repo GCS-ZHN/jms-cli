@@ -1,5 +1,3 @@
-//go:build linux || darwin
-
 package runtime
 
 import (
@@ -9,7 +7,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -46,12 +43,12 @@ type daemon struct {
 	opener    Opener
 	forwards  *forwardManager
 
-	socketPath string
-	lockPath   string
-	lock       *targetLock
-	listener   *net.UnixListener
-	socketID   fileIdentity
-	pid        int
+	endpointPath string
+	lockPath     string
+	lock         *targetLock
+	listener     net.Listener
+	endpointID   endpointIdentity
+	pid          int
 
 	// ctx is cancelled when shutdown begins so in-flight asset revalidation
 	// and link setup abort promptly.
@@ -93,10 +90,10 @@ type daemon struct {
 	acceptWG   sync.WaitGroup
 }
 
-// serverConn is one accepted Unix-socket connection.
+// serverConn is one accepted local client connection.
 type serverConn struct {
 	d    *daemon
-	conn *net.UnixConn
+	conn net.Conn
 
 	writeMu   sync.Mutex
 	terminal  atomic.Bool
@@ -143,7 +140,7 @@ func (sc *serverConn) writeExit(status ExitStatus) error {
 // shutdown aborts this connection after a best-effort terminal error frame.
 func (sc *serverConn) shutdown() {
 	// A pump may hold writeMu while blocked writing to a slow client; giving
-	// the socket a short write deadline unblocks it so this can proceed.
+	// the connection a short write deadline unblocks it so this can proceed.
 	_ = sc.conn.SetWriteDeadline(time.Now().Add(shutdownWriteGrace))
 	if !sc.terminal.Load() {
 		_ = sc.writeError(fmt.Errorf("%w: tunnel owner is shutting down", ErrUnavailable))
@@ -749,15 +746,14 @@ func (d *daemon) supportsKind(kind OpKind) bool {
 // acceptLoop accepts local client connections until the listener closes.
 func (d *daemon) acceptLoop() {
 	for {
-		conn, err := d.listener.AcceptUnix()
+		conn, err := d.listener.Accept()
 		if err != nil {
 			return
 		}
 		// Verify the connecting process belongs to the same user before any
-		// protocol work. The socket directory and permissions already enforce
-		// this; SO_PEERCRED/LOCAL_PEERCRED is defense in depth.
-		uid, err := peerUID(conn)
-		if err != nil || int(uid) != os.Getuid() {
+		// protocol work. The endpoint directory/ACL already enforces this;
+		// peer credentials are defense in depth.
+		if err := verifyListenerPeer(conn); err != nil {
 			_ = conn.Close()
 			continue
 		}
@@ -771,7 +767,7 @@ func (d *daemon) acceptLoop() {
 }
 
 // serveConn handles one local client connection.
-func (d *daemon) serveConn(conn *net.UnixConn) {
+func (d *daemon) serveConn(conn net.Conn) {
 	defer d.handlersWG.Done()
 	sc := &serverConn{d: d, conn: conn}
 	d.connsMu.Lock()
@@ -994,8 +990,8 @@ func (d *daemon) relayOperation(sc *serverConn, op AssetOperation, spec Operatio
 	var cancelSignalOnce sync.Once
 	notifyCancel := func() { cancelSignalOnce.Do(func() { close(cancelSignal) }) }
 
-	// Output pumps. Blocking writes to the local socket bound reads from the
-	// helper, propagating backpressure end to end.
+	// Output pumps. Blocking writes to the local connection bound reads from
+	// the helper, propagating backpressure end to end.
 	var pumpWG sync.WaitGroup
 	pump := func(reader io.Reader, typ frameType) {
 		defer pumpWG.Done()

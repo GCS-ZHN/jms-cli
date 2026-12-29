@@ -49,6 +49,12 @@ authenticated independently: each side may name its own server alias or use the
 default server, --account applies to both sides, and --recursive/--skip-hidden
 apply to the relayed tree. Destination paths follow cp-style semantics.
 
+On Windows, drive-qualified paths such as C:\data\report.pdf (absolute or
+relative) and UNC paths such as \\server\share\report.pdf are local sides, never
+remote specs. A one-letter asset name cannot be written as C:/path because that
+is the local drive path; use an explicit server alias for the remote form, for
+example C@server:/path (C@:/path selects the default server).
+
 Status lines and verification progress are written to stderr. On success a
 one-line completion summary from the transfer engine is written to stdout
 (direction is upload, download, or relay) and the exit code is 0. Runtime

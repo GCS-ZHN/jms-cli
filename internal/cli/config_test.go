@@ -2,6 +2,8 @@ package cli
 
 import (
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -58,9 +60,7 @@ func TestConfigList(t *testing.T) {
 	if got := h.readConfig(); got != before {
 		t.Error("config list mutated the config file")
 	}
-	if got := h.configMode(); got != beforeMode || got != 0o600 {
-		t.Errorf("config mode after list = %o, want 0600 unchanged", got)
-	}
+	h.requireConfigModeUnchanged(beforeMode, 0o600)
 }
 
 func TestConfigListMetadataOnlyForKeyringServer(t *testing.T) {
@@ -92,9 +92,7 @@ servers:
 	if got := h.readConfig(); got != before {
 		t.Error("config list rewrote the config file")
 	}
-	if got := h.configMode(); got != 0o600 {
-		t.Errorf("config mode after list = %o, want 0600", got)
-	}
+	h.requireConfigMode(0o600)
 }
 
 func TestConfigMissingAndMalformed(t *testing.T) {
@@ -190,9 +188,7 @@ func TestConfigAddAES(t *testing.T) {
 	requireContains(t, "config file", raw, "password: enc:v1:")
 	requireNotContains(t, "config file", raw, password)
 	requireNotContains(t, "config file", raw, "otp_secret")
-	if got := h.configMode(); got != 0o600 {
-		t.Errorf("config mode after add = %o, want 0600", got)
-	}
+	h.requireConfigMode(0o600)
 
 	cfg := h.loadConfig()
 	if cfg.Version != "2.0" {
@@ -496,9 +492,7 @@ func TestConfigAddKeyring(t *testing.T) {
 	if got := h.keyring.entries[wantAccount]; got != password {
 		t.Errorf("keyring password entry = %q, want entered password", got)
 	}
-	if h.configMode() != 0o600 {
-		t.Errorf("config mode after keyring add = %o, want 0600", h.configMode())
-	}
+	h.requireConfigMode(0o600)
 
 	// config list stays metadata-only: it must not read keyring secrets.
 	callsBeforeList := h.keyring.calls()
@@ -633,9 +627,7 @@ func TestConfigSetDefaultAndRemove(t *testing.T) {
 	if got := h.resolveServerFor("two").Password; got != "pass-two-secret" {
 		t.Errorf("two password after set-default = %q, want unchanged", got)
 	}
-	if h.configMode() != 0o600 {
-		t.Errorf("config mode after set-default = %o, want 0600", h.configMode())
-	}
+	h.requireConfigMode(0o600)
 	requireNotContains(t, "combined", h.combined(), "pass-one-secret")
 	requireNotContains(t, "combined", h.combined(), "pass-two-secret")
 
@@ -659,9 +651,7 @@ func TestConfigSetDefaultAndRemove(t *testing.T) {
 	if got := h.resolveServerFor("two").Password; got != "pass-two-secret" {
 		t.Errorf("two password after remove = %q, want preserved", got)
 	}
-	if h.configMode() != 0o600 {
-		t.Errorf("config mode after remove = %o, want 0600", h.configMode())
-	}
+	h.requireConfigMode(0o600)
 	if h.keyring.calls() != 0 {
 		t.Errorf("remove on v1 config touched the keyring: %d calls", h.keyring.calls())
 	}
@@ -780,9 +770,7 @@ func TestConfigMigrate(t *testing.T) {
 		requireNotContains(t, "config file", raw, "pass-one-secret")
 		requireNotContains(t, "config file", raw, "pass-two-secret")
 		requireContains(t, "config file", raw, "enc:v1:")
-		if h.configMode() != 0o600 {
-			t.Errorf("config mode after migrate = %o, want 0600", h.configMode())
-		}
+		h.requireConfigMode(0o600)
 
 		cfg := h.loadConfig()
 		if cfg.Version != "2.0" {
@@ -1094,22 +1082,28 @@ func TestLogLevels(t *testing.T) {
 
 func TestConfigPathDefaultResolution(t *testing.T) {
 	// --config is absent: the store must resolve the platform default path
-	// (HOME/XDG in the test environment), not a hard-coded location. The
+	// (XDG on POSIX, APPDATA on Windows), not a hard-coded location. The
 	// config package's DefaultPath is exercised through the CLI error message,
 	// which names the chosen path without creating anything.
 	h := newHarness(t)
 	home := t.TempDir()
+	appData := filepath.Join(home, "AppData", "Roaming")
 	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", home+"/xdg-config")
-	// A login must not happen; there is no config under the fake HOME.
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg-config"))
+	t.Setenv("APPDATA", appData)
+	wantPath := filepath.Join(home, "xdg-config", "jms", "config.yaml")
+	if runtime.GOOS == "windows" {
+		// Windows ignores XDG_CONFIG_HOME and uses APPDATA.
+		wantPath = filepath.Join(appData, "jms", "config.yaml")
+	}
+	// A login must not happen; there is no config under the fake home.
 	code := h.run("config", "list")
 	h.requireExit(code, 1)
 	if h.out() != "" {
 		t.Errorf("missing default config wrote to stdout: %q", h.out())
 	}
 	requireContains(t, "stderr", strings.ToLower(h.errOut()), "not found")
-	wantSuffix := "xdg-config/jms/config.yaml"
-	requireContains(t, "stderr", h.errOut(), wantSuffix)
+	requireContains(t, "stderr", h.errOut(), wantPath)
 	if h.loginCalls != 0 {
 		t.Error("missing default config triggered a login attempt")
 	}

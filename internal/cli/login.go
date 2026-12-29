@@ -37,9 +37,13 @@ exactly one target and no remote command arguments.
 
 The session runs until you press Ctrl+] or the remote shell closes. Ctrl+C is
 forwarded to the remote shell; use Ctrl+] to disconnect. The console relay owns
-raw mode, resize handling and Ctrl+] and restores the local terminal state
-before the command exits. SIGTERM/SIGHUP (and an external SIGINT) cancel the
-session gracefully so that restoration still happens.
+raw mode/console input, resize handling and Ctrl+] and restores the local
+terminal state before the command exits. On Windows, Ctrl+Break is a console
+control event, not key input: it cannot be forwarded to the remote shell and
+instead requests local cancellation like an external interrupt. External
+termination signals (SIGTERM and SIGHUP, or an external SIGINT, on Linux and
+macOS; an external interrupt or console close on Windows) cancel the session
+gracefully so that restoration still happens; a second interrupt forces exit.
 
 Backends:
   -b ssh        KoKo SSH terminal
@@ -58,8 +62,9 @@ provide trz/tsz. WebSocket sessions do not support byte-transparent transfers
 and continue without it. Use --no-trzsz to disable the integration.
 
 The transport registry selects the backend; the CLI logs the backend that was
-actually opened. Interactive login requires a terminal on stdin; a non-TTY
-stdin fails cleanly with exit code 1.
+actually opened. Interactive login requires a real terminal on stdin (and, on
+Windows, a real console on stdout as well); a non-TTY stdin fails cleanly with
+exit code 1.
 
 Examples:
   jms login web-01@prod

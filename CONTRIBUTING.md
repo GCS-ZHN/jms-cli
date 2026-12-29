@@ -57,9 +57,11 @@ go build -o bin/jms ./cmd/jms
 包还需要 `JMS_E2E=1`，普通单测不会启动真实服务或加载用户配置。
 
 Tunnel/stat 的本地自动化覆盖在 `internal/tunnel/{rpc,helper,runtime}`、
-`internal/stat` 与 `internal/cli`：使用真实本地 PTY、子进程、Unix socket、注入 opener 或
-fake 会话/httptest；`internal/tunnel/runtime` 的本地 fake KoKo 绑定 `127.0.0.1:2222`，端口
-不可用时 skip。它们都是协议/生命周期回归，**不是真机验收证据**；当前 `e2e/` 没有
+`internal/stat` 与 `internal/cli`：使用真实本地 PTY、子进程、Unix socket 或 Windows
+命名管道、注入 opener 或 fake 会话/httptest；`internal/tunnel/runtime` 的本地 fake KoKo
+绑定 `127.0.0.1:2222`，端口不可用时 skip。Windows 目标必须另有真实 Windows 主机的
+`testdata/acceptance/WINDOWS_CHECKLIST.md` 验收；交叉编译、CI 单测、fake 和旧 Python
+issue 1 都不算 Windows 验收。它们都是协议/生命周期回归，**不是真机验收证据**；当前 `e2e/` 没有
 tunnel/stat live 测试。Tunnel 安全回归还包括 `internal/jumpserver/revalidate_test.go`
 （实时权限列表通过/撤销/空列表回退，`ResolveAsset` override 非证明）和
 `internal/tunnel/runtime/daemon_identity_test.go`（daemon 自身编译构建/协议不匹配时拒绝）。
@@ -134,8 +136,9 @@ setup 后测量，写明未运行项。
 - 是否包含凭据、真实主机信息、日志泄密或未脱敏输出；
 - 测试是否真实、稳定、可重复；是否误把 skip/fake 当作真实验收；
 - 涉及 tunnel 时：构建身份/RPC 协议/能力是否在发 token 前校验、会话是否只经私有管道交接且
-  不重新登录、操作是否不重放、取消/down/helper 死亡是否清理进程组与 socket、本地控制是否
-  仅 owner-only Unix socket、状态是否不含 token/cookie、helper 是否只绑定 loopback 且不转发
+  不重新登录、操作是否不重放、取消/down/helper 死亡是否清理进程组与本地控制端点、本地控制是否
+  仅 owner-only 本地端点（Unix socket 或当前用户 ACL 命名管道+对端 SID，且无本地 TCP）、
+  Windows readiness 是否只传非秘密管道名并校验 PID、状态是否不含 token/cookie、helper 是否只绑定 loopback 且不转发
   任意环境变量/不查 `PATH`、daemon 是否以自身编译构建核对请求的 owner/helper 构建与 RPC
   协议、每次操作前是否按实时 `permed_accounts`/`permed_protocols` 校验账号/协议且把权限
   撤销映射为身份变更而非认证过期、正在 setup 的 open 是否阻止 idle 抢跑且失败不重置 idle；

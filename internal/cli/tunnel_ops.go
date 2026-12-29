@@ -1,5 +1,3 @@
-//go:build linux || darwin
-
 package cli
 
 import (
@@ -11,8 +9,6 @@ import (
 	"os"
 	"strings"
 	"time"
-
-	"golang.org/x/term"
 
 	"github.com/GCS-ZHN/jms-cli/internal/bridge"
 	"github.com/GCS-ZHN/jms-cli/internal/console"
@@ -157,12 +153,11 @@ func validTermName(value string) bool {
 }
 
 func runLoginTunnel(ctx context.Context, deps Deps, configPath string, target Target, opts *loginOptions) error {
-	var fd int
-	if deps.StdinFile != nil {
-		fd = int(deps.StdinFile.Fd())
-	}
-	if deps.StdinFile == nil || !term.IsTerminal(fd) {
-		return fmt.Errorf("open tunnel terminal for %q: %w", target.Asset, console.ErrNotTerminal)
+	// Preflight the local console before creating or reusing an owner: on
+	// Windows a redirected stdout is not a console, and rejecting it here avoids
+	// starting an owner/operation that could not be attached to a terminal.
+	if err := console.CheckTerminal(deps.StdinFile, deps.Stdout); err != nil {
+		return fmt.Errorf("open tunnel terminal for %q: %w", target.Asset, err)
 	}
 	client, err := findOrStartTunnel(ctx, deps, configPath, tunnelTargetSpec(target), tunnelStart{
 		Account: opts.account, Protocol: opts.protocol,

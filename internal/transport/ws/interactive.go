@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -23,8 +24,10 @@ import (
 // application-level CLOSE best-effort and closes the connection. The terminal
 // is therefore unusable for later Execute calls and must still be released
 // with Close, which joins the remaining goroutines. When stdin is not a TTY,
-// console.Relay returns console.ErrNotTerminal before touching the terminal
-// and the terminal remains usable.
+// console.CheckTerminal (or console.Relay) returns console.ErrNotTerminal
+// before the WebSocket is touched, and the terminal remains usable. On Windows
+// both stdin and stdout must be real consoles, so redirected output is
+// rejected the same way.
 //
 // Interactive is serialized with Execute and other Interactive calls; a call
 // waiting for another operation honors its context.
@@ -41,6 +44,13 @@ func (t *terminal) Interactive(ctx context.Context) error {
 		return ErrClosed
 	}
 	if err := ctxEndedErr(ctx); err != nil {
+		return err
+	}
+	// Reject a non-interactive local console before starting the watcher or
+	// touching the WebSocket, so a failed interactive attempt leaves the
+	// terminal usable for later operations. On Unix this only checks stdin; on
+	// Windows it also requires a real console on stdout.
+	if err := console.CheckTerminal(os.Stdin, os.Stdout); err != nil {
 		return err
 	}
 

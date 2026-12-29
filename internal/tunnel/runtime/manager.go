@@ -1,5 +1,3 @@
-//go:build linux || darwin
-
 package runtime
 
 import (
@@ -13,7 +11,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/GCS-ZHN/jms-cli/internal/buildinfo"
@@ -35,7 +32,8 @@ type Manager struct {
 	// selects os.Executable().
 	Executable string
 	// RuntimeDir overrides the owner-only runtime directory. Empty selects
-	// $XDG_RUNTIME_DIR/jms-tunnel or <temp>/jms-tunnel-<uid>.
+	// $XDG_RUNTIME_DIR/jms-tunnel or <temp>/jms-tunnel-<uid> on Linux/macOS and
+	// %LocalAppData%\jms\tunnel on Windows.
 	RuntimeDir string
 	// StartupTimeout bounds waiting for a spawned daemon's readiness line.
 	// Zero selects DefaultStartupTimeout.
@@ -157,7 +155,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (*Client, error) 
 		return nil, err
 	}
 	targetKey := target.key()
-	socketPath, _, err := socketPathFor(dir, targetKey)
+	endpointPath, _, err := socketPathFor(dir, targetKey)
 	if err != nil {
 		return nil, err
 	}
@@ -187,7 +185,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (*Client, error) 
 		DisableIdle:     req.DisableIdle,
 		RuntimeDir:      dir,
 	}
-	client, err := m.spawn(ctx, config, targetKey, socketPath)
+	client, err := m.spawn(ctx, config, targetKey, endpointPath)
 	if err == nil {
 		return client, nil
 	}
@@ -196,7 +194,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (*Client, error) 
 	}
 	// Another caller won the per-target lock. Wait for the winner to report
 	// readiness and reuse it, but never take over an incompatible owner.
-	return m.waitForExisting(ctx, targetKey, socketPath, buildInfo)
+	return m.waitForExisting(ctx, targetKey, endpointPath, buildInfo)
 }
 
 // Status returns the structured status of the unique live owner matching q.
@@ -311,9 +309,9 @@ func (m *Manager) Down(ctx context.Context, q Query) error {
 	}
 }
 
-// List returns the status of every live, owned tunnel socket in the runtime
+// List returns the status of every live, owned tunnel endpoint in the runtime
 // directory, sorted by target. Statuses for owners with a different build
-// identity are included with Compatible=false. Stale or foreign socket
+// identity are included with Compatible=false. Stale or foreign endpoint
 // entries are skipped. Manager.BuildInfo is required for compatibility
 // comparison.
 func (m *Manager) List(ctx context.Context) ([]Status, error) {
@@ -404,10 +402,10 @@ func (m *Manager) existingRuntimeDir() (string, bool, error) {
 	return dir, true, nil
 }
 
-// scanOwners probes every owned socket in the runtime directory and returns
-// the live owners in socket-name order. Unreachable or foreign sockets and
-// owners we cannot handshake with are skipped. The scan never mutates the
-// directory.
+// scanOwners probes every owned local endpoint in the runtime directory and
+// returns the live owners in endpoint-name order. Unreachable or foreign
+// endpoints and owners we cannot handshake with are skipped. The scan never
+// mutates the directory.
 func (m *Manager) scanOwners(ctx context.Context, buildInfo buildinfo.Info) ([]ownerSnapshot, error) {
 	dir, ok, err := m.existingRuntimeDir()
 	if err != nil {
@@ -416,7 +414,7 @@ func (m *Manager) scanOwners(ctx context.Context, buildInfo buildinfo.Info) ([]o
 	if !ok {
 		return nil, nil
 	}
-	sockets, err := listOwnedSockets(dir)
+	sockets, err := listLocalEndpoints(dir)
 	if err != nil {
 		return nil, fmt.Errorf("%w: scan runtime directory: %v", ErrUnavailable, err)
 	}
@@ -471,10 +469,10 @@ func (m *Manager) clientFromSnapshot(s ownerSnapshot, buildInfo buildinfo.Info) 
 }
 
 // ownerStopped reports whether the owner with oldPID has stopped and its
-// socket is gone (or has been replaced by a different live owner). A socket
-// that still exists but no longer accepts connections is mid-shutdown; Down
-// keeps waiting for the daemon's cleanup so a following command sees a clean
-// runtime directory.
+// endpoint is gone (or has been replaced by a different live owner). An
+// endpoint that still exists but no longer accepts connections is mid-shutdown;
+// Down keeps waiting for the daemon's cleanup so a following command sees a
+// clean runtime directory.
 func (m *Manager) ownerStopped(ctx context.Context, path string, buildInfo buildinfo.Info, oldPID int) bool {
 	probeCtx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
 	defer cancel()
@@ -484,7 +482,16 @@ func (m *Manager) ownerStopped(ctx context.Context, path string, buildInfo build
 			return false
 		}
 		_, statErr := os.Lstat(path)
-		return errors.Is(statErr, os.ErrNotExist)
+		if errors.Is(statErr, os.ErrNotExist) {
+			return true
+		}
+		// On Windows the named-pipe listener disappears with the owner before
+		// its descriptor file is unlinked. The down acknowledgement was already
+		// received, so an unreachable endpoint is treated as stopped instead of
+		// waiting for a descriptor that may be unlinked a moment later (or be
+		// left stale by a crashed cleanup). Unix keeps waiting for the socket
+		// unlink so a following command sees a clean runtime directory.
+		return statErr == nil && unreachableEndpointIsStopped()
 	}
 	defer conn.Close()
 	status, err := readStatus(conn, hello, buildInfo, ProtocolVersion, "")
@@ -497,7 +504,7 @@ func (m *Manager) ownerStopped(ctx context.Context, path string, buildInfo build
 // waitForExisting waits for a racing winner to become ready and returns its
 // Client. An incompatible winner returns ErrIncompatible; if nothing appears
 // before the startup timeout the original ErrOwnerExists is returned.
-func (m *Manager) waitForExisting(ctx context.Context, targetKey, socketPath string, buildInfo buildinfo.Info) (*Client, error) {
+func (m *Manager) waitForExisting(ctx context.Context, targetKey, endpointPath string, buildInfo buildinfo.Info) (*Client, error) {
 	deadline := time.Now().Add(m.startupTimeout())
 	for {
 		if snaps, err := m.scanOwners(ctx, buildInfo); err == nil {
@@ -529,7 +536,7 @@ func (m *Manager) waitForExisting(ctx context.Context, targetKey, socketPath str
 
 // spawn starts a daemon process for config and waits for its readiness line.
 // It returns ErrOwnerExists when the per-target lock is already held.
-func (m *Manager) spawn(ctx context.Context, config StartupConfig, targetKey, socketPath string) (*Client, error) {
+func (m *Manager) spawn(ctx context.Context, config StartupConfig, targetKey, endpointPath string) (*Client, error) {
 	exe := m.Executable
 	if exe == "" {
 		var err error
@@ -550,17 +557,9 @@ func (m *Manager) spawn(ctx context.Context, config StartupConfig, targetKey, so
 	if err != nil {
 		return nil, fmt.Errorf("%w: create startup pipe: %v", ErrStartup, err)
 	}
-	readyR, readyW, err := os.Pipe()
-	if err != nil {
+	cleanupConfigPipes := func() {
 		_ = configR.Close()
 		_ = configW.Close()
-		return nil, fmt.Errorf("%w: create readiness pipe: %v", ErrStartup, err)
-	}
-	cleanupPipes := func() {
-		_ = configR.Close()
-		_ = configW.Close()
-		_ = readyR.Close()
-		_ = readyW.Close()
 	}
 
 	cmd := exec.Command(exe, HiddenDaemonCommand)
@@ -569,15 +568,42 @@ func (m *Manager) spawn(ctx context.Context, config StartupConfig, targetKey, so
 	if m.DaemonStderr != nil {
 		cmd.Stderr = m.DaemonStderr
 	}
-	cmd.ExtraFiles = []*os.File{readyW}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	// The readiness channel is platform-specific: an inherited descriptor on
+	// Linux/macOS and a parent-created owner-only named pipe on Windows.
+	readiness, err := newDaemonReadinessChannel(cmd)
+	if err != nil {
+		cleanupConfigPipes()
+		return nil, fmt.Errorf("%w: create readiness channel: %v", ErrStartup, err)
+	}
+	defer readiness.close()
 	if err := cmd.Start(); err != nil {
-		cleanupPipes()
+		cleanupConfigPipes()
 		return nil, fmt.Errorf("%w: start daemon: %v", ErrStartup, err)
 	}
+	readiness.afterStart()
 	// Parent no longer needs the child's ends.
 	_ = configR.Close()
-	_ = readyW.Close()
+
+	// Hold the daemon's process object before cmd.Wait can reap it. On Windows
+	// the readiness channel verifies the connecting client's token user SID
+	// through this handle, which stays valid even if the daemon writes its
+	// readiness line and exits immediately (for example an owner_exists loser).
+	daemonProc, procErr := openDaemonProcessHandle(cmd.Process.Pid)
+
+	// Reap the daemon for its whole lifetime. exited closes when the process
+	// exits, so readiness waits and failed-child cleanup observe an early exit
+	// without racing a second Wait.
+	exited := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(exited)
+	}()
+	if procErr != nil {
+		m.killChild(cmd, exited)
+		cleanupConfigPipes()
+		return nil, fmt.Errorf("%w: prepare daemon process identity: %v", ErrStartup, procErr)
+	}
+	defer daemonProc.Close()
 
 	writeErrCh := make(chan error, 1)
 	go func() {
@@ -593,12 +619,17 @@ func (m *Manager) spawn(ctx context.Context, config StartupConfig, targetKey, so
 		writeErrCh <- werr
 	}()
 
-	ready, readErr := readReadiness(ctx, readyR, m.startupTimeout())
-	_ = readyR.Close()
-	if readErr != nil {
+	deadline := time.Now().Add(m.startupTimeout())
+	readyReader, waitErr := readiness.wait(ctx, time.Until(deadline), cmd.Process.Pid, exited, daemonProc)
+	var ready *Readiness
+	if waitErr == nil {
+		defer readyReader.Close()
+		ready, waitErr = readReadiness(ctx, readyReader, time.Until(deadline), exited)
+	}
+	if waitErr != nil {
 		// Kill first so a child that never read its stdin closes the pipe and
 		// the configuration writer cannot stay blocked on a full pipe.
-		m.killChild(cmd)
+		m.killChild(cmd, exited)
 		select {
 		case <-writeErrCh:
 		case <-time.After(time.Second):
@@ -606,15 +637,15 @@ func (m *Manager) spawn(ctx context.Context, config StartupConfig, targetKey, so
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, fmt.Errorf("%w: %v", ErrStartup, readErr)
+		return nil, fmt.Errorf("%w: %v", ErrStartup, waitErr)
 	}
 	writeErr := <-writeErrCh
 	if writeErr != nil {
-		m.killChild(cmd)
+		m.killChild(cmd, exited)
 		return nil, fmt.Errorf("%w: deliver startup configuration: %v", ErrStartup, writeErr)
 	}
 	if !ready.OK {
-		m.killChild(cmd)
+		m.killChild(cmd, exited)
 		err := errForCode(ready.Code, ready.Error)
 		if errors.Is(err, ErrOwnerExists) {
 			return nil, err
@@ -622,16 +653,14 @@ func (m *Manager) spawn(ctx context.Context, config StartupConfig, targetKey, so
 		return nil, err
 	}
 	if ready.ProtocolVersion != ProtocolVersion || ready.Target.key() != targetKey || !ready.BuildInfo.Equal(config.BuildInfo) || ready.PID <= 0 {
-		m.killChild(cmd)
+		m.killChild(cmd, exited)
 		return nil, fmt.Errorf("%w: daemon readiness does not match the requested owner", ErrIncompatible)
 	}
-	// The daemon outlives this process; reap it in the background so a
-	// long-lived caller does not accumulate zombies.
-	go func() { _ = cmd.Wait() }()
+	// The waiter goroutine keeps reaping the daemon when it eventually exits.
 	return &Client{
 		target:          config.Target,
 		targetKey:       targetKey,
-		socketPath:      socketPath,
+		socketPath:      endpointPath,
 		buildInfo:       config.BuildInfo,
 		protocolVersion: ProtocolVersion,
 		daemon:          ready.BuildInfo,
@@ -639,16 +668,20 @@ func (m *Manager) spawn(ctx context.Context, config StartupConfig, targetKey, so
 	}, nil
 }
 
-// readReadiness reads the single readiness line from readyR with a bounded
-// timeout and ctx cancellation. It returns (nil, err) on failure.
-func readReadiness(ctx context.Context, readyR *os.File, timeout time.Duration) (*Readiness, error) {
+// readReadiness reads the single readiness line from r with a bounded timeout
+// and ctx cancellation. exited closes when the daemon process exits. It
+// returns (nil, err) on failure.
+func readReadiness(ctx context.Context, r io.Reader, timeout time.Duration, exited <-chan struct{}) (*Readiness, error) {
+	if timeout <= 0 {
+		return nil, errors.New("timed out waiting for daemon readiness")
+	}
 	type result struct {
 		data []byte
 		err  error
 	}
 	ch := make(chan result, 1)
 	go func() {
-		data, err := io.ReadAll(io.LimitReader(readyR, 64*1024))
+		data, err := io.ReadAll(io.LimitReader(r, 64*1024))
 		ch <- result{data: data, err: err}
 	}()
 	timer := time.NewTimer(timeout)
@@ -656,11 +689,17 @@ func readReadiness(ctx context.Context, readyR *os.File, timeout time.Duration) 
 	var res result
 	select {
 	case res = <-ch:
+	case <-exited:
+		// The daemon exited. Give the reader a short moment to drain a
+		// readiness line that was written just before the exit.
+		select {
+		case res = <-ch:
+		case <-time.After(readinessExitDrainGrace):
+			return nil, errors.New("daemon exited without reporting readiness")
+		}
 	case <-ctx.Done():
-		_ = readyR.Close()
 		return nil, ctx.Err()
 	case <-timer.C:
-		_ = readyR.Close()
 		return nil, fmt.Errorf("timed out after %s waiting for daemon readiness", timeout)
 	}
 	if res.err != nil {
@@ -677,19 +716,15 @@ func readReadiness(ctx context.Context, readyR *os.File, timeout time.Duration) 
 	return &ready, nil
 }
 
-// killChild kills and reaps a failed daemon process, bounded in time.
-func (m *Manager) killChild(cmd *exec.Cmd) {
+// killChild kills and reaps a failed daemon process, bounded in time. exited
+// is closed by the process wait goroutine started in spawn.
+func (m *Manager) killChild(cmd *exec.Cmd, exited <-chan struct{}) {
 	if cmd == nil || cmd.Process == nil {
 		return
 	}
 	_ = cmd.Process.Kill()
-	done := make(chan struct{})
-	go func() {
-		_ = cmd.Wait()
-		close(done)
-	}()
 	select {
-	case <-done:
+	case <-exited:
 	case <-time.After(2 * time.Second):
 	}
 }

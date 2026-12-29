@@ -85,7 +85,5 @@ func TestLiveExecWS(t *testing.T) {
 	if got := readFileString(t, e.configPath); got != before {
 		t.Errorf("live ws exec mutated the temp config")
 	}
-	if got := fileMode(t, e.configPath); got != 0o600 || got != beforeMode {
-		t.Errorf("config mode after live ws exec = %o, want 0600 unchanged", got)
-	}
+	requireFileModeUnchanged(t, e.configPath, beforeMode, 0o600)
 }

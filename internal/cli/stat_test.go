@@ -288,9 +288,10 @@ func TestStatJSONSuccess(t *testing.T) {
 	if h.keyring.calls() != 0 {
 		t.Errorf("stat touched keyring %d times for a v1 config", h.keyring.calls())
 	}
-	if h.readConfig() != before || h.configMode() != 0o600 {
+	if h.readConfig() != before {
 		t.Error("stat mutated the config file")
 	}
+	h.requireConfigMode(0o600)
 	if len(session.calls) != 2 {
 		t.Fatalf("audit reads = %d, want 2", len(session.calls))
 	}

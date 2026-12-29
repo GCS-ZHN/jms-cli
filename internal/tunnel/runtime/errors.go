@@ -1,5 +1,3 @@
-//go:build linux || darwin
-
 package runtime
 
 import (
@@ -22,7 +20,7 @@ var (
 	// query. Callers must narrow the query with an account or protocol.
 	ErrAmbiguous = errors.New("tunnel runtime: multiple matching tunnel owners")
 	// ErrUnavailable reports that an owner or operation cannot be reached,
-	// for example because the socket is gone, the owner is shutting down or
+	// for example because the endpoint is gone, the owner is shutting down or
 	// the connection was lost before the operation finished.
 	ErrUnavailable = errors.New("tunnel runtime: tunnel owner or operation unavailable")
 	// ErrAuthExpired reports that the daemon's restored session was rejected

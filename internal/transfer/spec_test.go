@@ -113,14 +113,170 @@ func TestParseTransferSpecNeitherRemote(t *testing.T) {
 }
 
 func TestParseTransferSpecLocalPathWithColonIsRemote(t *testing.T) {
-	// Direction detection is purely "contains a colon", like Python.
+	// On macOS and Linux, direction detection is "contains a colon", like
+	// Python. Windows drive/UNC detection is covered below.
 	parsed, err := ParseTransferSpec("./local.txt", "host:/p")
 	if err != nil || parsed.Direct == nil {
 		t.Fatalf("unexpected parse: %+v, %v", parsed, err)
 	}
-	// A local side containing ':' is treated as remote by both Python and Go.
+	// A non-drive local side containing ':' is treated as remote by both
+	// Python and Go on POSIX hosts.
 	if _, err := ParseTransferSpec("./a:b", "host:/p"); err != nil {
 		t.Fatalf("two remote-looking specs should parse as relay: %v", err)
+	}
+}
+
+func TestParseTransferSpecWindowsDriveAndUNC(t *testing.T) {
+	cases := []struct {
+		name       string
+		src        string
+		dst        string
+		wantLocal  string
+		wantRemote string
+		upload     bool
+	}{
+		{
+			name: "absolute drive upload", src: `C:\Users\alice\report.pdf`, dst: "host:/reports/report.pdf",
+			wantLocal: `C:\Users\alice\report.pdf`, wantRemote: "/reports/report.pdf", upload: true,
+		},
+		{
+			name: "forward slash drive download", src: "host:/data/out.csv", dst: "C:/Users/alice/out.csv",
+			wantLocal: "C:/Users/alice/out.csv", wantRemote: "/data/out.csv", upload: false,
+		},
+		{
+			name: "drive relative upload", src: `D:work\report.pdf`, dst: "host:/reports/report.pdf",
+			wantLocal: `D:work\report.pdf`, wantRemote: "/reports/report.pdf", upload: true,
+		},
+		{
+			name: "unc upload", src: `\\server\share\report.pdf`, dst: "host:/reports/report.pdf",
+			wantLocal: `\\server\share\report.pdf`, wantRemote: "/reports/report.pdf", upload: true,
+		},
+		{
+			name: "forward slash unc download", src: "host:/reports/report.pdf", dst: "//server/share/report.pdf",
+			wantLocal: "//server/share/report.pdf", wantRemote: "/reports/report.pdf", upload: false,
+		},
+		{
+			name: "one letter asset collision is local", src: "C:/data/report.pdf", dst: "host:/reports/report.pdf",
+			wantLocal: "C:/data/report.pdf", wantRemote: "/reports/report.pdf", upload: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			parsed, err := parseTransferSpecFor("windows", tc.src, tc.dst)
+			if err != nil {
+				t.Fatalf("parseTransferSpecFor(windows, %q, %q): %v", tc.src, tc.dst, err)
+			}
+			if parsed.Relay != nil || parsed.Direct == nil {
+				t.Fatalf("want direct spec, got %+v", parsed)
+			}
+			spec := parsed.Direct
+			if spec.IsUpload != tc.upload || spec.LocalPath != tc.wantLocal {
+				t.Errorf("spec = %+v, want IsUpload=%v LocalPath=%q", spec, tc.upload, tc.wantLocal)
+			}
+			if spec.Asset != "host" || spec.Server != "" || spec.RemotePath != tc.wantRemote {
+				t.Errorf("remote side = %q@%q:%q, want host@:%q",
+					spec.Asset, spec.Server, spec.RemotePath, tc.wantRemote)
+			}
+		})
+	}
+}
+
+func TestParseTransferSpecWindowsRemoteDisambiguation(t *testing.T) {
+	cases := []struct {
+		name       string
+		src        string
+		dst        string
+		asset      string
+		server     string
+		remotePath string
+		localPath  string
+		upload     bool
+	}{
+		{
+			name: "one letter asset with explicit server", src: "C@server:/data/file", dst: `C:\local\file`,
+			asset: "C", server: "server", remotePath: "/data/file", localPath: `C:\local\file`, upload: false,
+		},
+		{
+			name: "one letter asset with empty server alias", src: `C:\local\file`, dst: "C@:/data/file",
+			asset: "C", server: "", remotePath: "/data/file", localPath: `C:\local\file`, upload: true,
+		},
+		{
+			name: "colon inside remote path is preserved", src: "host:/a:b", dst: `C:\local\file`,
+			asset: "host", server: "", remotePath: "/a:b", localPath: `C:\local\file`, upload: false,
+		},
+		{
+			name: "drive-like text after a multi-letter asset stays remote", src: "host:C:/posix/relative", dst: `C:\local\file`,
+			asset: "host", server: "", remotePath: "C:/posix/relative", localPath: `C:\local\file`, upload: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			parsed, err := parseTransferSpecFor("windows", tc.src, tc.dst)
+			if err != nil {
+				t.Fatalf("parseTransferSpecFor(windows, %q, %q): %v", tc.src, tc.dst, err)
+			}
+			if parsed.Relay != nil || parsed.Direct == nil {
+				t.Fatalf("want direct spec, got %+v", parsed)
+			}
+			spec := parsed.Direct
+			if spec.Asset != tc.asset || spec.Server != tc.server ||
+				spec.RemotePath != tc.remotePath || spec.LocalPath != tc.localPath ||
+				spec.IsUpload != tc.upload {
+				t.Errorf("spec = %+v, want %+v", spec, tc)
+			}
+		})
+	}
+}
+
+func TestParseTransferSpecWindowsBothLocalAndRelay(t *testing.T) {
+	for _, pair := range [][2]string{
+		{`C:\a`, `D:\b`},
+		{"C:/a", "C:/b"},
+		{`\\server\share\a`, `C:\b`},
+		{`C:\a`, "//server/share/b"},
+		{"C:", "C:relative"},
+	} {
+		if _, err := parseTransferSpecFor("windows", pair[0], pair[1]); !errors.Is(err, ErrInvalidSpec) {
+			t.Errorf("parseTransferSpecFor(windows, %q, %q) error = %v, want ErrInvalidSpec",
+				pair[0], pair[1], err)
+		}
+	}
+	parsed, err := parseTransferSpecFor("windows", "h1@s1:/a.bin", "h2@s2:/b.bin")
+	if err != nil || parsed.Relay == nil {
+		t.Fatalf("windows relay = %+v, %v; want relay", parsed, err)
+	}
+	if parsed.Relay.SrcAsset != "h1" || parsed.Relay.DstAsset != "h2" ||
+		parsed.Relay.SrcPath != "/a.bin" || parsed.Relay.DstPath != "/b.bin" {
+		t.Fatalf("unexpected windows relay: %+v", parsed.Relay)
+	}
+}
+
+func TestParseTransferSpecExplicitPOSIX(t *testing.T) {
+	for _, goos := range []string{"linux", "darwin"} {
+		// Drive-looking text remains a remote spec on POSIX hosts.
+		parsed, err := parseTransferSpecFor(goos, "C:/data", "./local")
+		if err != nil {
+			t.Fatalf("%s: %v", goos, err)
+		}
+		if parsed.Direct == nil || parsed.Direct.IsUpload ||
+			parsed.Direct.Asset != "C" || parsed.Direct.RemotePath != "/data" ||
+			parsed.Direct.LocalPath != "./local" {
+			t.Fatalf("%s: spec = %+v", goos, parsed.Direct)
+		}
+		// A UNC-looking path has no colon and stays local on POSIX too.
+		parsed, err = parseTransferSpecFor(goos, `\\server\share\file`, "host:/dest")
+		if err != nil {
+			t.Fatalf("%s: unc: %v", goos, err)
+		}
+		if parsed.Direct == nil || !parsed.Direct.IsUpload ||
+			parsed.Direct.LocalPath != `\\server\share\file` {
+			t.Fatalf("%s: unc spec = %+v", goos, parsed.Direct)
+		}
+	}
+	// Windows treats the same drive-qualified text as local, so this pair has
+	// no remote side at all.
+	if _, err := parseTransferSpecFor("windows", "C:/data", "./local"); !errors.Is(err, ErrInvalidSpec) {
+		t.Fatalf("windows drive path with local side error = %v, want ErrInvalidSpec", err)
 	}
 }
 

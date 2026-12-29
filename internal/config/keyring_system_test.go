@@ -44,9 +44,7 @@ func TestSystemKeyringIntegration(t *testing.T) {
 	if name, ok := ciMarkerEnv(); ok {
 		t.Skipf("real OS keyring integration skipped under CI/CD (%s is set); no keychain access attempted", name)
 	}
-	switch runtime.GOOS {
-	case "darwin", "linux":
-	default:
+	if !keyringIntegrationSupported(runtime.GOOS) {
 		t.Skipf("real OS keyring integration is only covered on macOS and Linux (GOOS=%s); skipping", runtime.GOOS)
 	}
 	if runtime.GOOS == "linux" && os.Getenv("DBUS_SESSION_BUS_ADDRESS") == "" {
@@ -334,6 +332,18 @@ func TestSystemKeyringIntegration(t *testing.T) {
 	}
 
 	t.Logf("real keyring integration passed on unique test service (OS %s); %d exact test accounts tracked for cleanup", runtime.GOOS, len(owned))
+}
+
+// keyringIntegrationSupported reports whether the real OS keyring integration
+// test is covered on goos. Windows must skip before any credential store is
+// touched, so the guard is kept as a standalone testable decision.
+func keyringIntegrationSupported(goos string) bool {
+	switch goos {
+	case "darwin", "linux":
+		return true
+	default:
+		return false
+	}
 }
 
 // ciMarkerEnv returns the first CI/CD marker variable that is set. The real
