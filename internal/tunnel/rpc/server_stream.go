@@ -18,12 +18,6 @@ const (
 	// drain a pipe or pty master after the process leader exits, and how long
 	// it waits for output pumps to stop after closing their read ends.
 	defaultDrainGrace = time.Second
-	// stdinQueueFrames bounds the queued stdin frames for one operation. The
-	// client chunks stdin at ChunkSize, so this is normally 1 MiB; a
-	// hand-crafted peer sending maximum-sized frames can queue at most
-	// stdinQueueFrames MiB before the operation is aborted with
-	// stdin_overflow.
-	stdinQueueFrames = 32
 )
 
 // Internal cancellation reasons recorded by the server operation state.
@@ -34,10 +28,139 @@ var (
 	errStdinOverflow     = errors.New("rpc: stdin queue overflow")
 )
 
-// stdinEvent is one queued stdin chunk or the half-close marker.
-type stdinEvent struct {
-	data []byte
-	eof  bool
+// stdinQueue buffers stdin bytes and the half-close marker for one operation.
+// It is byte-bounded rather than frame-bounded: a flow-controlled client may
+// send many small frames (for example interactive keystrokes or small rsync
+// protocol writes), so limiting queued frames would let a compliant client
+// overflow long before it used its byte window. The byte limit equals
+// stdinWindowBytes, which also matches the old 32 x 32KiB frame budget for
+// legacy clients. The half-close marker consumes no buffer space, so a client
+// at its full window can still half-close stdin. The backing buffer is a ring
+// that grows lazily up to the limit and is retained across chunks, so a large
+// stream does not allocate once per 32 KiB frame.
+type stdinQueue struct {
+	mu     sync.Mutex
+	buf    []byte
+	head   int
+	size   int
+	eof    bool
+	limit  int
+	signal chan struct{}
+}
+
+// newStdinQueue returns an empty byte-bounded stdin queue.
+func newStdinQueue(limit int) *stdinQueue {
+	return &stdinQueue{limit: limit, signal: make(chan struct{}, 1)}
+}
+
+// growLocked grows the ring to at least need bytes, copying buffered data in
+// logical order. The caller holds q.mu.
+func (q *stdinQueue) growLocked(need int) {
+	if len(q.buf) >= need {
+		return
+	}
+	newCap := len(q.buf)
+	if newCap == 0 {
+		newCap = ChunkSize
+		if newCap > q.limit {
+			newCap = q.limit
+		}
+	}
+	for newCap < need {
+		newCap *= 2
+		if newCap > q.limit {
+			newCap = q.limit
+		}
+	}
+	if newCap < need {
+		newCap = need
+	}
+	nb := make([]byte, newCap)
+	for i := 0; i < q.size; i++ {
+		nb[i] = q.buf[(q.head+i)%len(q.buf)]
+	}
+	q.buf = nb
+	q.head = 0
+}
+
+// push appends a copy of data to the ring unless doing so would exceed the
+// byte limit. It never blocks the control loop.
+func (q *stdinQueue) push(data []byte) bool {
+	if len(data) == 0 {
+		return true
+	}
+	q.mu.Lock()
+	if q.size+len(data) > q.limit {
+		q.mu.Unlock()
+		return false
+	}
+	q.growLocked(q.size + len(data))
+	tail := (q.head + q.size) % len(q.buf)
+	copied := copy(q.buf[tail:], data)
+	if copied < len(data) {
+		copy(q.buf, data[copied:])
+	}
+	q.size += len(data)
+	q.mu.Unlock()
+	q.notify()
+	return true
+}
+
+// pushEOF records the half-close marker. It is idempotent.
+func (q *stdinQueue) pushEOF() {
+	q.mu.Lock()
+	q.eof = true
+	q.mu.Unlock()
+	q.notify()
+}
+
+// take copies up to len(dst) buffered bytes into dst. With no buffered bytes
+// it reports eof for a queued half-close, otherwise ok=false.
+func (q *stdinQueue) take(dst []byte) (n int, eof, ok bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.size > 0 {
+		n = len(dst)
+		if n > q.size {
+			n = q.size
+		}
+		first := len(q.buf) - q.head
+		if first > n {
+			first = n
+		}
+		copied := copy(dst[:n], q.buf[q.head:q.head+first])
+		if copied < n {
+			copy(dst[copied:n], q.buf[:n-copied])
+		}
+		q.head += n
+		if q.head >= len(q.buf) {
+			q.head -= len(q.buf)
+		}
+		q.size -= n
+		if q.size == 0 {
+			q.head = 0
+		}
+		return n, false, true
+	}
+	if q.eof {
+		return 0, true, true
+	}
+	return 0, false, false
+}
+
+// halfClosed reports whether a half-close marker was queued.
+func (q *stdinQueue) halfClosed() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.eof
+}
+
+// notify wakes a waiting stdin writer.
+func (q *stdinQueue) notify() {
+	select {
+	case q.signal <- struct{}{}:
+	default:
+	}
 }
 
 // outputStream pairs a parent-side read end with the frame type its bytes are
@@ -67,22 +190,24 @@ type opState struct {
 	cancelMu   sync.Mutex
 	cancelErr  error
 
-	stdinCh       chan stdinEvent
+	stdinQ        *stdinQueue
 	stdinStop     chan struct{}
 	stdinStopOnce sync.Once
-	stdinEOF      atomic.Bool
+	stdinFlow     bool
+	stdinClosed   atomic.Bool
 }
 
 // newOpState returns the per-operation state.
-func newOpState(ctx context.Context, h *Handler, reader *FrameReader, writer *FrameWriter) *opState {
+func newOpState(ctx context.Context, h *Handler, reader *FrameReader, writer *FrameWriter, stdinFlow bool) *opState {
 	return &opState{
 		h:         h,
 		ctx:       ctx,
 		reader:    reader,
 		writer:    writer,
 		cancelCh:  make(chan struct{}),
-		stdinCh:   make(chan stdinEvent, stdinQueueFrames),
+		stdinQ:    newStdinQueue(stdinWindowBytes),
 		stdinStop: make(chan struct{}),
+		stdinFlow: stdinFlow,
 	}
 }
 
@@ -129,44 +254,85 @@ func (o *opState) sendError(code, message string) {
 }
 
 // enqueueStdin queues one stdin chunk without blocking the control loop. It
-// returns false when the queue is full; the caller then aborts the operation
-// with stdin_overflow instead of blocking cancellation.
+// returns false when the queue's byte limit would be exceeded. Flow-controlled
+// clients never fill the queue because their outstanding bytes are bounded by
+// stdinWindowBytes and the writer grants credit only after forwarding bytes,
+// so the control loop stays responsive to CANCEL, PING and RESIZE. A legacy or
+// noncompliant peer that exceeds the queue is still aborted with
+// stdin_overflow.
 func (o *opState) enqueueStdin(data []byte) bool {
 	if len(data) == 0 {
 		return true
 	}
-	select {
-	case o.stdinCh <- stdinEvent{data: data}:
+	if o.stdinClosed.Load() && o.stdinFlow {
+		// The remote process closed stdin; discard late bytes like writing to
+		// a closed pipe while still letting the process finish and report
+		// output. Legacy clients keep the old overflow behavior and never see
+		// the negotiated STDIN_CLOSED frame.
 		return true
-	default:
-		return false
 	}
+	return o.stdinQ.push(data)
+}
+
+// grantStdin returns stdin byte credit to a flow-controlled client after the
+// stdin writer successfully forwarded n bytes to the child. It returns a
+// client-lost error when the credit frame cannot be written.
+func (o *opState) grantStdin(n int) error {
+	if !o.stdinFlow || n <= 0 {
+		return nil
+	}
+	select {
+	case <-o.stdinStop:
+		return nil
+	default:
+	}
+	payload, err := encodeMetadata(stdinWindowMetadata{Bytes: n})
+	if err != nil {
+		return err
+	}
+	if err := o.writer.WriteFrame(FrameStdinWindow, payload); err != nil {
+		return fmt.Errorf("%w: %v", errClientLost, err)
+	}
+	return nil
 }
 
 // enqueueStdinEOF queues the half-close marker once. Extra EOF frames are
-// harmless no-ops.
+// harmless no-ops. The marker needs no byte credit, so a flow-controlled
+// client at its full window can always half-close.
 func (o *opState) enqueueStdinEOF() bool {
-	if !o.stdinEOF.CompareAndSwap(false, true) {
-		return true
+	o.stdinQ.pushEOF()
+	return true
+}
+
+// notifyStdinClosed tells a flow-controlled client that the remote process
+// closed stdin, so a pending or future Write fails instead of waiting for
+// credit that can never be consumed. Legacy clients do not receive this frame.
+func (o *opState) notifyStdinClosed() {
+	o.stdinClosed.Store(true)
+	if !o.stdinFlow {
+		return
 	}
 	select {
-	case o.stdinCh <- stdinEvent{eof: true}:
-		return true
+	case <-o.cancelCh:
+		return
 	default:
-		return false
 	}
+	_ = o.writer.WriteFrame(FrameStdinClosed, nil)
 }
 
 // stdinWriter forwards queued stdin chunks to w. When closeOnEOF is true the
 // half-close marker closes w (for pipes this delivers EOF without touching
 // stdout/stderr); a pty master is never closed here. Write errors simply end
 // the goroutine: the child may already have closed its stdin while still
-// producing output, and the main loop decides the operation's outcome.
+// producing output, and the main loop decides the operation's outcome. For
+// flow-controlled operations credit is returned only after the bytes were
+// actually written to the child, so slow consumers backpressure the client.
 func (o *opState) stdinWriter(w io.Writer, closeOnEOF bool) {
+	buf := make([]byte, ChunkSize)
 	for {
-		select {
-		case ev := <-o.stdinCh:
-			if ev.eof {
+		n, eof, ok := o.stdinQ.take(buf)
+		if ok {
+			if eof {
 				if closeOnEOF {
 					if c, ok := w.(io.Closer); ok {
 						_ = c.Close()
@@ -174,11 +340,20 @@ func (o *opState) stdinWriter(w io.Writer, closeOnEOF bool) {
 				}
 				return
 			}
-			if err := writeFull(w, ev.data); err != nil {
+			if err := writeFull(w, buf[:n]); err != nil {
+				o.notifyStdinClosed()
 				return
 			}
+			if err := o.grantStdin(n); err != nil {
+				o.cancel(err)
+				return
+			}
+			continue
+		}
+		select {
 		case <-o.stdinStop:
 			return
+		case <-o.stdinQ.signal:
 		}
 	}
 }
@@ -227,6 +402,11 @@ func (o *opState) controlLoop(opts controlOptions) {
 		case FrameStdin:
 			if !opts.allowStdin {
 				o.sendError(ErrorCodeBadRequest, "this operation does not accept stdin")
+				o.cancel(errProtocolViolation)
+				return
+			}
+			if o.stdinQ.halfClosed() {
+				o.sendError(ErrorCodeBadRequest, "stdin is already half-closed")
 				o.cancel(errProtocolViolation)
 				return
 			}
@@ -328,8 +508,14 @@ func (o *opState) runStream(proc *process, outputs []outputStream, stdinW *os.Fi
 		pumpWG.Wait()
 		close(pumpsDone)
 	}()
+	stdinDone := make(chan struct{})
 	if ctl.allowStdin && stdinW != nil {
-		go o.stdinWriter(stdinW, ctl.allowEOF)
+		go func() {
+			defer close(stdinDone)
+			o.stdinWriter(stdinW, ctl.allowEOF)
+		}()
+	} else {
+		close(stdinDone)
 	}
 	go o.controlLoop(ctl)
 
@@ -343,6 +529,10 @@ func (o *opState) runStream(proc *process, outputs []outputStream, stdinW *os.Fi
 		if stdinCloser != nil {
 			_ = stdinCloser.Close()
 		}
+	}
+	waitStdin := func() {
+		stopStdinWriter()
+		waitPumps(stdinDone, defaultDrainGrace)
 	}
 	defer func() {
 		stopStdinWriter()
@@ -358,6 +548,7 @@ func (o *opState) runStream(proc *process, outputs []outputStream, stdinW *os.Fi
 		proc.terminate(o.h.cfg.TerminateGrace)
 		closeOutputs()
 		waitPumps(pumpsDone, defaultDrainGrace)
+		waitStdin()
 		_ = o.sendExit(proc.status())
 		return o.outcome(reason)
 	}
@@ -389,6 +580,7 @@ func (o *opState) runStream(proc *process, outputs []outputStream, stdinW *os.Fi
 			return fmt.Errorf("%w: output could not be drained", ErrStreamClosed)
 		}
 	}
+	waitStdin()
 	if err := o.sendExit(proc.status()); err != nil {
 		return err
 	}

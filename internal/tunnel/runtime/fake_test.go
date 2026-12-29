@@ -391,6 +391,11 @@ func (o *fakeOp) run(ctx context.Context) {
 				_ = o.stderrW.Close()
 			}
 		}
+		// A finished fake operation can no longer consume stdin; unblocking a
+		// pending stdin writer mirrors a real helper whose child exited.
+		if o.stdinW != nil {
+			_ = o.stdinW.Close()
+		}
 		o.mu.Lock()
 		o.status = status
 		o.err = err

@@ -152,12 +152,15 @@ func (h *Handler) parseHello(payload []byte) (*helloMetadata, *helloRejection) {
 	return &meta, nil
 }
 
-// sendAck writes the ACK metadata for this handler.
-func (h *Handler) sendAck(writer *FrameWriter) error {
+// sendAck writes the ACK metadata for this handler. stdinWindow is the initial
+// stdin byte credit when the client opted into stdin flow control; zero omits
+// flow control from the ACK.
+func (h *Handler) sendAck(writer *FrameWriter, stdinWindow int) error {
 	payload, err := encodeMetadata(ackMetadata{
 		Protocol:     h.cfg.Protocol,
 		Build:        h.cfg.Build,
 		Capabilities: Capabilities(),
+		StdinWindow:  stdinWindow,
 	})
 	if err != nil {
 		return err
@@ -227,12 +230,12 @@ func (h *Handler) Serve(ctx context.Context, stream io.ReadWriteCloser) error {
 	}
 	switch hello.Op {
 	case OpPing:
-		if err := h.sendAck(writer); err != nil {
+		if err := h.sendAck(writer, 0); err != nil {
 			return err
 		}
 		return writer.WriteFrame(FramePong, nil)
 	case OpShutdown:
-		if err := h.sendAck(writer); err != nil {
+		if err := h.sendAck(writer, 0); err != nil {
 			return err
 		}
 		if h.cfg.ShutdownRequested != nil {

@@ -153,10 +153,137 @@ func (sc *serverConn) close() {
 	sc.closeOnce.Do(func() { _ = sc.conn.Close() })
 }
 
-// stdinItem is one queued stdin chunk or a stdin EOF marker.
-type stdinItem struct {
-	data []byte
-	eof  bool
+// stdinRelayQueue buffers credit-limited client stdin for one operation in the
+// daemon. It is byte-bounded rather than frame-bounded: clients may send many
+// small frames (interactive keystrokes, SFTP control bytes, partial rsync
+// writes), so a slot-counted channel could fill while most of the 256KiB byte
+// window is still unused and block the local control-frame reader. The byte
+// limit matches stdinWindowBytes, and the half-close marker consumes no space.
+// The backing buffer is a ring that grows lazily and is retained across chunks
+// so a large stream does not allocate once per frame.
+type stdinRelayQueue struct {
+	mu     sync.Mutex
+	buf    []byte
+	head   int
+	size   int
+	eof    bool
+	limit  int
+	signal chan struct{}
+}
+
+// newStdinRelayQueue returns an empty byte-bounded stdin relay queue.
+func newStdinRelayQueue(limit int) *stdinRelayQueue {
+	return &stdinRelayQueue{limit: limit, signal: make(chan struct{}, 1)}
+}
+
+// growLocked grows the ring to at least need bytes, copying buffered data in
+// logical order. The caller holds q.mu.
+func (q *stdinRelayQueue) growLocked(need int) {
+	if len(q.buf) >= need {
+		return
+	}
+	newCap := len(q.buf)
+	if newCap == 0 {
+		newCap = streamChunkSize
+		if newCap > q.limit {
+			newCap = q.limit
+		}
+	}
+	for newCap < need {
+		newCap *= 2
+		if newCap > q.limit {
+			newCap = q.limit
+		}
+	}
+	if newCap < need {
+		newCap = need
+	}
+	nb := make([]byte, newCap)
+	for i := 0; i < q.size; i++ {
+		nb[i] = q.buf[(q.head+i)%len(q.buf)]
+	}
+	q.buf = nb
+	q.head = 0
+}
+
+// push appends a copy of data to the ring unless doing so would exceed the
+// byte limit. It never blocks the local frame reader.
+func (q *stdinRelayQueue) push(data []byte) bool {
+	if len(data) == 0 {
+		return true
+	}
+	q.mu.Lock()
+	if q.size+len(data) > q.limit {
+		q.mu.Unlock()
+		return false
+	}
+	q.growLocked(q.size + len(data))
+	tail := (q.head + q.size) % len(q.buf)
+	copied := copy(q.buf[tail:], data)
+	if copied < len(data) {
+		copy(q.buf, data[copied:])
+	}
+	q.size += len(data)
+	q.mu.Unlock()
+	q.notify()
+	return true
+}
+
+// pushEOF records the half-close marker. It is idempotent.
+func (q *stdinRelayQueue) pushEOF() {
+	q.mu.Lock()
+	q.eof = true
+	q.mu.Unlock()
+	q.notify()
+}
+
+// take copies up to len(dst) buffered bytes into dst. With no buffered bytes
+// it reports eof for a queued half-close, otherwise ok=false.
+func (q *stdinRelayQueue) take(dst []byte) (n int, eof, ok bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.size > 0 {
+		n = len(dst)
+		if n > q.size {
+			n = q.size
+		}
+		first := len(q.buf) - q.head
+		if first > n {
+			first = n
+		}
+		copied := copy(dst[:n], q.buf[q.head:q.head+first])
+		if copied < n {
+			copy(dst[copied:n], q.buf[:n-copied])
+		}
+		q.head += n
+		if q.head >= len(q.buf) {
+			q.head -= len(q.buf)
+		}
+		q.size -= n
+		if q.size == 0 {
+			q.head = 0
+		}
+		return n, false, true
+	}
+	if q.eof {
+		return 0, true, true
+	}
+	return 0, false, false
+}
+
+// halfClosed reports whether a half-close marker was queued.
+func (q *stdinRelayQueue) halfClosed() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.eof
+}
+
+// notify wakes a waiting stdin writer.
+func (q *stdinRelayQueue) notify() {
+	select {
+	case q.signal <- struct{}{}:
+	default:
+	}
 }
 
 // buildStatus assembles the structured owner status. compatible reflects the
@@ -862,21 +989,26 @@ func (d *daemon) relayOperation(sc *serverConn, op AssetOperation, spec Operatio
 	go pump(op.Stdout(), frameStdout)
 	go pump(op.Stderr(), frameStderr)
 
-	// Stdin writer. Client stdin is credit-limited, so this queue can never
-	// fill for a compliant client and the local frame reader stays free to
-	// process cancel and resize even while the helper applies backpressure.
-	stdinCh := make(chan stdinItem, stdinQueueChunks)
+	// Stdin writer. Client stdin is credit-limited, so this byte-bounded queue
+	// can never fill for a compliant client and the local frame reader stays
+	// free to process cancel and resize even while the helper applies
+	// backpressure.
+	stdinQ := newStdinRelayQueue(stdinWindowBytes)
 	var stdinWG sync.WaitGroup
 	if stdin := op.Stdin(); stdin != nil {
 		stdinWG.Add(1)
 		go func() {
 			defer stdinWG.Done()
+			buf := make([]byte, streamChunkSize)
 			for {
 				select {
 				case <-opDone:
 					return
-				case item := <-stdinCh:
-					if item.eof {
+				default:
+				}
+				n, eof, ok := stdinQ.take(buf)
+				if ok {
+					if eof {
 						if err := stdin.Close(); err != nil {
 							opCancel()
 							op.Cancel()
@@ -884,19 +1016,37 @@ func (d *daemon) relayOperation(sc *serverConn, op AssetOperation, spec Operatio
 						}
 						continue
 					}
-					if _, err := stdin.Write(item.data); err != nil {
-						opCancel()
-						op.Cancel()
-						return
+					written := 0
+					for written < n {
+						w, err := stdin.Write(buf[written:n])
+						if w > 0 {
+							stdinCredit.Add(int64(w))
+							if werr := sc.writeJSON(frameStdinWindow, windowMsg{Bytes: w}); werr != nil {
+								callerLost.Store(true)
+								notifyCancel()
+								opCancel()
+								op.Cancel()
+								return
+							}
+							written += w
+						}
+						if err != nil {
+							opCancel()
+							op.Cancel()
+							return
+						}
+						if w == 0 {
+							opCancel()
+							op.Cancel()
+							return
+						}
 					}
-					stdinCredit.Add(int64(len(item.data)))
-					if err := sc.writeJSON(frameStdinWindow, windowMsg{Bytes: len(item.data)}); err != nil {
-						callerLost.Store(true)
-						notifyCancel()
-						opCancel()
-						op.Cancel()
-						return
-					}
+					continue
+				}
+				select {
+				case <-opDone:
+					return
+				case <-stdinQ.signal:
 				}
 			}
 		}()
@@ -928,6 +1078,13 @@ func (d *daemon) relayOperation(sc *serverConn, op AssetOperation, spec Operatio
 					op.Cancel()
 					return
 				}
+				if stdinQ.halfClosed() {
+					setProtoErr(fmt.Errorf("%w: stdin is already half-closed", ErrProtocol))
+					notifyCancel()
+					opCancel()
+					op.Cancel()
+					return
+				}
 				n := int64(len(f.payload))
 				ok := false
 				for {
@@ -947,20 +1104,18 @@ func (d *daemon) relayOperation(sc *serverConn, op AssetOperation, spec Operatio
 					op.Cancel()
 					return
 				}
-				select {
-				case stdinCh <- stdinItem{data: f.payload}:
-				case <-opDone:
+				if !stdinQ.push(f.payload) {
+					setProtoErr(fmt.Errorf("%w: client exceeded the stdin flow-control window", ErrProtocol))
+					notifyCancel()
+					opCancel()
+					op.Cancel()
 					return
 				}
 			case frameStdinEOF:
 				if op.Stdin() == nil {
 					continue
 				}
-				select {
-				case stdinCh <- stdinItem{eof: true}:
-				case <-opDone:
-					return
-				}
+				stdinQ.pushEOF()
 			case frameResize:
 				var msg resizeMsg
 				if err := decodeJSONFrame(f, &msg); err != nil {

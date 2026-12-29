@@ -1014,6 +1014,14 @@ or silence them. See the package documentation
 - **rsync download**: the `ssh-pipe` bridge can hang on downloads larger than
   about 4 KB due to KoKo's half-close behavior. Only the upload direction is
   verified; use `jms sftp` for downloads.
+- **rsync upload to slow destinations (tunnel mode, v1.1.0 and earlier)**: older
+  builds abort a large tunnel-mode upload with `stdin_overflow` when a slow
+  destination (for example NFS) fills the helper's 1 MiB stdin queue. Current
+  builds negotiate byte-credit stdin backpressure between owner and helper, so
+  a slow destination applies backpressure instead of aborting. Upgrade the
+  local CLI, owner and asset helper together; on older builds,
+  `rsync --no-inc-recursive -e 'jms ssh-pipe --via tunnel'` is an interim
+  workaround that still gives up default incremental recursion.
 - **WS output**: the WebSocket terminal merges stdout and stderr into one
   cleaned text stream. It is not a byte-equivalent substitute for SSH's
   separate channels, and fast-exit output is subject to the same KoKo race.

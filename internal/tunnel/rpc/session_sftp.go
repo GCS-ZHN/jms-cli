@@ -20,7 +20,7 @@ const sftpStderrLimit = 32 * 1024
 // through StderrTail for diagnostics.
 type SFTPSession struct {
 	c    *Client
-	base sessionBase
+	base *sessionBase
 
 	outR *io.PipeReader
 	outW *io.PipeWriter
@@ -36,12 +36,13 @@ type SFTPSession struct {
 }
 
 // newSFTPSession starts the frame pump for an already-acknowledged sftp
-// session.
-func newSFTPSession(c *Client) *SFTPSession {
+// session. stdinWindow is the helper's initial stdin byte credit; zero selects
+// legacy no-credit behavior.
+func newSFTPSession(c *Client, stdinWindow int) *SFTPSession {
 	outR, outW := io.Pipe()
 	s := &SFTPSession{
 		c:    c,
-		base: newSessionBase(c),
+		base: newSessionBase(c, stdinWindow),
 		outR: outR,
 		outW: outW,
 	}
@@ -66,10 +67,10 @@ func (s *SFTPSession) appendStderr(data []byte) {
 // finish records the final result, propagates it to Read and releases the
 // stream.
 func (s *SFTPSession) finish(status ExitStatus, err error) {
-	s.base.markDone(status, err)
 	// The session is over: later writes, resizes and half-closes report
 	// ErrSessionClosed rather than touching a released stream.
 	s.base.markClosed()
+	s.base.markDone(status, err)
 	if err != nil {
 		_ = s.outW.CloseWithError(err)
 	} else {
@@ -96,6 +97,13 @@ func (s *SFTPSession) pump() {
 			}
 		case FrameStderr:
 			s.appendStderr(payload)
+		case FrameStdinWindow:
+			if werr := s.base.addStdinWindow(payload); werr != nil {
+				s.finish(ExitStatus{}, werr)
+				return
+			}
+		case FrameStdinClosed:
+			s.base.markStdinClosed()
 		case FrameExit:
 			status, derr := decodeExit(payload)
 			if derr != nil {
@@ -141,17 +149,7 @@ func (s *SFTPSession) CloseWrite() error {
 		return s.cwErr
 	}
 	s.cwDone = true
-	if s.base.isClosed() {
-		s.cwErr = ErrSessionClosed
-		return s.cwErr
-	}
-	if err := s.c.writer.WriteFrame(FrameStdioEOF, nil); err != nil {
-		if s.base.isClosed() {
-			s.cwErr = ErrSessionClosed
-		} else {
-			s.cwErr = fmt.Errorf("%w: send stdin EOF: %v", ErrStreamClosed, err)
-		}
-	}
+	s.cwErr = s.base.closeWrite()
 	return s.cwErr
 }
 

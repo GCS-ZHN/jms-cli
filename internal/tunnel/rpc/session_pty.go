@@ -17,16 +17,16 @@ import (
 // or call Close to abort.
 type PTYSession struct {
 	c         *Client
-	base      sessionBase
+	base      *sessionBase
 	outR      *io.PipeReader
 	outW      *io.PipeWriter
 	closeOnce sync.Once
 }
 
 // newPTYSession starts the frame pump for an already-acknowledged pty session.
-func newPTYSession(c *Client) *PTYSession {
+func newPTYSession(c *Client, stdinWindow int) *PTYSession {
 	outR, outW := io.Pipe()
-	s := &PTYSession{c: c, base: newSessionBase(c), outR: outR, outW: outW}
+	s := &PTYSession{c: c, base: newSessionBase(c, stdinWindow), outR: outR, outW: outW}
 	go s.pump()
 	return s
 }
@@ -34,10 +34,10 @@ func newPTYSession(c *Client) *PTYSession {
 // finish records the final result, propagates it to Read and releases the
 // stream.
 func (s *PTYSession) finish(status ExitStatus, err error) {
-	s.base.markDone(status, err)
 	// The session is over: later writes, resizes and half-closes report
 	// ErrSessionClosed rather than touching a released stream.
 	s.base.markClosed()
+	s.base.markDone(status, err)
 	if err != nil {
 		_ = s.outW.CloseWithError(err)
 	} else {
@@ -60,6 +60,13 @@ func (s *PTYSession) pump() {
 				s.finish(ExitStatus{}, s.base.outputWriteFailure(werr))
 				return
 			}
+		case FrameStdinWindow:
+			if werr := s.base.addStdinWindow(payload); werr != nil {
+				s.finish(ExitStatus{}, werr)
+				return
+			}
+		case FrameStdinClosed:
+			s.base.markStdinClosed()
 		case FrameExit:
 			status, derr := decodeExit(payload)
 			if derr != nil {

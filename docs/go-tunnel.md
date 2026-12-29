@@ -174,6 +174,34 @@ openrsync 目标的 `<asset>@<server>` 或单个 `<asset>` 与 login 一样解�
   提示（配置了 OTP secret 时仍自动计算）；若需要创建新 owner 且服务端要求交互 MFA，
   会干净失败而不是读取协议输入。
 
+### 4.1 stdin 字节信用与端到端背压
+
+`exec` 没有 stdin；`stdio`、`pty`、`sftp` 的 client 在 `HELLO` 中携带可选字段
+`stdin_flow_control: true`。helper 在 `ACK` 中返回初始 `stdin_window`（当前 1 MiB，
+`stdinWindowBytes`/`MaxStdinWindow`），并在 `stdinWriter` 把字节**成功写入**子进程
+stdin 后发送 `FrameStdinWindow`（帧类型 14，JSON `{"bytes": N}`）归还 credit；client
+按 credit 发送 ≤32 KiB 的 `FrameStdin`，credit 用尽时阻塞 `Write` 而不持有
+`FrameWriter` 锁，因此 helper 的 `controlLoop` 不会被数据背压阻塞，CANCEL/PING/RESIZE
+仍可越过数据流控被及时处理。`stdio`/`sftp` 的 `FrameStdioEOF` 半关闭标记不占字节；
+helper 的 stdin 缓冲是与窗口等大的按字节有界队列（不是按帧数计数），因此慢目标只会
+产生端到端背压，遵守协议的 client 不会触发 `stdin_overflow`；legacy 或违反信用的
+peer 仍受该字节上界保护并以 `stdin_overflow` 中止。
+
+若子进程关闭 stdin 但仍在运行/输出，helper 向已协商 client 发送
+`FrameStdinClosed`（帧类型 15）；阻塞的 `Write` 以 `ErrStdinClosed` 返回，进程的
+stdout 与 EXIT 仍正常完成。会话层用写锁串行化 `Write`/`CloseWrite`，`CloseWrite`
+等待在途 `Write` 后再发送 EOF，`CloseWrite` 之后的 `Write` 返回 `ErrSessionClosed`；
+`Close`/取消通过停止信号唤醒等待 credit 的写端。runtime daemon 的 CLI↔owner stdin
+relay 同样按 256 KiB 字节有界（不再按 32 个帧槽位），避免大量小帧占满槽位而阻塞
+本地控制帧读取。
+
+上述扩展是 RPC 协议 2 的可选协商字段/帧：不提升 `ProtocolVersion`、`helper_protocol_version`
+（仍为 2）、`startup_protocol` 或 `tunnel status` schema；旧 helper 的 ACK 无
+`stdin_window` 时新 client 退回 legacy、旧 client 不请求时 helper 不发送 14/15 帧。
+真实 tunnel 仍要求本地 CLI/owner/helper 为同一 `Version`+`Revision` 构建。v1.1.0 及
+更早构建对慢目标仍可能报 `stdin_overflow`，过渡期可在旧构建侧使用
+`rsync --no-inc-recursive` 规避，直到三方都升级到包含该修复的匹配构建。
+
 ## 5. 状态与人类/JSON 输出
 
 `tunnel up --json`、`tunnel status [target] --json` 输出同一结构；无目标 `status` 列出

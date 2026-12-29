@@ -186,6 +186,12 @@ func (c *Client) readHandshakeReply(op string) (*ackMetadata, error) {
 			if perr := CheckProtocol(ack.Protocol); perr != nil {
 				return nil, perr
 			}
+			if ack.StdinWindow < 0 || ack.StdinWindow > MaxStdinWindow {
+				return nil, fmt.Errorf("%w: invalid stdin window %d", ErrProtocol, ack.StdinWindow)
+			}
+			if ack.StdinWindow != 0 && op != OpPTY && op != OpStdio && op != OpSFTP {
+				return nil, fmt.Errorf("%w: stdin window for operation without stdin", ErrProtocol)
+			}
 			if c.cfg.Build != (buildinfo.Info{}) && !c.cfg.Build.Equal(ack.Build) {
 				return nil, fmt.Errorf("%w: helper build %s, client requires %s",
 					ErrBuildMismatch, ack.Build.String(), c.cfg.Build.String())
@@ -466,19 +472,21 @@ func (c *Client) OpenPTY(ctx context.Context, req PTYRequest) (*PTYSession, erro
 		_ = c.Close()
 		return nil, err
 	}
-	if _, err := c.handshake(ctx, helloMetadata{
-		Protocol: c.cfg.Protocol,
-		Token:    c.cfg.Token,
-		Op:       OpPTY,
-		Term:     norm.Term,
-		Width:    norm.Cols,
-		Height:   norm.Rows,
-		Env:      norm.Env,
-	}); err != nil {
+	ack, err := c.handshake(ctx, helloMetadata{
+		Protocol:         c.cfg.Protocol,
+		Token:            c.cfg.Token,
+		Op:               OpPTY,
+		Term:             norm.Term,
+		Width:            norm.Cols,
+		Height:           norm.Rows,
+		Env:              norm.Env,
+		StdinFlowControl: true,
+	})
+	if err != nil {
 		_ = c.Close()
 		return nil, err
 	}
-	return newPTYSession(c), nil
+	return newPTYSession(c, ack.StdinWindow), nil
 }
 
 // OpenStdio starts a command for ssh-pipe with full-duplex stdin, separate
@@ -501,17 +509,19 @@ func (c *Client) OpenStdio(ctx context.Context, req StdioRequest) (*StdioSession
 		return nil, err
 	}
 	login := req.LoginShell
-	if _, err := c.handshake(ctx, helloMetadata{
-		Protocol:   c.cfg.Protocol,
-		Token:      c.cfg.Token,
-		Op:         OpStdio,
-		Command:    req.Command,
-		LoginShell: &login,
-	}); err != nil {
+	ack, err := c.handshake(ctx, helloMetadata{
+		Protocol:         c.cfg.Protocol,
+		Token:            c.cfg.Token,
+		Op:               OpStdio,
+		Command:          req.Command,
+		LoginShell:       &login,
+		StdinFlowControl: true,
+	})
+	if err != nil {
 		_ = c.Close()
 		return nil, err
 	}
-	return newStdioSession(c), nil
+	return newStdioSession(c, ack.StdinWindow), nil
 }
 
 // OpenSFTP starts the helper's trusted sftp-server and bridges its raw stdio
@@ -529,13 +539,15 @@ func (c *Client) OpenSFTP(ctx context.Context) (*SFTPSession, error) {
 		_ = c.Close()
 		return nil, err
 	}
-	if _, err := c.handshake(ctx, helloMetadata{
-		Protocol: c.cfg.Protocol,
-		Token:    c.cfg.Token,
-		Op:       OpSFTP,
-	}); err != nil {
+	ack, err := c.handshake(ctx, helloMetadata{
+		Protocol:         c.cfg.Protocol,
+		Token:            c.cfg.Token,
+		Op:               OpSFTP,
+		StdinFlowControl: true,
+	})
+	if err != nil {
 		_ = c.Close()
 		return nil, err
 	}
-	return newSFTPSession(c), nil
+	return newSFTPSession(c, ack.StdinWindow), nil
 }

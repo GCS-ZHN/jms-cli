@@ -17,7 +17,10 @@ import (
 // Version 1 was the historical Python token-first protocol. This Go protocol
 // is version 2: its startup handshake announces the helper build before any
 // token is sent, and it adds the stdio/sftp operations and the stdin half-close
-// frame. Implementations of different protocol versions do not interoperate.
+// frame. Within version 2, stdin flow control is negotiated optionally: a
+// client that sets stdin_flow_control in HELLO receives a stdin_window in ACK
+// and STDIN_WINDOW credit frames; peers that do not opt in keep the legacy
+// behavior. Implementations of different protocol versions do not interoperate.
 const ProtocolVersion = 2
 
 // Token bounds. The helper generates a 256-bit random token encoded as hex;
@@ -70,6 +73,14 @@ const (
 	// DefaultCols and DefaultRows are used when a pty request omits a size.
 	DefaultCols = 80
 	DefaultRows = 24
+	// stdinWindowBytes is the initial and maximum outstanding stdin byte
+	// credit granted to a flow-controlled client. It bounds helper-side
+	// buffering while letting rsync burst ahead of a slow destination.
+	stdinWindowBytes = 1 << 20
+	// MaxStdinWindow bounds the stdin window a helper may advertise in ACK.
+	// It matches the current helper window; changing it requires a matching
+	// helper build (tunnel participants always share a build).
+	MaxStdinWindow = stdinWindowBytes
 	// MaxDimension is the largest accepted terminal width or height.
 	MaxDimension = 65535
 	// MaxTermLength is the largest accepted TERM value.
@@ -111,6 +122,9 @@ var (
 	ErrUnsupportedPlatform = errors.New("rpc: operation is not supported on this platform")
 	// ErrSFTPUnavailable reports that no trusted sftp-server path is usable.
 	ErrSFTPUnavailable = errors.New("rpc: no trusted sftp-server available")
+	// ErrStdinClosed reports that the remote process closed its stdin while a
+	// flow-controlled stdin write was pending.
+	ErrStdinClosed = errors.New("rpc: stdin closed by remote process")
 )
 
 // ServerError is an ERROR frame sent by the helper. Code is one of the
@@ -407,6 +421,13 @@ type resizeMetadata struct {
 	Height int `json:"height"`
 }
 
+// stdinWindowMetadata is the JSON payload of a STDIN_WINDOW frame. Bytes is
+// additional stdin byte credit granted by the helper after it writes bytes to
+// the remote process.
+type stdinWindowMetadata struct {
+	Bytes int `json:"bytes"`
+}
+
 // normalizeResize validates a resize request. Zero dimensions select the
 // defaults so a partial metadata object is harmless; negative or oversized
 // values are rejected.
@@ -430,6 +451,10 @@ type ackMetadata struct {
 	Protocol     int            `json:"protocol"`
 	Build        buildinfo.Info `json:"build"`
 	Capabilities []string       `json:"capabilities"`
+	// StdinWindow is the initial stdin byte credit for a flow-controlled
+	// operation. Zero means the client did not opt in, or the helper does not
+	// implement flow control, and the legacy no-credit behavior applies.
+	StdinWindow int `json:"stdin_window,omitempty"`
 }
 
 // helloMetadata is the JSON payload of a HELLO frame.
@@ -443,6 +468,10 @@ type helloMetadata struct {
 	Width      int               `json:"width,omitempty"`
 	Height     int               `json:"height,omitempty"`
 	Env        map[string]string `json:"env,omitempty"`
+	// StdinFlowControl requests byte-credit flow control for an operation
+	// with stdin. Helpers that support it include stdin_window in ACK and
+	// send STDIN_WINDOW frames; old helpers ignore the field.
+	StdinFlowControl bool `json:"stdin_flow_control,omitempty"`
 }
 
 // errorMetadata is the JSON payload of an ERROR frame.

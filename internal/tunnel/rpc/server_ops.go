@@ -72,6 +72,7 @@ func (h *Handler) runPipedCommand(
 	writer *FrameWriter,
 	cmd *exec.Cmd,
 	allowStdin bool,
+	stdinWindow int,
 	startErrCode, startErrPrefix string,
 ) error {
 	pipes, err := newPipeSet(allowStdin)
@@ -99,8 +100,8 @@ func (h *Handler) runPipedCommand(
 		return err
 	}
 
-	o := newOpState(ctx, h, reader, writer)
-	if err := o.h.sendAck(o.writer); err != nil {
+	o := newOpState(ctx, h, reader, writer, stdinWindow > 0)
+	if err := o.h.sendAck(o.writer, stdinWindow); err != nil {
 		proc.terminate(h.cfg.TerminateGrace)
 		pipes.closeAll()
 		return err
@@ -117,6 +118,16 @@ func (h *Handler) runPipedCommand(
 	)
 }
 
+// stdinFlowWindow returns the initial stdin byte credit advertised in ACK. It
+// is nonzero only when the operation accepts stdin and the client opted into
+// flow control; peers that did not opt in keep the legacy behavior.
+func stdinFlowWindow(hello *helloMetadata, allowStdin bool) int {
+	if allowStdin && hello != nil && hello.StdinFlowControl {
+		return stdinWindowBytes
+	}
+	return 0
+}
+
 // serveExec runs one v1-style command. When HELLO omits login_shell the
 // historical default (login shell, -lc) applies.
 func (h *Handler) serveExec(ctx context.Context, reader *FrameReader, writer *FrameWriter, hello *helloMetadata) error {
@@ -128,7 +139,7 @@ func (h *Handler) serveExec(ctx context.Context, reader *FrameReader, writer *Fr
 		_ = writeErrorFrame(writer, ErrorCodeBadRequest, err.Error())
 		return err
 	}
-	return h.runPipedCommand(ctx, reader, writer, newShellCommand(h, hello.Command, login), false, ErrorCodeExecFailed, "cannot start command")
+	return h.runPipedCommand(ctx, reader, writer, newShellCommand(h, hello.Command, login), false, 0, ErrorCodeExecFailed, "cannot start command")
 }
 
 // serveStdio runs one ssh-pipe command with shell -c semantics (the same way
@@ -143,13 +154,13 @@ func (h *Handler) serveStdio(ctx context.Context, reader *FrameReader, writer *F
 		_ = writeErrorFrame(writer, ErrorCodeBadRequest, err.Error())
 		return err
 	}
-	return h.runPipedCommand(ctx, reader, writer, newShellCommand(h, hello.Command, login), true, ErrorCodeExecFailed, "cannot start command")
+	return h.runPipedCommand(ctx, reader, writer, newShellCommand(h, hello.Command, login), true, stdinFlowWindow(hello, true), ErrorCodeExecFailed, "cannot start command")
 }
 
 // serveSFTP starts a trusted system sftp-server directly (no shell, no PATH
 // lookup) with its stdin/stdout bridged to raw RPC frames and its stderr
 // drained as STDERR frames. The client decides nothing about the path.
-func (h *Handler) serveSFTP(ctx context.Context, reader *FrameReader, writer *FrameWriter, _ *helloMetadata) error {
+func (h *Handler) serveSFTP(ctx context.Context, reader *FrameReader, writer *FrameWriter, hello *helloMetadata) error {
 	path, err := ResolveSFTPPath(h.cfg.SFTPPath)
 	if err != nil {
 		_ = writeErrorFrame(writer, ErrorCodeSFTPUnavailable, err.Error())
@@ -158,7 +169,7 @@ func (h *Handler) serveSFTP(ctx context.Context, reader *FrameReader, writer *Fr
 	cmd := exec.Command(path)
 	cmd.Env = os.Environ()
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	return h.runPipedCommand(ctx, reader, writer, cmd, true, ErrorCodeSFTPUnavailable, "cannot start sftp-server")
+	return h.runPipedCommand(ctx, reader, writer, cmd, true, stdinFlowWindow(hello, true), ErrorCodeSFTPUnavailable, "cannot start sftp-server")
 }
 
 // servePTY allocates a real pty, starts the user's login shell as a session
@@ -204,8 +215,9 @@ func (h *Handler) servePTY(ctx context.Context, reader *FrameReader, writer *Fra
 		_ = writeErrorFrame(writer, ErrorCodePTYFailed, "cannot start login shell: "+err.Error())
 		return err
 	}
-	o := newOpState(ctx, h, reader, writer)
-	if err := o.h.sendAck(o.writer); err != nil {
+	stdinWindow := stdinFlowWindow(hello, true)
+	o := newOpState(ctx, h, reader, writer, stdinWindow > 0)
+	if err := o.h.sendAck(o.writer, stdinWindow); err != nil {
 		proc.terminate(h.cfg.TerminateGrace)
 		_ = master.Close()
 		return err
