@@ -4,6 +4,9 @@
 > （含 2026-12-29 的 follow-up 评论）。相关实现说明见 [go-tunnel.md](go-tunnel.md)，
 > 真机验收记录见 [TUNNEL_CHECKLIST.md](../testdata/acceptance/TUNNEL_CHECKLIST.md)。
 >
+> **发布状态**：该修复已随 **v1.1.1** 发布（annotated tag `v1.1.1` → main commit
+> `93e5b1d`，Release workflow `52544212870`，2026-12-29）。
+>
 > **基线**：`v1.1.0`（commit `9c1f83db2207cb221cf648faea12952e0e8fd19b`）。本文写作
 > 开始时的干净基线提交为 `9fa1da1`，其中 `internal/tunnel`、`internal/bridge`、
 > `internal/cli` 与 `v1.1.0` 相同。**本文引用的行号均以该基线为准**；修复提交落地后

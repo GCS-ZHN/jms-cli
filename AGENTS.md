@@ -303,6 +303,13 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   构建身份（`Version=1.1.0` + revision `9c1f83d`、`vcs.modified=false`）。本机 `jms`、
   `jumpserver`、`jms-go` 已更新为 v1.1.0 正式产物；资产侧 helper 仍为验证时的
   `1.1.0-dev`，与正式版构建不匹配，使用 tunnel 前需另行更新到匹配构建。
+- **v1.1.1** 已发布：annotated tag `v1.1.1` 指向 `93e5b1d`（PR #11 合并提交，含
+  `9aeb794`/`b3e4d79`/`81a9d0c`），Release workflow `52544212870` 成功；四个归档与
+  `checksums.txt` 已核对 SHA256/GitHub 摘要、归档内容（`jms`/`LICENSE`/`README.md`）和
+  构建身份（`Version=1.1.1` + revision `93e5b1d`、`vcs.modified=false`）；本机 `jms`、
+  `jumpserver`、`jms-go` 已更新为 v1.1.1 正式产物；资产侧 helper 仍为旧构建，使用 tunnel
+  前需更新到匹配构建。TUN-15 真机证据在代码相同的 `b3e4d79` 上完成，最终发布产物未另跑
+  真机；真实 NFS/68GB 全树仍 NOT RUN。
 - 许可证为位于根目录的 MITNC-1.0（`LicenseRef-MITNC-1.0`）；源码分发和发布归档必须保留
   `LICENSE`，不得删除或改写许可条件。
 - Python 时代的 `scripts/pre-commit`、`scripts/pre-push`、`.flake8`、旧域 `skills/` 和

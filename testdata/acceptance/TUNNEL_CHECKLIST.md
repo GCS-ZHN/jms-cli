@@ -70,6 +70,7 @@ help updates. `93a46dc` only changes helper ready-state publication order
 | Default-alias ssh-pipe acceptance build | `818e1a63cf52dbb5a7f3473ac6591ae5fc77434d` (clean commit `f6d4a94` + docs; runs TUN-14; local CLI and asset helper both `1.1.0-dev` + this revision) |
 | Issue #10 baseline build | `9fa1da1d8e1c548781afc5826f947afe4f615f07` (clean v1.1.0 source; runs TUN-15 baseline; local CLI and temporary asset helper both `1.1.0-dev` + this revision) |
 | Issue #10 fixed/tunable build | `b3e4d795469bd6a192924acc0c7cd64fb75b216c` (clean commits `9aeb794` + `b3e4d79`; runs TUN-15 fixed; local CLI and temporary asset helper both `1.1.0-dev` + this revision) |
+| v1.1.1 release build | `93e5b1de51f8f76040f4b04b59d2670c878ddf5c` (annotated tag `v1.1.1`, PR #11 merge containing `9aeb794`/`b3e4d79` + release-status docs; built by Release workflow `52544212870`) |
 | Local CLI | macOS arm64, built at `27f72d4`, `fb69299`, and installed at `2f03fb3` as `jms-go` for manual testing |
 | Asset helper | Linux x86-64, built from the same revision as the local CLI for each live run; `dev` for the first runs, installed at `2f03fb3` as `/usr/local/bin/jms` for manual testing |
 | Protocol layers | local CLI/daemon `protocol_version=1`; helper RPC `helper_protocol_version=2`; helper startup protocol `1` |
@@ -102,6 +103,27 @@ previously installed from `818e1a6` (`1.1.0-dev`) is not build-compatible with
 the v1.1.0 release and was not changed by this local install; update it to a
 matching v1.1.0 helper separately before using tunnels. This release
 verification is not a substitute for live acceptance.
+
+### v1.1.1 release verification (2026-12-29)
+
+The v1.1.1 GitHub Release was built by Release workflow run `52544212870`
+from annotated tag `v1.1.1` on clean `main` commit
+`93e5b1de51f8f76040f4b04b59d2670c878ddf5c` (PR #11 merge, containing the
+stdin-backpressure fix `9aeb794`, tunable `--stdin-window` `b3e4d79`, and
+release-status docs `81a9d0c`). All four archives and `checksums.txt` were
+downloaded: local SHA256 values matched `checksums.txt` and the GitHub asset
+digests, each archive contains `jms`, `LICENSE`, and `README.md`, and all four
+binaries embed Go 1.27.5, module `v1.1.1`, revision `93e5b1db...`, and
+`vcs.modified=false`. The darwin_arm64 binary prints `jms version 1.1.1` and
+lists `--stdin-window` in both `tunnel up --help` and `serve --help`. The
+local `jms`, `jumpserver`, and `jms-go` installs were updated to the official
+v1.1.1 artifact. No new live tunnel run was performed with the final release
+artifact; TUN-15 live evidence was collected on clean fixed build `b3e4d79`
+(same code as the release merge, differing only in release-status docs and
+the merge commit). The asset helper previously installed from an older dev
+build is not build-compatible with v1.1.1 and must be updated separately
+before using tunnels. This release verification is not a substitute for live
+acceptance.
 
 Runs TUN-1..TUN-11 were performed on `27f72d4`. Post-review changes landed in
 `fb69299` (daemon self-build verification, live permission-list revalidation,
