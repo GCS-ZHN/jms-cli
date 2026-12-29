@@ -18,8 +18,14 @@
 ## 当前状态
 
 - 当前代码树是 Go 实现：P0/P1/P2 已落地（配置/认证/SSH/WS/PTY/SFTP/中继/ssh-pipe/
-  公开库/发布配置与文档）。Go **v1.1.0** 是当前正式发布版本（v1.0.0 是首个 Go 正式发布
-  版本）；CI/CD 已切换为 Go 工作流，当前许可证为 MITNC-1.0。
+  公开库/发布配置与文档）。Go **v1.1.1** 是当前正式发布版本（v1.1.0 为上一发布，v1.0.0
+  是首个 Go 正式发布版本）；CI/CD 已切换为 Go 工作流，当前许可证为 MITNC-1.0。
+- **v1.1.1** 是 issue #10 的 bugfix release：helper RPC 增加可选协商的 stdin 字节 credit
+  背压、按字节有界的环形队列、`FrameStdinClosed` 与写序/取消修正；runtime daemon relay
+  改为字节队列；`tunnel up`/`serve` 新增 `--stdin-window SIZE`（默认 1 MiB，32 KiB..64 MiB）。
+  真机 TUN-15 在基线 `9fa1da1` 复现真实 KoKo tunnel + 真实 rsync 的慢消费者
+  `stdin_overflow`（exit 10），在修复构建 `b3e4d79` 同场景、默认增量递归 1280 文件/160 MiB
+  及 `--stdin-window 4MiB` 下均 exit 0 且哈希一致；真实 NFS/68 GB 全树/吞吐基准仍 NOT RUN。
 - **v1.1.0** 包含 tunnel（`tunnel up|status|down`、`serve`、`--via tunnel`）、`jms stat`、
   Web 登录状态缓存与 `skills/jms` 使用 skill，并移除本地 MCP server；公开 Go 库契约未因
   tunnel/stat 变化。设计与协议见 `docs/go-tunnel.md`，真机验收见
