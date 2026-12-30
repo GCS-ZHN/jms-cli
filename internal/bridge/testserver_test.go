@@ -330,12 +330,14 @@ func (s *testSSHServer) acceptExec(ch xssh.Channel, reqs <-chan *xssh.Request) (
 		}
 
 		if s.rejectExec {
-			if req.WantReply {
-				_ = req.Reply(false, nil)
-			}
+			// Record before replying: the client returns on the rejection and
+			// tests may inspect the received command immediately afterwards.
 			s.mu.Lock()
 			s.commands = append(s.commands, payload.Command)
 			s.mu.Unlock()
+			if req.WantReply {
+				_ = req.Reply(false, nil)
+			}
 			return "", false
 		}
 
