@@ -50,6 +50,15 @@ type Remote interface {
 	Close() error
 }
 
+// ExitByteGuard may be implemented by a Remote whose incoming data can carry
+// arbitrary bytes, such as a terminal file-transfer protocol. While
+// SuppressExitByte returns true, Relay forwards the configured exit byte as
+// ordinary input instead of treating it as a disconnect request. The guard
+// must be safe to call from the input loop while the remote is active.
+type ExitByteGuard interface {
+	SuppressExitByte() bool
+}
+
 // Options configures a relay. Zero values select os.Stdin, os.Stdout and
 // Ctrl+].
 type Options struct {
@@ -171,7 +180,9 @@ func Relay(ctx context.Context, remote Remote, opts Options) error {
 				return nil
 			}
 			data := buf[:read]
-			if idx := bytes.IndexByte(data, opts.ExitByte); idx >= 0 {
+			guard, guarded := remote.(ExitByteGuard)
+			suppressExit := guarded && guard.SuppressExitByte()
+			if idx := bytes.IndexByte(data, opts.ExitByte); idx >= 0 && !suppressExit {
 				if idx > 0 {
 					if _, err := remote.Write(data[:idx]); err != nil {
 						return fmt.Errorf("console: send input: %w", err)

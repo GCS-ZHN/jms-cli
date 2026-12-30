@@ -14,10 +14,13 @@ import (
 
 // loginOptions holds the flags of `login`.
 type loginOptions struct {
-	backend  string
-	account  string
-	protocol string
-	via      string
+	backend      string
+	account      string
+	protocol     string
+	via          string
+	trzsz        bool
+	noTrzsz      bool
+	downloadPath string
 }
 
 // newLoginCommand builds `jms login [flags] <target>`.
@@ -48,6 +51,12 @@ type, color capabilities and initial size come from this invocation, not from
 the daemon's startup environment. --via tunnel cannot be combined with an
 explicit --backend.
 
+Interactive SSH and tunnel sessions enable native trzsz support by default.
+Remote trz/tsz commands then use a local file chooser and progress display
+while file bytes travel through the existing session. The remote shell must
+provide trz/tsz. WebSocket sessions do not support byte-transparent transfers
+and continue without it. Use --no-trzsz to disable the integration.
+
 The transport registry selects the backend; the CLI logs the backend that was
 actually opened. Interactive login requires a terminal on stdin; a non-TTY
 stdin fails cleanly with exit code 1.
@@ -72,6 +81,9 @@ Examples:
 			if err := validateVia(opts.via, cmd.Flags().Changed("backend")); err != nil {
 				return err
 			}
+			if opts.noTrzsz {
+				opts.trzsz = false
+			}
 			return runLogin(cmd.Context(), deps, rootOpts.configPath, args[0], opts)
 		},
 	}
@@ -80,6 +92,9 @@ Examples:
 	cmd.Flags().StringVar(&opts.account, "account", "", "account alias override")
 	cmd.Flags().StringVar(&opts.protocol, "protocol", "", "protocol override")
 	cmd.Flags().StringVar(&opts.via, "via", "", "transport route: tunnel (reuse a persistent SSH tunnel)")
+	cmd.Flags().BoolVar(&opts.trzsz, "trzsz", true, "enable local trzsz integration (trz/tsz) in interactive SSH and tunnel sessions")
+	cmd.Flags().BoolVar(&opts.noTrzsz, "no-trzsz", false, "disable local trzsz integration")
+	cmd.Flags().StringVar(&opts.downloadPath, "download-path", "", "save trzsz downloads to this local directory instead of using the file chooser")
 	return cmd
 }
 
@@ -150,8 +165,23 @@ func runLogin(ctx context.Context, deps Deps, configPath, targetSpec string, opt
 	}
 	slog.Info("Starting interactive session; press Ctrl+] to exit")
 
-	if err := interactive.Interactive(interactiveCtx); err != nil {
-		return fmt.Errorf("interactive session on %q: %w", target.Asset, err)
+	var interactiveErr error
+	if opts.trzsz {
+		if withOptions, ok := terminal.(transport.InteractiveTerminalWithOptions); ok {
+			interactiveErr = withOptions.InteractiveWithOptions(interactiveCtx, transport.InteractiveOptions{
+				EnableTrzsz:       true,
+				TrzszDownloadPath: opts.downloadPath,
+			})
+		} else {
+			slog.Warn("trzsz is not available for this backend; continuing without terminal file transfers",
+				"backend", terminal.BackendName())
+			interactiveErr = interactive.Interactive(interactiveCtx)
+		}
+	} else {
+		interactiveErr = interactive.Interactive(interactiveCtx)
+	}
+	if interactiveErr != nil {
+		return fmt.Errorf("interactive session on %q: %w", target.Asset, interactiveErr)
 	}
 	slog.Info("Interactive session ended")
 	return nil

@@ -14,6 +14,8 @@ import (
 	"golang.org/x/term"
 
 	"github.com/GCS-ZHN/jms-cli/internal/console"
+	"github.com/GCS-ZHN/jms-cli/internal/terminaltransfer"
+	"github.com/GCS-ZHN/jms-cli/internal/transport"
 )
 
 // sshRemote adapts an x/crypto/ssh shell session to console.Remote.
@@ -71,6 +73,13 @@ func (r *sshRemote) Close() error {
 // and relay I/O failures return an error. Terminal state is restored before
 // Interactive returns on every path that entered the relay.
 func (t *terminal) Interactive(ctx context.Context) error {
+	return t.InteractiveWithOptions(ctx, transport.InteractiveOptions{})
+}
+
+// InteractiveWithOptions runs an interactive shell and, when EnableTrzsz is
+// set, inserts the local trzsz filter between the console relay and this SSH
+// session. The remote session, authentication and PTY are unchanged.
+func (t *terminal) InteractiveWithOptions(ctx context.Context, opts transport.InteractiveOptions) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -145,9 +154,19 @@ func (t *terminal) Interactive(ctx context.Context) error {
 	}
 
 	remote := &sshRemote{session: session, stdin: stdinPipe, stdout: stdoutPipe}
+	var relayRemote console.Remote = remote
+	if opts.EnableTrzsz {
+		relayRemote, err = terminaltransfer.Trzsz(remote, terminaltransfer.Options{
+			Columns:      int32(cols),
+			DownloadPath: opts.TrzszDownloadPath,
+		})
+		if err != nil {
+			return fmt.Errorf("ssh: interactive: %w", err)
+		}
+	}
 	// console.Relay owns raw mode, Ctrl+], SIGWINCH resize and restoration,
 	// and defaults to os.Stdin/os.Stdout.
-	relayErr := console.Relay(ctx, remote, console.Options{})
+	relayErr := console.Relay(ctx, relayRemote, console.Options{})
 
 	if t.closed.Load() {
 		return fmt.Errorf("%w: terminal closed during interactive session", ErrClosed)

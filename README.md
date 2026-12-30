@@ -472,12 +472,28 @@ jms login [flags] <target>
 ```
 
 Flags: `-b, --backend auto|ssh|ws` (default `auto`), `--account`, `--protocol`,
-`--via tunnel`.
+`--via tunnel`, `--trzsz` (default `true`), `--no-trzsz`, `--download-path`.
 `login` takes exactly one target and no remote command. It runs an interactive
 PTY shell until the remote shell closes or you press **`Ctrl+]`**; `Ctrl+C` is
 forwarded to the remote shell, window resizes are propagated, and the local
 terminal is restored on exit, cancel, or error. `SIGTERM`/`SIGHUP` (and an
 external `SIGINT`) cancel the session gracefully.
+
+SSH and tunnel logins enable native [trzsz](https://github.com/trzsz/trzsz-go)
+support in the same PTY by default. If the target shell has `trz` or `tsz`
+installed, the remote command opens a local file chooser or save dialog for
+the transfer, with local progress reporting. This also works in nested SSH,
+container, and tmux shells that a separate `jms sftp` session cannot address.
+No second JumpServer connection is created. Use `--no-trzsz` to disable the
+integration, or `--download-path DIR` to save downloads directly without the
+local chooser. While a transfer is active, `Ctrl+C` cancels the transfer;
+`Ctrl+]` disconnects after it finishes. WebSocket logins remain usable without
+this integration because their UTF-8 input path is not byte-transparent.
+ZMODEM (`rz`/`sz`) is not included. On Linux the local chooser requires
+`zenity`; `--download-path` avoids the chooser for downloads.
+The local directory is chosen on the machine running `jms`. This first version
+does not add a separate confirmation when the remote command requests an
+overwrite (for example `tsz -y`); avoid `--download-path` for untrusted targets.
 
 A non-TTY stdin fails cleanly with exit code 1. Successful session end, remote
 shell close, and `Ctrl+]` exit are all exit code 0. Interactive mode needs a
