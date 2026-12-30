@@ -229,7 +229,7 @@ func TestRelayInputOutputCtrlCAndRestore(t *testing.T) {
 	}
 }
 
-func TestRelayForwardsExitByteWhileGuarded(t *testing.T) {
+func TestRelayDefersExitByteWhileGuarded(t *testing.T) {
 	master, slave, err := openPTY()
 	if err != nil {
 		t.Skipf("real PTY unavailable on this host: %v", err)
@@ -251,25 +251,37 @@ func TestRelayForwardsExitByteWhileGuarded(t *testing.T) {
 	}
 	select {
 	case got := <-base.in:
-		if string(got) != "a\x1db" {
-			t.Fatalf("guarded input = %q, want raw a, Ctrl+], b", got)
+		if string(got) != "a" {
+			t.Fatalf("guarded input = %q, want only the prefix before Ctrl+]", got)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("guarded input never reached remote")
 	}
+	select {
+	case got := <-base.in:
+		t.Fatalf("unexpected input after deferred Ctrl+]: %q", got)
+	case <-time.After(100 * time.Millisecond):
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("relay exited before the guard cleared: %v", err)
+	default:
+	}
 
-	remote.suppress.Store(false)
-	if _, err := master.Write([]byte("c\x1d")); err != nil {
+	// Other input remains usable while waiting, so Ctrl+C can still cancel an
+	// in-progress transfer.
+	if _, err := master.Write([]byte("c\x03")); err != nil {
 		t.Fatal(err)
 	}
 	select {
 	case got := <-base.in:
-		if string(got) != "c" {
-			t.Fatalf("input before Ctrl+] = %q, want c", got)
+		if string(got) != "c\x03" {
+			t.Fatalf("pending-exit input = %q, want Ctrl+C", got)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("input before Ctrl+] never reached remote")
+		t.Fatal("Ctrl+C did not reach remote while exit was pending")
 	}
+	remote.suppress.Store(false)
 	if err := relayResult(t, done); err != nil {
 		t.Fatalf("relay result = %v", err)
 	}
