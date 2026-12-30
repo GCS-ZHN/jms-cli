@@ -97,6 +97,7 @@ graph TD
 | `internal/transport/ssh/` | KoKo SSH：exec、交互 PTY、keepalive、`Dial` 原始连接（供 SFTP/桥复用） |
 | `internal/transport/ws/` | KoKo WebSocket：握手、二进制输出帧、marker 执行、合并输出、应用层 PING、交互 |
 | `internal/console/` | 共享本地控制台：raw mode、Ctrl+]、SIGWINCH、尺寸同步、输出转发、终端恢复 |
+| `internal/terminaltransfer/` | 交互会话内的本地终端文件传输适配：通过 trzsz-go 过滤器识别 `trz`/`tsz`，复用 SSH 或 tunnel PTY 与本机文件选择器 |
 | `internal/transfer/` | SFTP 直接传输与远程中继引擎：规划、并行 worker、分块、md5 校验/坏块重试、split-files 合并、chroot、取消收尾 |
 | `internal/bridge/` | ssh-pipe 的单通道双向 stdio 中继，字节透明，保留远端退出码 |
 | `internal/buildinfo/` | 工具构建身份 `Version`+`Revision`（来自 Go build metadata），严格比较与可验证性检查 |
@@ -121,6 +122,12 @@ graph TD
   SSH/WS 只适配各自的字节流和控制协议。`login` 成功、远端 shell 关闭、Ctrl+] 退出码为 0；
   认证/配置/连接/非 TTY 等运行错误为 1；用法错误为 2。退出/取消/错误路径都必须恢复
   本地终端，失败消息在恢复后输出到 stderr。
+- 交互 SSH 与 tunnel 登录默认插入本地 trzsz 过滤器，识别远端 shell 的 `trz`/`tsz`
+  并用本机文件选择器和进度界面完成传输；文件字节只走当前会话，不另建 SFTP/SSH 连接。
+  `internal/console` 仍是 raw mode、退出键和恢复的唯一所有者；过滤器活动时
+  `ExitByteGuard` 暂停 Ctrl+] 扫描，避免把协议二进制输入 0x1d 当作退出。WS 输入经过
+  UTF-8 转换，明确不启用该能力。可通过 `login --no-trzsz` 关闭，`--download-path`
+  可跳过下载选择器；Linux 本地选择器依赖 `zenity`，ZMODEM 不在范围内。
 
 ### 协议要点（最易踩坑）
 

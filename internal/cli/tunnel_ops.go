@@ -14,6 +14,7 @@ import (
 
 	"github.com/GCS-ZHN/jms-cli/internal/bridge"
 	"github.com/GCS-ZHN/jms-cli/internal/console"
+	"github.com/GCS-ZHN/jms-cli/internal/terminaltransfer"
 	"github.com/GCS-ZHN/jms-cli/internal/tunnel/rpc"
 	"github.com/GCS-ZHN/jms-cli/internal/tunnel/runtime"
 )
@@ -196,7 +197,17 @@ func runLoginTunnel(ctx context.Context, deps Deps, configPath string, target Ta
 	interactiveCtx, stopSignals := interactiveContext(ctx, deps.NotifySignals)
 	defer stopSignals()
 	remote := &tunnelPTYRemote{op: op}
-	if err := console.Relay(interactiveCtx, remote, console.Options{
+	var relayRemote console.Remote = remote
+	if opts.trzsz {
+		relayRemote, err = terminaltransfer.Trzsz(remote, terminaltransfer.Options{
+			Columns:      int32(cols),
+			DownloadPath: opts.downloadPath,
+		})
+		if err != nil {
+			return fmt.Errorf("interactive tunnel session on %q: %w", target.Asset, err)
+		}
+	}
+	if err := console.Relay(interactiveCtx, relayRemote, console.Options{
 		In: deps.StdinFile, Out: deps.Stdout,
 	}); err != nil {
 		return fmt.Errorf("interactive tunnel session on %q: %w", target.Asset, err)

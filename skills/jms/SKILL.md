@@ -197,6 +197,10 @@ Read only the reference needed for the current task.
   connection setup; once a command starts it is never retried or replayed.
   `ws` merges stdout and stderr.
 - `login` exits with `Ctrl+]` (exit 0); `Ctrl+C` goes to the remote shell.
+  SSH/tunnel logins enable native `trz`/`tsz` transfers by default when the
+  remote shell has those commands installed; use `login --no-trzsz` to disable,
+  or `--download-path DIR` to skip the local chooser for downloads. Transfers
+  stay inside the existing session; `jms sftp` remains the bulk-transfer tool.
 - `sftp` verifies MD5 and retries failed chunks by default. Do not pass
   `--no-verify` unless the user explicitly accepts skipping verification.
 - `ssh-pipe` downloads larger than about 4 KB can hang because of a KoKo

@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -43,6 +44,15 @@ type relayRemote struct {
 	closed   chan struct{}
 	closeOne sync.Once
 	pending  []byte
+}
+
+type guardedRelayRemote struct {
+	*relayRemote
+	suppress atomic.Bool
+}
+
+func (r *guardedRelayRemote) SuppressExitByte() bool {
+	return r.suppress.Load()
 }
 
 func newRelayRemote() *relayRemote {
@@ -214,6 +224,52 @@ func TestRelayInputOutputCtrlCAndRestore(t *testing.T) {
 	}
 	if !reflect.DeepEqual(before, after) {
 		t.Fatal("terminal state was not restored after Ctrl+]")
+	}
+}
+
+func TestRelayForwardsExitByteWhileGuarded(t *testing.T) {
+	master, slave, err := openPTY()
+	if err != nil {
+		t.Skipf("real PTY unavailable on this host: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = master.Close()
+		_ = slave.Close()
+	})
+	base := newRelayRemote()
+	remote := &guardedRelayRemote{relayRemote: base}
+	out := &lockedBuffer{}
+	done := make(chan error, 1)
+	go func() { done <- Relay(context.Background(), remote, Options{In: slave, Out: out}) }()
+	awaitRelayReady(t, base)
+
+	remote.suppress.Store(true)
+	if _, err := master.Write([]byte("a\x1db")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-base.in:
+		if string(got) != "a\x1db" {
+			t.Fatalf("guarded input = %q, want raw a, Ctrl+], b", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("guarded input never reached remote")
+	}
+
+	remote.suppress.Store(false)
+	if _, err := master.Write([]byte("c\x1d")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-base.in:
+		if string(got) != "c" {
+			t.Fatalf("input before Ctrl+] = %q, want c", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("input before Ctrl+] never reached remote")
+	}
+	if err := relayResult(t, done); err != nil {
+		t.Fatalf("relay result = %v", err)
 	}
 }
 

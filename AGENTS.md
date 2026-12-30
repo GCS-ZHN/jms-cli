@@ -20,6 +20,10 @@
 - 当前代码树是 Go 实现：P0/P1/P2 已落地（配置/认证/SSH/WS/PTY/SFTP/中继/ssh-pipe/
   公开库/发布配置与文档）。Go **v1.1.1** 是当前正式发布版本（v1.1.0 为上一发布，v1.0.0
   是首个 Go 正式发布版本）；CI/CD 已切换为 Go 工作流，当前许可证为 MITNC-1.0。
+- 交互 SSH/tunnel `login` 已默认接入本地 trzsz（`trz`/`tsz`）：通过现有 PTY
+  调起本机文件选择器/进度界面并传输，`--no-trzsz` 可关闭，`--download-path`
+  可跳过下载选择器；WebSocket 不支持，ZMODEM 未实现。验收记录见
+  `testdata/acceptance/TRZSZ_CHECKLIST.md`。
 - **v1.1.1** 是 issue #10 的 bugfix release：helper RPC 增加可选协商的 stdin 字节 credit
   背压、按字节有界的环形队列、`FrameStdinClosed` 与写序/取消修正；runtime daemon relay
   改为字节队列；`tunnel up`/`serve` 新增 `--stdin-window SIZE`（默认 1 MiB，32 KiB..64 MiB）。
@@ -57,7 +61,7 @@
 
 - Go **1.27.5+**（`go.mod`）；模块 `github.com/GCS-ZHN/jms-cli`；根包 `jms` 是公开库门面。
 - 依赖：Cobra、x/crypto/ssh、x/term、gorilla/websocket、pkg/sftp、pquerna/otp、
-  zalando/go-keyring、go.yaml.in/yaml/v3、x/sys。
+  zalando/go-keyring、trzsz-go（本地交互传输过滤器）、go.yaml.in/yaml/v3、x/sys。
 - 若环境把 Go 工具链放在非常规位置（如 `/tmp/.../go/bin`），先
   `export PATH=<toolchain>/go/bin:$PATH GOTOOLCHAIN=local`。
 - 测试离线；lint 即 `gofmt` + `go vet`；竞态用 `go test -race`。

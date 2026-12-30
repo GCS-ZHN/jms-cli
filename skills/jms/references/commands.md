@@ -121,6 +121,8 @@ command.
 | `--account ALIAS` | — | Account alias override |
 | `--protocol PROTO` | — | Protocol override |
 | `--via tunnel` | — | Use the tunnel's PTY operation |
+| `--trzsz` / `--no-trzsz` | enabled | Native `trz`/`tsz` integration in SSH/tunnel sessions |
+| `--download-path DIR` | — | Save trzsz downloads directly here instead of using the local chooser |
 
 - **Real TTY required**: non-TTY stdin fails cleanly with exit code 1. Agents
   in headless environments must not invoke `login`; give the user the command
@@ -129,6 +131,11 @@ command.
   code 0. `Ctrl+C` is forwarded to the remote shell, not used to exit the
   client. Window resizes are propagated and the local terminal is restored on
   exit, cancel, or error.
+- SSH/tunnel sessions enable native `trz`/`tsz` transfers by default. Remote
+  `trz` opens a local file picker and `tsz` a local save chooser; bytes use the
+  same PTY, not a new SFTP or SSH connection. During a transfer `Ctrl+C`
+  cancels it and `Ctrl+]` disconnects after it finishes. WebSocket sessions do
+  not support this integration; ZMODEM is not included.
 - `--via tunnel` uses the tunnel's real PTY, cannot be combined with
   `-b/--backend`, and captures terminal type/color/size from this invocation.
   `TERM` falls back to `xterm-256color` if absent, `dumb`, or invalid. Only an

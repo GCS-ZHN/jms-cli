@@ -42,3 +42,24 @@ type InteractiveTerminal interface {
 	Terminal
 	Interactive(ctx context.Context) error
 }
+
+// InteractiveOptions controls optional interactive-session features. Zero
+// values preserve the behavior of Interactive.
+type InteractiveOptions struct {
+	// EnableTrzsz lets a byte-transparent interactive transport service remote
+	// trz/tsz requests through the same terminal stream. Backends that do not
+	// support it must leave it disabled or ignore the option; callers can use
+	// InteractiveTerminalWithOptions to detect support.
+	EnableTrzsz bool
+	// TrzszDownloadPath saves downloads into this local directory instead of
+	// using the local chooser. It is used only when EnableTrzsz is true.
+	TrzszDownloadPath string
+}
+
+// InteractiveTerminalWithOptions is implemented by interactive backends that
+// accept optional local-terminal features without changing the public
+// InteractiveTerminal contract.
+type InteractiveTerminalWithOptions interface {
+	InteractiveTerminal
+	InteractiveWithOptions(ctx context.Context, opts InteractiveOptions) error
+}
