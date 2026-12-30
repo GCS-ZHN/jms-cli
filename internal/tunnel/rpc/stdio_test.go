@@ -109,9 +109,9 @@ func TestStdioLoginShellSelection(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = sess.Close() })
 			out := collect(sess)
-			if err := sess.CloseWrite(); err != nil {
-				t.Fatalf("CloseWrite: %v", err)
-			}
+			// The script does not read stdin and may exit before a half-close
+			// could be sent. This test covers shell selection only; dedicated
+			// stdio tests cover stdin half-close.
 			status, err := sess.Wait(context.Background())
 			if err != nil {
 				t.Fatalf("Wait: %v", err)

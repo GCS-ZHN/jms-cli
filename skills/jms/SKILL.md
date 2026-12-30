@@ -150,6 +150,8 @@ form.
 | Check existing tunnel | `jms tunnel status <target> --json` | — |
 | Create or reuse a tunnel | `jms tunnel up <target>` | — |
 | Stop a tunnel | `jms tunnel down <target>` | — |
+| Forward a local port to an asset service | `jms forward up -L 15432:127.0.0.1:5432 <target>` | — |
+| Inspect/remove local forwardings | `jms forward status <target> --json`, `jms forward down --local 127.0.0.1:15432 <target>` | — |
 | List assets | — | `jms ls @prod -q web` |
 | Audit snapshot | — | `jms stat @prod --json` |
 | Inspect auth cache | — | `jms cache status @prod` |
@@ -200,6 +202,13 @@ Read only the reference needed for the current task.
 - `ssh-pipe` downloads larger than about 4 KB can hang because of a KoKo
   half-close issue; use `sftp` for downloads. Only rsync uploads are supported
   through `ssh-pipe`.
+- `jms forward` mappings are owned by the tunnel owner and survive CLI exit,
+  but not owner restart/reboot. Interrupted forwarded connections are not
+  automatically retried or resumed; the application must reconnect. A new
+  local connection works if the owner and mapping are still alive. If the
+  owner is gone, check status and re-run `forward up` (login/MFA may be
+  required). Non-loopback listeners are unauthenticated; the helper target
+  path has no per-target JumpServer ACL or payload audit.
 - **rsync upload to slow destinations in tunnel mode:** tunnel RPC now uses
   byte-credit stdin backpressure, so slow NFS-like targets should slow the
   transfer instead of aborting with `stdin_overflow` (matching CLI/owner/helper

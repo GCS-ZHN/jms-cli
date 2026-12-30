@@ -518,6 +518,53 @@ func (o *sshOpener) Open(ctx context.Context, spec OperationSpec) (AssetOperatio
 	}
 }
 
+// OpenForward opens one helper RPC TCP operation. The helper dials the target
+// from the asset and carries directional half-close as explicit RPC frames;
+// KoKo's SSH channel EOF is not used as the TCP half-close signal because the
+// real tunnel tears down the whole channel on EOF. No retry is attempted after
+// the helper request starts.
+func (o *sshOpener) OpenForward(ctx context.Context, host string, port int) (ForwardStream, error) {
+	o.mu.Lock()
+	if o.closed {
+		o.mu.Unlock()
+		return nil, fmt.Errorf("%w: asset link is closed", ErrHelper)
+	}
+	link := o.link
+	o.mu.Unlock()
+	if link == nil || link.closed.Load() {
+		return nil, fmt.Errorf("%w: asset link is down", ErrHelper)
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, channelDialTimeout)
+	defer cancel()
+	raw, err := link.conn.Client.DialContext(dialCtx, "tcp", link.addr)
+	if err != nil {
+		if link.closed.Load() {
+			return nil, fmt.Errorf("%w: asset link is down", ErrHelper)
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("%w: %v", ErrCancelled, ctxErr)
+		}
+		return nil, fmt.Errorf("%w: open helper channel for forwarding: %v", ErrHelper, err)
+	}
+	client, err := rpc.NewClient(raw, rpc.ClientConfig{
+		Token:            link.token,
+		Protocol:         o.helper.Protocol,
+		Build:            o.helper.BuildInfo,
+		HandshakeTimeout: rpcHandshakeTimeout,
+		CancelGrace:      rpcCancelGrace,
+	})
+	if err != nil {
+		_ = raw.Close()
+		return nil, fmt.Errorf("%w: helper RPC handshake for forwarding: %v", ErrHelper, err)
+	}
+	session, err := client.OpenTCP(ctx, rpc.TCPRequest{Host: host, Port: port})
+	if err != nil {
+		_ = client.Close()
+		return nil, normalizeRPCError(err)
+	}
+	return session, nil
+}
+
 // hasTokenPromptSuffix reports whether a line ends with the token prompt
 // after a possible shell-prompt prefix. The prompt itself is only a few
 // characters; a garbage line that happens to end with the marker is still

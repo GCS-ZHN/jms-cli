@@ -24,7 +24,7 @@ func TestCheckProtocol(t *testing.T) {
 
 func TestCapabilities(t *testing.T) {
 	caps := Capabilities()
-	want := []string{CapExec, CapPTY, CapStdio, CapSFTP}
+	want := []string{CapExec, CapPTY, CapStdio, CapSFTP, CapTCP}
 	if len(caps) != len(want) {
 		t.Fatalf("Capabilities() = %v, want %v", caps, want)
 	}

@@ -43,6 +43,8 @@ const (
 	frameStatusOK
 	frameDownOK
 	frameStdinWindow
+	frameForwardRequest
+	frameForwardOK
 )
 
 // frame is one decoded protocol frame.
@@ -53,9 +55,10 @@ type frame struct {
 
 // hello kinds carried in helloMsg.Kind.
 const (
-	kindStatus = "status"
-	kindDown   = "down"
-	kindOpen   = "open"
+	kindStatus  = "status"
+	kindDown    = "down"
+	kindOpen    = "open"
+	kindForward = "forward"
 )
 
 // helloMsg is the first client frame on every connection.

@@ -25,6 +25,7 @@ func TestFrameRoundTrip(t *testing.T) {
 		{name: "eof", typ: FrameStdioEOF, payload: nil},
 		{name: "stdin-window", typ: FrameStdinWindow, payload: []byte(`{"bytes":32768}`)},
 		{name: "stdin-closed", typ: FrameStdinClosed, payload: nil},
+		{name: "stdout-eof", typ: FrameStdoutEOF, payload: nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -62,7 +63,7 @@ func TestFrameRoundTrip(t *testing.T) {
 }
 
 func TestEncodeFrameRejectsInvalidInput(t *testing.T) {
-	for _, typ := range []FrameType{0, FrameStdinClosed + 1, FrameType(255)} {
+	for _, typ := range []FrameType{0, FrameStdoutEOF + 1, FrameType(255)} {
 		if _, err := EncodeFrame(typ, nil); !errors.Is(err, ErrProtocol) {
 			t.Errorf("EncodeFrame(%d) error = %v, want ErrProtocol", typ, err)
 		}

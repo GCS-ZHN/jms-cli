@@ -79,6 +79,7 @@ func TestTunnelStatusViewReportsRequiredFields(t *testing.T) {
 		ActiveOps: 2, IdleTimeout: 30 * time.Minute, IdleFor: 90 * time.Second,
 		Capabilities:     []string{"exec", "pty"},
 		OperationsByKind: map[string]uint64{"pty": 3, "exec": 5, "sftp": 2, "stdio": 1},
+		ForwardListeners: 2, ForwardCount: 4,
 	}
 	view := tunnelStatusFor(status)
 	if view.DaemonVersion != "1.1.0" || view.HelperVersion != "1.1.0" {
@@ -99,12 +100,18 @@ func TestTunnelStatusViewReportsRequiredFields(t *testing.T) {
 	if view.PTYCount != 3 || view.ExecCount != 5 || view.SFTPCount != 2 || view.StdioCount != 1 {
 		t.Fatalf("usage fields = %+v", view)
 	}
+	if view.ForwardListeners != 2 || view.ForwardCount != 4 {
+		t.Fatalf("forward fields = listeners %d / count %d", view.ForwardListeners, view.ForwardCount)
+	}
 	var human strings.Builder
 	if err := printTunnelStatus(&human, status, false); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(human.String(), "operations: pty(logins)=3 exec=5 sftp=2 stdio=1") {
 		t.Fatalf("human status missing usage line:\n%s", human.String())
+	}
+	if !strings.Contains(human.String(), "forwarding: listeners=2 total=4") {
+		t.Fatalf("human status missing forwarding line:\n%s", human.String())
 	}
 }
 

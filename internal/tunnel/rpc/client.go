@@ -124,7 +124,7 @@ func (c *Client) claim() error {
 // operations.
 func isDataOperation(op string) bool {
 	switch op {
-	case OpExec, OpPTY, OpStdio, OpSFTP:
+	case OpExec, OpPTY, OpStdio, OpSFTP, OpTCP:
 		return true
 	}
 	return false
@@ -189,7 +189,7 @@ func (c *Client) readHandshakeReply(op string) (*ackMetadata, error) {
 			if ack.StdinWindow < 0 || ack.StdinWindow > MaxStdinWindow {
 				return nil, fmt.Errorf("%w: invalid stdin window %d", ErrProtocol, ack.StdinWindow)
 			}
-			if ack.StdinWindow != 0 && op != OpPTY && op != OpStdio && op != OpSFTP {
+			if ack.StdinWindow != 0 && op != OpPTY && op != OpStdio && op != OpSFTP && op != OpTCP {
 				return nil, fmt.Errorf("%w: stdin window for operation without stdin", ErrProtocol)
 			}
 			if c.cfg.Build != (buildinfo.Info{}) && !c.cfg.Build.Equal(ack.Build) {
@@ -550,4 +550,39 @@ func (c *Client) OpenSFTP(ctx context.Context) (*SFTPSession, error) {
 		return nil, err
 	}
 	return newSFTPSession(c, ack.StdinWindow), nil
+}
+
+// OpenTCP asks the helper to connect to targetHost:targetPort from the asset
+// and returns a bidirectional TCP session with independent half-close. The
+// helper sends ACK only after the target connection succeeds. ctx bounds the
+// connection and HELLO/ACK handshake only; after OpenTCP returns, use the
+// session's Close or CloseWrite.
+func (c *Client) OpenTCP(ctx context.Context, target TCPRequest) (*TCPSession, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := c.claim(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		_ = c.Close()
+		return nil, err
+	}
+	if err := validateTCPRequest(target); err != nil {
+		_ = c.Close()
+		return nil, err
+	}
+	ack, err := c.handshake(ctx, helloMetadata{
+		Protocol:         c.cfg.Protocol,
+		Token:            c.cfg.Token,
+		Op:               OpTCP,
+		TargetHost:       target.Host,
+		TargetPort:       target.Port,
+		StdinFlowControl: true,
+	})
+	if err != nil {
+		_ = c.Close()
+		return nil, err
+	}
+	return newTCPSession(c, ack.StdinWindow), nil
 }

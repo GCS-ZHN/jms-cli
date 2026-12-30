@@ -101,9 +101,9 @@ graph TD
 | `internal/bridge/` | ssh-pipe 的单通道双向 stdio 中继，字节透明，保留远端退出码 |
 | `internal/buildinfo/` | 工具构建身份 `Version`+`Revision`（来自 Go build metadata），严格比较与可验证性检查 |
 | `internal/stat/` | `jms stat` 的窗口校验、完整分页证明、字段白名单脱敏、摘要与 JSON 输出 |
-| `internal/tunnel/rpc/` | 有界版本化帧协议与 exec/pty/stdio/sftp 会话；心跳/取消/进程组清理；PTY 终端环境白名单 |
+| `internal/tunnel/rpc/` | 有界版本化帧协议与 exec/pty/stdio/sftp/tcp 会话；心跳/取消/进程组清理；PTY 终端环境白名单 |
 | `internal/tunnel/helper/` | 资产侧 `jms serve`：version-first announce/token/ready 启动协议、loopback 监听、并发上限与关闭 |
-| `internal/tunnel/runtime/` | 本地 owner：按目标锁与 owner-only Unix socket、会话内存交接与 revalidation、idle/status/down、SSH/helper 连接与 direct-tcpip 转发 |
+| `internal/tunnel/runtime/` | 本地 owner：按目标锁与 owner-only Unix socket、会话内存交接与 revalidation、idle/status/down、SSH/helper 连接，以及 owner 持有的本地 TCP 转发监听与 helper TCP RPC 通道 |
 | `e2e/` | 黑盒验收 harness：构建并执行真实 CLI 进程；`JMS_E2E=1` 门控 |
 | `testdata/acceptance/` | 验收夹具、清单与真实运行记录；不存真实凭据 |
 
@@ -256,10 +256,18 @@ graph TD
   请求的 owner `BuildInfo`、helper 期望 `BuildInfo`，且 helper RPC 协议等于
   `rpc.ProtocolVersion`（2）。不匹配直接以 incompatible readiness 失败，不发起 JumpServer
   API；被替换的 daemon 二进制不能冒充父进程请求的旧构建。
-- **协议版本分层**：本地 CLI↔owner 为 Unix socket 上的 `protocol_version=1`；helper 启动
-  协议为 `startup_protocol=1`；资产 RPC 为 `helper_protocol_version=2`，能力
-  `exec`/`pty`/`stdio`/`sftp`。`tunnel status --json` 与人类输出分别展示 daemon/helper
-  的协议版本，不得把两者混写。`jms serve --help` 的 `--protocol` 默认值 2 是 RPC 协议。
+- **协议版本分层**：本地 CLI↔owner 为 Unix socket 上的 `protocol_version=2`；helper 启动
+  协议为 `startup_protocol=1`；资产 RPC 为 `helper_protocol_version=3`，能力
+  `exec`/`pty`/`stdio`/`sftp`/`tcp`。端口转发用本地协议 2 的管理请求和 helper RPC 的
+  `tcp` 操作。
+  `tunnel status --json` 与人类输出分别展示 daemon/helper 的协议版本，不得把两者混写。
+  `jms serve --help` 的 `--protocol` 默认值 3 是 RPC 协议。
+- **端口转发**：`jms forward up` 让 owner 持有本地 TCP 监听（默认回环，显式非回环写入
+  输出）；每接受一条连接，复查资产权限后在既有 SSH 连接上向 helper 开 `direct-tcpip`，
+  由 helper 的 RPC `tcp` 操作连接目标并以显式帧表达双向半关闭（KoKo 的 channel EOF 会拆
+  整条通道，不能代表 TCP 半关闭）。`--foreground` 的映射由控制连接持有并在断开时移除；
+  默认映射跨 CLI 退出存活，但仍只存在 owner 内存中。监听存在且认证可用时阻止 owner
+  idle 退出；映射不计为业务操作。数据路径保留独立方向的 TCP 半关闭，不设连接空闲超时。
 - **前置条件**：KoKo 需启用 `ENABLE_VSCODE_SUPPORT` 与 `ENABLE_LOCAL_PORT_FORWARD`。
   `jms` 不自动上传 helper、不修改服务端配置；相同构建的 helper 需以 `jms` 名称安装到资产
   登录 `PATH`（自动启动），或由 `tunnel up --serve-command PATH [--sftp-server ABS]`
@@ -282,7 +290,8 @@ graph TD
   传输层有限重试（每次新一次性 token）；操作一旦开始，取消/超时/helper 死亡/down 都只清理
   并返回错误，**绝不重试或重放命令**。
 - **本地控制面**：只使用当前用户所有、owner-only 权限的 Unix domain socket（默认
-  `$XDG_RUNTIME_DIR/jms-tunnel` 或 `<temp>/jms-tunnel-<uid>`），不创建本地 TCP；按目标锁与
+  `$XDG_RUNTIME_DIR/jms-tunnel` 或 `<temp>/jms-tunnel-<uid>`）；控制面不创建本地 TCP，
+  只有用户显式 `forward up` 的映射才由 owner 绑定本地 TCP 数据监听。按目标锁与
   socket 名，清理陈旧 socket 前校验 owner 与 inode；连接校验对端 uid。默认 idle 30 分钟，
   活跃操作保持存活；status/list/find、失败 open 不重置 idle。已接受、正在 setup
   （revalidation/link/process start）的 open 以 `pendingOpens` 阻止 idle 在 `opStarted`
@@ -294,7 +303,7 @@ graph TD
 - **资产链路与握手**：默认 opener 用 `transportssh.Dial` 建立一条 KoKo SSH（一个一次性
   token），在无 PTY 登录 shell 通道内启动 helper（无额外 exec 通道/资产会话）。owner 逐行
   扫描 stdout（跳过 shell banner/prompt），要求 helper **先**输出 build/protocol/能力
-  announcement，校验构建、startup 协议、RPC 协议（须等于配置的 2）和所需能力全部通过后，
+  announcement，校验构建、startup 协议、RPC 协议（须等于配置的 3）和所需能力全部通过后，
   才生成随机 256-bit token 写入 helper stdin；helper 校验 token、绑定 loopback listener，
   输出含真实 serve PID/port 的 ready 行（先在内存发布 ready 状态、再写 ready 行，写失败
   回滚，避免 launcher 读到行后立即查 `Server.Ready()` 的竞态），owner 再校验后才接受。

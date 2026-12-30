@@ -44,6 +44,7 @@ type daemon struct {
 	buildInfo buildinfo.Info
 	session   jumpserver.Session
 	opener    Opener
+	forwards  *forwardManager
 
 	socketPath string
 	lockPath   string
@@ -62,17 +63,19 @@ type daemon struct {
 	idleTimeout  time.Duration
 	idleDisabled bool
 
-	mu              sync.Mutex
-	authExpired     bool
-	shuttingDown    bool
-	activeOps       int
-	pendingOpens    int
-	activeByKind    map[OpKind]int
-	operationCounts map[OpKind]uint64
-	usageSeen       map[string]time.Time
-	lastActivity    time.Time
-	verifiedLink    LinkInfo
-	shutdownReq     bool
+	mu               sync.Mutex
+	authExpired      bool
+	shuttingDown     bool
+	activeOps        int
+	pendingOpens     int
+	activeByKind     map[OpKind]int
+	operationCounts  map[OpKind]uint64
+	usageSeen        map[string]time.Time
+	lastActivity     time.Time
+	forwardListeners int
+	forwardCount     uint64
+	verifiedLink     LinkInfo
+	shutdownReq      bool
 
 	// setupMu serializes asset link setup/verification.
 	setupMu sync.Mutex
@@ -297,17 +300,19 @@ func (d *daemon) buildStatus(compatible bool) Status {
 	defer d.mu.Unlock()
 
 	st := Status{
-		ProtocolVersion: ProtocolVersion,
-		Daemon:          d.buildInfo,
-		Compatible:      compatible,
-		Target:          d.target,
-		PID:             d.pid,
-		StartedAt:       d.startedAt,
-		Uptime:          now.Sub(d.startMono),
-		Auth:            AuthValid,
-		ActiveOps:       d.activeOps,
-		IdleTimeout:     d.idleTimeout,
-		IdleDisabled:    d.idleDisabled,
+		ProtocolVersion:  ProtocolVersion,
+		Daemon:           d.buildInfo,
+		Compatible:       compatible,
+		Target:           d.target,
+		PID:              d.pid,
+		StartedAt:        d.startedAt,
+		Uptime:           now.Sub(d.startMono),
+		Auth:             AuthValid,
+		ActiveOps:        d.activeOps,
+		IdleTimeout:      d.idleTimeout,
+		IdleDisabled:     d.idleDisabled,
+		ForwardListeners: d.forwardListeners,
+		ForwardCount:     d.forwardCount,
 	}
 	if d.authExpired {
 		st.Auth = AuthExpired
@@ -370,6 +375,33 @@ func (d *daemon) markAuthExpired() {
 	d.mu.Lock()
 	d.authExpired = true
 	d.mu.Unlock()
+	// Configured listeners must not keep an unusable owner alive forever.
+	d.signalActivity()
+}
+
+// forwardRequestSucceeded records one completed add request. Listener
+// definitions suppress idle expiry while authentication remains usable; they
+// do not count as business operations or reset the idle clock on their own.
+func (d *daemon) forwardRequestSucceeded(added int) {
+	d.mu.Lock()
+	d.forwardListeners += added
+	d.forwardCount++
+	d.mu.Unlock()
+	d.signalActivity()
+}
+
+// forwardMappingsRemoved releases listener holds. Removing the last mapping
+// gives the owner a fresh idle window so it need not expire immediately.
+func (d *daemon) forwardMappingsRemoved(removed int) {
+	d.mu.Lock()
+	if removed > d.forwardListeners {
+		d.forwardListeners = 0
+	} else {
+		d.forwardListeners -= removed
+	}
+	d.lastActivity = time.Now()
+	d.mu.Unlock()
+	d.signalActivity()
 }
 
 // authExpiredNow reports whether authentication has expired.
@@ -508,6 +540,7 @@ func (d *daemon) idleLoop() {
 	for {
 		d.mu.Lock()
 		active := d.activeOps + d.pendingOpens
+		held := d.forwardListeners > 0 && !d.authExpired
 		shutting := d.shuttingDown
 		disabled := d.idleDisabled
 		last := d.lastActivity
@@ -515,7 +548,7 @@ func (d *daemon) idleLoop() {
 		if shutting || disabled {
 			return
 		}
-		if active > 0 {
+		if active > 0 || held {
 			select {
 			case <-d.activityCh:
 			case <-d.shutdownCh:
@@ -777,9 +810,9 @@ func (d *daemon) serveConn(conn *net.UnixConn) {
 	}
 	switch hello.Kind {
 	case kindStatus, kindDown:
-	case kindOpen:
+	case kindOpen, kindForward:
 		if hello.TargetKey == "" {
-			_ = sc.writeError(fmt.Errorf("%w: open requires a target key", ErrIncompatible))
+			_ = sc.writeError(fmt.Errorf("%w: request requires a target key", ErrIncompatible))
 			return
 		}
 	default:
@@ -787,7 +820,7 @@ func (d *daemon) serveConn(conn *net.UnixConn) {
 		return
 	}
 	compatible := hello.BuildInfo.Equal(d.buildInfo)
-	if hello.Kind == kindOpen && !compatible {
+	if (hello.Kind == kindOpen || hello.Kind == kindForward) && !compatible {
 		_ = sc.writeError(fmt.Errorf("%w: daemon build %s, client build %s", ErrIncompatible, d.buildInfo, hello.BuildInfo))
 		return
 	}
@@ -809,6 +842,8 @@ func (d *daemon) serveConn(conn *net.UnixConn) {
 		d.requestShutdown("down")
 	case kindOpen:
 		d.handleOpen(sc)
+	case kindForward:
+		d.handleForward(sc)
 	}
 }
 

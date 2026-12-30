@@ -163,7 +163,7 @@ func TestCheckReady(t *testing.T) {
 	}
 	// Capability order does not matter.
 	reordered := ready
-	reordered.Capabilities = []string{rpc.CapSFTP, rpc.CapStdio, rpc.CapPTY, rpc.CapExec}
+	reordered.Capabilities = []string{rpc.CapTCP, rpc.CapSFTP, rpc.CapStdio, rpc.CapPTY, rpc.CapExec}
 	if err := CheckReady(reordered, ann, testHelperBuild); err != nil {
 		t.Fatalf("reordered capabilities rejected: %v", err)
 	}
@@ -336,8 +336,8 @@ func TestStartupProtocolConstants(t *testing.T) {
 	if TokenPrompt != "JMS_SERVE_TOKEN" {
 		t.Fatalf("TokenPrompt = %q, want JMS_SERVE_TOKEN", TokenPrompt)
 	}
-	if rpc.ProtocolVersion != 2 {
-		t.Fatalf("rpc.ProtocolVersion = %d, want 2", rpc.ProtocolVersion)
+	if rpc.ProtocolVersion != 3 {
+		t.Fatalf("rpc.ProtocolVersion = %d, want 3", rpc.ProtocolVersion)
 	}
 }
 

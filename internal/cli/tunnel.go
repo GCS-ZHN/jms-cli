@@ -465,6 +465,8 @@ type tunnelStatusView struct {
 	ExecCount        uint64   `json:"exec_count"`
 	SFTPCount        uint64   `json:"sftp_count"`
 	StdioCount       uint64   `json:"stdio_count"`
+	ForwardListeners int      `json:"forward_listeners"`
+	ForwardCount     uint64   `json:"forward_count"`
 	IdleTimeout      string   `json:"idle_timeout"`
 	IdleDisabled     bool     `json:"idle_disabled"`
 	IdleFor          string   `json:"idle_for"`
@@ -486,10 +488,11 @@ func tunnelStatusFor(status runtime.Status) tunnelStatusView {
 		ServePID: status.Helper.ServePID, Port: status.Helper.ServePort,
 		ActiveOperations: status.ActiveOps, IdleTimeout: formatDuration(status.IdleTimeout),
 		IdleFor: formatDuration(status.IdleFor), Capabilities: append([]string(nil), status.Capabilities...),
-		PTYCount:   status.OperationsByKind[string(runtime.OpPTY)],
-		ExecCount:  status.OperationsByKind[string(runtime.OpExec)],
-		SFTPCount:  status.OperationsByKind[string(runtime.OpSFTP)],
-		StdioCount: status.OperationsByKind[string(runtime.OpStdio)],
+		PTYCount:         status.OperationsByKind[string(runtime.OpPTY)],
+		ExecCount:        status.OperationsByKind[string(runtime.OpExec)],
+		SFTPCount:        status.OperationsByKind[string(runtime.OpSFTP)],
+		StdioCount:       status.OperationsByKind[string(runtime.OpStdio)],
+		ForwardListeners: status.ForwardListeners, ForwardCount: status.ForwardCount,
 	}
 	view.IdleDisabled = status.IdleDisabled
 	if status.IdleDisabled {
@@ -521,6 +524,7 @@ func printTunnelStatus(w io.Writer, status runtime.Status, jsonOut bool) error {
 		view.Auth, view.ActiveOperations, view.IdleFor, view.IdleTimeout, strings.Join(view.Capabilities, ","))
 	fmt.Fprintf(w, "operations: pty(logins)=%d exec=%d sftp=%d stdio=%d\n",
 		view.PTYCount, view.ExecCount, view.SFTPCount, view.StdioCount)
+	fmt.Fprintf(w, "forwarding: listeners=%d total=%d\n", view.ForwardListeners, view.ForwardCount)
 	return nil
 }
 

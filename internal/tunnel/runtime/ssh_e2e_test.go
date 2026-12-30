@@ -550,6 +550,59 @@ func TestRealSSHHelperEndToEnd(t *testing.T) {
 	}
 }
 
+// TestRealSSHForwardUsesHelperTCPRPC verifies that a port mapping on an owner
+// with a real SSH transport uses the helper TCP operation and a direct-tcpip
+// channel to the helper. The helper, not KoKo's channel EOF, dials the target
+// and carries half-close. The local fake KoKo is protocol regression only, not
+// real JumpServer acceptance evidence.
+func TestRealSSHForwardUsesHelperTCPRPC(t *testing.T) {
+	js := newFakeJS(t)
+	koko, err := newFakeKoko(t)
+	if err != nil {
+		t.Skipf("loopback port 2222 is unavailable for the fake KoKo server: %v", err)
+	}
+	t.Setenv("JMS_TEST_TUNNEL_REAL", "1")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	req := startRequest(js, "")
+	req.Helper = HelperConfig{
+		Command: exe, Args: []string{fakeHelperMode},
+		BuildInfo: testBuildA, Protocol: rpc.ProtocolVersion,
+		RequiredCapabilities: []string{"exec", "pty", "stdio", "sftp"},
+	}
+	mgr := newTestManager(t, shortRuntimeDir(t), testBuildA)
+	ctx := context.Background()
+	client, err := mgr.Start(ctx, req)
+	if err != nil {
+		t.Fatalf("start owner with SSH: %v", err)
+	}
+	t.Cleanup(func() { _ = mgr.Down(context.Background(), queryFor(req, testBuildA)) })
+
+	host, targetPort := startTCPEchoServer(t)
+	mappings, err := client.ForwardAdd(ctx, []ForwardSpec{{
+		LocalPort: 0, TargetHost: host, TargetPort: targetPort,
+	}})
+	if err != nil {
+		t.Fatalf("ForwardAdd over SSH owner: %v", err)
+	}
+	if len(mappings) != 1 || mappings[0].LocalPort == 0 {
+		t.Fatalf("ForwardAdd mappings = %+v", mappings)
+	}
+	localAddr := net.JoinHostPort(mappings[0].Bind, strconv.Itoa(mappings[0].LocalPort))
+	if err := echoRoundTrip(localAddr); err != nil {
+		t.Fatalf("helper TCP RPC forwarding: %v", err)
+	}
+	_, started, _, direct := koko.stats()
+	if started != 1 || direct < 1 {
+		t.Fatalf("fake KoKo stats = shells %d direct %d, want one shell and at least one direct channel", started, direct)
+	}
+	if _, err := client.ForwardRemove(ctx, []string{mappings[0].ID}, false); err != nil {
+		t.Fatalf("remove mapping: %v", err)
+	}
+}
+
 // TestRealSSHHelperRejectsMismatchedAnnouncement verifies that a helper whose
 // build identity does not match the configured expectation is rejected before
 // the RPC token is sent and before any direct-tcpip channel is opened.

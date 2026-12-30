@@ -123,6 +123,9 @@ straight to direct mode. The same rules are encoded in the
   tunnel support and a matching asset-side `jms serve` helper (only where SSH
   port forwarding and VS Code tunnels are enabled); when available, prefer
   them for `exec`, `login`, `sftp` and `ssh-pipe` via `--via tunnel`.
+- `jms forward` — persistent local TCP listeners owned by a tunnel owner,
+  forwarding selected local ports to services reachable from the asset (the
+  VS Code-style local-to-asset direction).
 - `jms stat` — one-time, current-user audit snapshot of asset sessions and
   platform logins with a fixed window and sanitized JSON.
 - `jms config` — multi-server YAML config v2 with OS-keyring-first credentials,
@@ -706,7 +709,7 @@ replay an already-started command, PTY session, transfer, or rsync stream.
 - The owner daemon verifies its **own compiled build identity**
   (`version` + `revision`, from the binary itself) before restoring the
   session or binding its socket, and requires both the requested owner build
-  and the expected helper build to match it with RPC protocol `2`. A swapped
+  and the expected helper build to match it with RPC protocol `3`. A swapped
   daemon binary cannot impersonate the build requested by the parent.
 - Before every operation the owner revalidates the bound asset with the
   restored session through GET-only asset detail and requires the bound
@@ -717,8 +720,10 @@ replay an already-started command, PTY session, transfer, or rsync stream.
   the session expired. If the server rejects the session (401/expiry), the
   tunnel becomes `auth_expired`; it does not log in again, and you must
   recreate the owner.
-- Local control uses only an owner-only Unix domain socket for the current OS
-  user; no local TCP listener is created.
+- The owner's control plane uses only an owner-only Unix domain socket for the
+  current OS user; the owner itself never listens on TCP. Explicit
+  `jms forward up` mappings create local TCP data listeners in the owner, as
+  described under [`jms forward`](#jms-forward).
 - Default idle timeout is **30 minutes** with no active operations. Active
   operations keep the owner alive; read-only status/list probes, failed open
   attempts and `tunnel status` do not reset the idle timer. `--idle-timeout 0`
@@ -748,18 +753,19 @@ replay an already-started command, PTY session, transfer, or rsync stream.
 | `daemon_version`, `daemon_revision` | Local owner build identity |
 | `helper_version`, `helper_revision` | Verified helper build identity |
 | `client_version`, `client_revision` | Querying CLI build identity |
-| `protocol_version`, `helper_protocol_version` | Local CLI/owner protocol (`1`) and asset RPC protocol (`2`) |
+| `protocol_version`, `helper_protocol_version` | Local CLI/owner protocol (`2`) and asset RPC protocol (`3`) |
 | `compatible` | Whether the client and owner builds/local protocol are compatible |
 | `pid` | Local owner PID |
 | `uptime`, `uptime_seconds` | Monotonic owner uptime |
 | `serve_pid`, `port` | **Asset-side** helper PID and asset loopback port (not a local listener) |
 | `active_operations` | Current business operations |
 | `pty_count`, `exec_count`, `sftp_count`, `stdio_count` | Cumulative user-visible operations started on this owner (`login`, `exec`, `sftp`, `ssh-pipe`); one sftp transfer counts once even if it opens several internal SFTP channels |
+| `forward_listeners`, `forward_count` | Current owner-owned forwarding mappings and cumulative successful `forward up` requests since this owner started |
 | `idle_timeout`, `idle_disabled`, `idle_for` | Idle policy and current idle time |
-| `capabilities` | Advertised helper capabilities (`exec`, `pty`, `stdio`, `sftp`) |
+| `capabilities` | Advertised helper capabilities (`exec`, `pty`, `stdio`, `sftp`, `tcp`) |
 
 Status never exposes tokens or cookies. Human output prints daemon
-`protocol=1` and helper `protocol=2`; JSON exposes `protocol_version` and
+`protocol=2` and helper `protocol=3`; JSON exposes `protocol_version` and
 `helper_protocol_version` separately. `tunnel status` (with or without a
 target) and `tunnel down` do not log in, open an asset session or reset idle.
 Human output also has an `operations:`
@@ -802,10 +808,68 @@ live rerun. Later `1.1.0-dev` runs covered cumulative operation counters on
 via tunnel, on `818e1a6` (TUN-14). See the checklist for evidence and NOT RUN
 items.
 
+### `jms forward`
+
+```bash
+jms forward up -L [bind:]local_port:target_host:target_port TARGET
+jms forward up --foreground -L ... TARGET
+jms forward status [TARGET] [--account ALIAS] [--protocol PROTO] [--json]
+jms forward down [--local local_address:port] TARGET
+jms forward down --all [--account ALIAS] [--protocol PROTO]
+```
+
+`forward up` adds one or more mappings to a persistent tunnel owner. Bind
+omission selects `127.0.0.1`; a numeric local port of `0` lets the owner choose
+an ephemeral port and report the effective endpoint. `target_host` is resolved
+and connected from the asset, not from the workstation; use `127.0.0.1` for an
+asset service bound to its own loopback. Multiple `-L` flags in one invocation
+are bound atomically. The command returns after the owner has bound every
+listener; the listeners remain when the CLI exits.
+
+Each accepted local TCP connection performs the normal asset/account/protocol
+permission revalidation and opens a separate helper RPC `tcp` operation on the
+owner's existing authenticated KoKo SSH connection. The helper dials the target
+from the asset and carries EOF in each direction as explicit RPC frames rather
+than relying on KoKo preserving SSH channel half-close. TCP half-close is
+preserved in both directions; removing a mapping or stopping the owner closes
+its listeners and active forwarded connections. Mapping requests are never
+silently replayed after an unknown result.
+
+There is **no automatic reconnection or resume for an interrupted forwarded
+connection**: the existing stream closes, already-sent bytes are not replayed,
+and the client must reconnect. While the owner and mapping remain alive, a new
+local connection attempts a new helper TCP operation (and may re-establish a
+down asset link before starting it). If the owner exits, crashes or is stopped,
+its mappings and listeners disappear; nothing restarts it, logs in again or
+restores mappings. Re-run `forward up` (which may require login/MFA) after
+checking `forward status`/`tunnel status`. Mappings are also not persisted
+across reboot or an owner restart, and `--foreground` exits when its owner is
+lost.
+
+`--foreground` creates temporary mappings owned by that control session.
+Ctrl+C, a killed CLI or a terminal disconnect removes those mappings; the
+listener does not survive the foreground command. `forward status` and
+`forward down` do not log in. Removing the last mapping leaves the owner to its
+normal idle policy; `tunnel down` also stops every listener owned by that
+tunnel. Mappings exist only in owner memory and are not restored after an owner
+restart. Forwarding uses local control protocol `2` and helper RPC protocol `3`;
+a CLI and owner from different local wire protocols do not manage each other.
+
+Non-loopback binds must be explicit and are reported as exposed. This is a
+real unauthenticated TCP data endpoint: other local users can connect to a
+loopback listener, and a non-loopback listener is reachable beyond this host.
+Target reachability is limited by the asset network and the helper account's
+network permissions. The helper opens the target TCP connection directly, so
+there is no per-target JumpServer ACL, asset-sshd `PermitOpen` enforcement, or
+payload audit on this path; KoKo sees the authenticated helper channel, not the
+individual forwarding targets. Do not treat a mapping as a server-enforced
+policy boundary. The initial scope is local-to-asset forwarding only (`-L`);
+reverse forwarding, SOCKS and Unix socket forwarding are not included.
+
 ### `jms serve`
 
 ```bash
-jms serve [--listen 127.0.0.1:0] [--protocol 2] [--sftp-server ABS_PATH] [--stdin-window 1MiB] [--max-connections 16]
+jms serve [--listen 127.0.0.1:0] [--protocol 3] [--sftp-server ABS_PATH] [--stdin-window 1MiB] [--max-connections 16]
 ```
 
 Asset-side helper used by `jms tunnel`. It is started automatically inside a
@@ -818,7 +882,7 @@ Stdout is reserved for this startup handshake; diagnostics go to stderr. It
 exits when its stdin (the tunnel shell) closes or the context is cancelled,
 cancelling active sessions and process groups. The client, owner and helper
 must come from compatible builds. The tunnel owner invokes it with
-`--listen 127.0.0.1:0 --protocol 2 --max-connections 64` (plus
+`--listen 127.0.0.1:0 --protocol 3 --max-connections 64` (plus
 `--sftp-server ABS_PATH` and `--stdin-window` when configured).
 
 ### `jms stat`

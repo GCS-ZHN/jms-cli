@@ -411,6 +411,7 @@ Examples:
 		newCacheCommand(deps),
 		newStatCommand(deps, opts),
 		newTunnelCommand(deps, opts),
+		newForwardCommand(deps, opts),
 		newServeCommand(deps),
 	)
 	return root, opts

@@ -30,6 +30,9 @@
   Web 登录状态缓存与 `skills/jms` 使用 skill，并移除本地 MCP server；公开 Go 库契约未因
   tunnel/stat 变化。设计与协议见 `docs/go-tunnel.md`，真机验收见
   `testdata/acceptance/TUNNEL_CHECKLIST.md` 与 `AUTH_CACHE_CHECKLIST.md`。
+- 当前未发布工作树新增 issue 14 的 `jms forward up|status|down`：owner 持有本地 TCP 监听，
+  连接经 helper RPC `tcp` 操作（RPC 协议 3）访问资产侧目标；本地控制协议升到 2。真机验收
+  为 PARTIAL（7 PASS / 2 PARTIAL / 1 NOT RUN），证据与未跑项见 `FORWARD_CHECKLIST.md`。
 - Tunnel/stat 最终审阅树为 clean commit `93a46dc`（`fb69299` + helper ready 顺序修复）；
   `fb69299` 含 daemon 自身构建校验、实时资产权限 revalidation、status protocol 字段与
   `--via` help 更新，`TUNNEL_CHECKLIST.md` TUN-12 是在 `fb69299` 上完成的最终真机复审；
@@ -44,7 +47,8 @@
 - Python v0.2.0 源码/测试/工具已从主线移除，只保留在既有标签中作为历史；不要在普通任务里
   恢复或依赖 Python 实现。
 - 迁移记录：`docs/go-p0.md`、`docs/go-p1.md`；tunnel/stat 实现说明：`docs/go-tunnel.md`；
-  验收记录：`testdata/acceptance/CHECKLIST.md`、`P1_CHECKLIST.md`、`TUNNEL_CHECKLIST.md`；
+  验收记录：`testdata/acceptance/CHECKLIST.md`、`P1_CHECKLIST.md`、`TUNNEL_CHECKLIST.md`、
+  `FORWARD_CHECKLIST.md`（端口转发，真机 PARTIAL：7 PASS/2 PARTIAL/1 NOT RUN）；
   验收 harness 用法：`e2e/README.md`（当前没有 tunnel/stat live 测试）。
 - 架构与实现细节详见 **DEVELOP.md**（中文）；贡献、评审、发布与维护流程详见
   **CONTRIBUTING.md**（中文）；对外 README 为英文。
@@ -88,12 +92,12 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   进程/SFTP 连接缝，直连语义不变。
 - `internal/buildinfo/`：工具构建身份 `Version`+`Revision`（Go build metadata），tunnel 参与者
   严格比较；裸 `dev` 无 revision 不可建立身份。
-- `internal/tunnel/rpc/`：有界版本化帧 RPC（`exec`/`pty`/`stdio`/`sftp`）、进程组清理、PTY
+- `internal/tunnel/rpc/`：有界版本化帧 RPC（`exec`/`pty`/`stdio`/`sftp`/`tcp`）、进程组清理、PTY
   终端环境白名单；`internal/tunnel/helper/`：资产侧 `jms serve` 与 version-first 启动协议
   （先在内存发布 ready 状态再写 ready 行、写失败回滚）；
   `internal/tunnel/runtime/`：本地 owner、owner-only Unix socket、锁、idle/pending open、
   daemon 自身编译构建校验（`RunDaemon(version)`）、实时权限 revalidation、SSH/helper 链路与
-  direct-tcpip 操作。
+  direct-tcpip 操作；`forward` 的本地 TCP 监听、映射生命周期与 helper TCP RPC 通道也在 runtime。
 - `internal/stat/`：`jms stat` 的窗口校验、完整分页证明、字段白名单脱敏、摘要/JSON。
 - `e2e/`：黑盒测试真实 CLI 进程，`JMS_E2E=1` 门控；当前**没有** tunnel/stat live 测试；
   `testdata/acceptance/`：夹具与验收记录（含 `TUNNEL_CHECKLIST.md`）。
@@ -101,7 +105,8 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
 ## CLI 契约要点
 
 - 命令：`config add|list|remove|set-default|migrate`、`ls`、`exec`、`login`、`sftp`、
-  `ssh-pipe`、`stat [server]`、`tunnel up|status|down`、`serve`、`cache status|clear`；
+  `ssh-pipe`、`stat [server]`、`tunnel up|status|down`、`forward up|status|down`、`serve`、
+  `cache status|clear`；
   全局 `-l/--log-level`、`-v/--version`、隐藏 `--config PATH`。
 - 退出码：0 成功；1 运行/配置/认证/连接错误；2 用法错误；`exec` 与 `ssh-pipe` 透传远端
   退出码 N。`login` 正常结束/shell 关闭/Ctrl+] 为 0，非 TTY 为 1。`stat` 的非法时间/
@@ -133,15 +138,23 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   （默认 30m，0=永不过期）、`--json`；`status`
   为 `--account`/`--protocol`/`--json`；`down` 为 `--all`/`--account`/`--protocol`。`up`/
   `status`/`down` 的人类输出与 JSON 字段以实际 `--help`/`internal/cli/tunnel.go` 为准；状态
-  含 daemon/helper/client 版本+revision、`protocol_version`（本地线协议=1）、
-  `helper_protocol_version`（资产 RPC=2）、`compatible`、本地 `pid`、单调 `uptime` 与
+  含 daemon/helper/client 版本+revision、`protocol_version`（本地线协议=2）、
+  `helper_protocol_version`（资产 RPC=3）、`compatible`、本地 `pid`、单调 `uptime` 与
   `uptime_seconds`、资产侧 `serve_pid`/`port`、`active_operations`、`idle_*`、`capabilities`、
   `pty_count`/`exec_count`/`sftp_count`/`stdio_count`（当前 owner 自启动以来已开始的高层
   CLI 操作累计数；一次 sftp 传输多通道只计一次，内部 SFTP 验证 exec 不计数，失败取消不回滚）。
-  人类输出 daemon 行 protocol=1、helper 行 protocol=2；状态/`down` 不登录、不建资产会话、
+  人类输出 daemon 行 protocol=2、helper 行 protocol=3；状态/`down` 不登录、不建资产会话、
   不重置 idle；不暴露 token/cookie。人类另有
   `operations: pty(logins)=N exec=N sftp=N stdio=N` 行。
-- `serve`：资产侧 helper（`--listen` 默认 `127.0.0.1:0`、`--protocol` 默认 2、
+- `forward`：`up -L [bind:]lport:host:rport TARGET`（默认绑定 127.0.0.1、本地端口可为 0、
+  `--foreground` 随控制会话撤销、`--max-connections` 默认 64）、`status [TARGET] [--json]`、
+  `down [--local ADDR:PORT] TARGET`/`--all`。映射由 owner 持有，跨 CLI 退出存活；每次
+  连接复查权限后经 owner 的 helper RPC `tcp` 操作从资产侧连接目标；KoKo 的 SSH
+  channel EOF 不能可靠表达 TCP 半关闭，因此由 helper 使用真实 TCP socket 和显式 RPC EOF
+  帧完成双向半关闭。`forward down` 移除映射并关闭其连接但不停止 owner；`tunnel down` 一并停止。
+  非回环监听必须显式并显示为暴露。状态新增 `forward_listeners`、`forward_count`，转发
+  连接以 `forward` active kind 计数。helper RPC 升至 3，新增 `tcp` 操作和输出 EOF 帧。
+- `serve`：资产侧 helper（`--listen` 默认 `127.0.0.1:0`、`--protocol` 默认 3、
   `--sftp-server`、`--stdin-window` 默认 1MiB、`--max-connections` 默认 16；tunnel 启动时传 64）。只接受 loopback；
   stdout 只走 announcement→token prompt→ready 启动协议，先宣告 build/protocol/能力、校验
   通过后才接收私有 token；退出时清理活跃 session/进程组。正常由 owner 启动，不是通用服务。
@@ -184,11 +197,11 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
    owner 复用一条 KoKo SSH 连接（一个一次性 token）、在无 PTY 登录 shell 中运行 `jms serve`，
    每操作开一条 `direct-tcpip` 到资产 loopback helper。helper 先 announce（build/startup
    protocol/RPC protocol/能力）→ 校验后 owner 才发私有 256-bit token → helper 绑定 loopback
-   并 ready（真实 serve PID/port）。工具构建必须 `Version`+`Revision` 相等、RPC 协议 2、
-   所需能力齐全；本地 CLI/owner 线协议为 1。混版本、旧 Python 实现、不匹配 owner 一律拒绝/
+   并 ready（真实 serve PID/port）。工具构建必须 `Version`+`Revision` 相等、RPC 协议 3、
+  所需能力齐全；本地 CLI/owner 线协议为 2。混版本、旧 Python 实现、不匹配 owner 一律拒绝/
    不接管（可用同一本地线协议的构建/匹配构建显式 down 或等 idle）；无自动 helper 上传或
    服务端改动。隐藏 daemon 由 `RunDaemon(buildVersion())` 以自身编译版本计算构建身份；在恢复
-   会话/建立资产链路/绑定 socket 前，要求自身构建等于请求的 owner/helper 构建且 RPC 协议=2，
+   会话/建立资产链路/绑定 socket 前，要求自身构建等于请求的 owner/helper 构建且 RPC 协议=3，
    不匹配直接 incompatible readiness 失败（无 API/socket），被替换的 daemon 不能冒充旧构建。
 9. **实时资产权限 revalidation**：每次操作前 owner 调具体 session 的 `RevalidateAsset`，只做
    已认证 GET（资产搜索 + 详情），要求绑定账号仍在 `permed_accounts`（alias 或 username）
@@ -227,7 +240,9 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   每次操作前按实时权限列表校验绑定账号/协议，权限撤销按 `ErrIdentityChanged` 处理而非
   `auth_expired`；401/过期→`auth_expired`，需重建 owner。helper token 只走 helper shell
   stdin 与 RPC `HELLO`；
-  本地控制只用 owner-only Unix socket（不建本地 TCP），helper 只绑定 loopback；不转发任意本地
+  本地控制只用 owner-only Unix socket（owner 控制面不建本地 TCP）；只有用户显式
+  `forward up` 的映射才由 owner 绑定本地 TCP 数据监听，默认回环、非回环显式告警，helper
+  只绑定 loopback；不转发任意本地
   环境变量（仅固定终端白名单），sftp-server 不查 `PATH`/不经 shell。状态/错误/日志不含
   token/cookie。真机验收使用用户真实配置时不复制凭据；临时 helper 路径（如
   `/tmp/jms-tunnel-e2e-2359`、`/tmp/jms-tunnel-e2e-mismatch`、`/tmp/jms-tunnel-e2e-final`、
@@ -259,7 +274,10 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   重点回归：`internal/jumpserver/revalidate_test.go`（实时权限通过/撤销/空列表回退，
   ResolveAsset override 非证明）、`internal/tunnel/runtime/daemon_identity_test.go`（daemon
   自身构建/协议不匹配时无 API/socket）、`runtime_unit_test.go`（权限撤销映射
-  `ErrIdentityChanged` 且不锁存 auth expiry）。测试记录：`fb69299` 上完整 `go test ./...`
+  `ErrIdentityChanged` 且不锁存 auth expiry）；端口转发回归覆盖映射绑定/回滚、持久与前台
+  生命周期、独立 TCP 半关闭、owner 退出清理，以及 fake KoKo 下的 helper TCP RPC 通道（不是验收）。
+  真机端口转发验收按 `FORWARD_CHECKLIST.md` 记录，未执行项保持 NOT RUN。
+  测试记录：`fb69299` 上完整 `go test ./...`
   与 `CI=1 go test -race ./...` 通过（负责人）；`fb69299` 曾暴露 helper ready 顺序竞态，已在
   `93a46dc` 修复（先发布内存 ready 再写 ready 行、写失败回滚），并以
   `TestHelperStartupSequenceAndShutdown -count=20` 与 helper race `-count=2` 重测通过
@@ -272,8 +290,8 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   英文，DEVELOP/AGENTS/CONTRIBUTING 与 `docs/go-tunnel.md` 中文；验收清单与 e2e README 英文。
 - 公开符号必须有文档注释；错误用 `%w` 包装并保留哨兵；不泄露凭据；context-first。
 - 不引入全局可变状态；不提前抽象；不新增无必要依赖；不修改 `go.mod`/`go.sum`，除非任务明确
-  需要且已协调。不无理由改动公开 API / CLI 契约 / CLI 退出码。Tunnel 与 stat 是 CLI-only，
-  不新增根包导出/工具；不要改动已定的 status JSON 字段/协议版本而不评估兼容性。
+  需要且已协调。不无理由改动公开 API / CLI 契约 / CLI 退出码。Tunnel、forward 与 stat 是
+  CLI-only，不新增根包导出/工具；不要改动已定的 status JSON 字段/协议版本而不评估兼容性。
 
 ## Git 与发布
 
