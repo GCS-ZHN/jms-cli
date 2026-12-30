@@ -12,8 +12,9 @@
 // [jumpserver.SessionState] received over a private inherited pipe, opens one
 // KoKo SSH transport with one-use connection tokens, starts the configured
 // asset-side helper inside that transport's no-PTY shell, and serves local
-// clients over an owner-only Unix domain socket. No local TCP listener is
-// created.
+// clients over an owner-only Unix domain socket. Its control plane creates no
+// local TCP listener; explicit port-forward mappings are the only local TCP
+// data listeners and are owned by the daemon.
 //
 // Clients locate a live owner with [Manager.Find] (no JumpServer API call),
 // or create one with [Manager.Start] after the CLI has logged in and resolved
@@ -70,6 +71,17 @@
 // retried after the RPC request starts. If the link is down when a new
 // operation begins, the daemon may re-establish the link once (using fresh
 // one-use tokens) before starting that operation.
+//
+// # Port forwarding
+//
+// A persistent mapping binds a local TCP listener held by the daemon and
+// forwards each accepted connection through the helper's TCP RPC operation,
+// which dials the target from the asset and carries directional half-close as
+// explicit frames. A foreground
+// mapping belongs to a live control connection and is removed when that
+// connection ends. Mapping definitions are in memory only. While a usable
+// mapping exists the owner is held out of idle expiry; explicit down still
+// wins. TCP EOF is propagated independently in each direction.
 //
 // # Idle timeout and explicit stop
 //

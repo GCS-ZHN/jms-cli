@@ -93,3 +93,23 @@ type AssetOperation interface {
 	// process if it is still running. It is safe to call more than once.
 	Close() error
 }
+
+// ForwardStream is one raw TCP stream opened by the asset helper toward a
+// target. CloseWrite sends EOF in only the local-to-target direction; Close
+// ends both directions. The helper carries half-close as RPC frames rather
+// than relying on KoKo preserving SSH channel EOF.
+type ForwardStream interface {
+	Read(p []byte) (int, error)
+	Write(p []byte) (int, error)
+	CloseWrite() error
+	Close() error
+}
+
+// ForwardOpener is implemented by an asset link that can open a helper TCP
+// operation through the authenticated transport. It is separate from Opener so
+// test openers that only emulate helper operations remain valid.
+type ForwardOpener interface {
+	// OpenForward opens target:port from the asset-side SSH server. The
+	// returned stream is ready for arbitrary TCP bytes.
+	OpenForward(ctx context.Context, host string, port int) (ForwardStream, error)
+}

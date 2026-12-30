@@ -57,6 +57,9 @@ var (
 	ErrOwnerExists = errors.New("tunnel runtime: tunnel owner already exists")
 	// ErrInternal reports an unexpected internal failure in the daemon.
 	ErrInternal = errors.New("tunnel runtime: internal error")
+	// ErrForward reports invalid, conflicting or unbindable local port
+	// forwarding configuration.
+	ErrForward = errors.New("tunnel runtime: port forwarding failed")
 )
 
 // Wire error codes carried in frameError. They are part of the local
@@ -77,6 +80,7 @@ const (
 	codeOwnerExists     = "owner_exists"
 	codeClosed          = "closed"
 	codeInternal        = "internal"
+	codeForward         = "forward"
 )
 
 // sentinelForCode maps a wire error code to its exported sentinel.
@@ -108,6 +112,8 @@ func sentinelForCode(code string) error {
 		return ErrClosed
 	case codeInternal:
 		return ErrInternal
+	case codeForward:
+		return ErrForward
 	default:
 		return nil
 	}
@@ -145,6 +151,8 @@ func codeForError(err error) (code string, message string) {
 		code = codeProtocol
 	case errors.Is(err, ErrUnavailable):
 		code = codeUnavailable
+	case errors.Is(err, ErrForward):
+		code = codeForward
 	default:
 		code = codeInternal
 	}

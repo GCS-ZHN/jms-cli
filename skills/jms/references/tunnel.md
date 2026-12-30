@@ -125,6 +125,57 @@ target, specify `--account` (and/or `--protocol`) rather than guessing.
 `tunnel down --all` is not a safe default for an agent; stop only the tunnel
 you are responsible for, or ask before broad cleanup.
 
+## Port forwarding (`forward`)
+
+`jms forward` is the VS Code-style local-to-asset direction: a local TCP port
+is owned by the tunnel and reaches a service reachable from the asset.
+`127.0.0.1` in the target means the asset itself; it is resolved and connected
+at the asset, not on the workstation.
+
+```bash
+jms forward up -L 15432:127.0.0.1:5432 web-01@prod
+jms forward up --foreground -L 15432:127.0.0.1:5432 web-01@prod
+jms forward status web-01@prod --json
+jms forward down --local 127.0.0.1:15432 web-01@prod
+jms forward down --all
+```
+
+- Default bind is `127.0.0.1`; `--local-port:target_host:target_port` may omit
+  the bind. Local port `0` selects an ephemeral port reported by the owner.
+  Multiple `-L` mappings are bound atomically. A non-loopback bind must be
+  explicit and is reported as exposed; it is unauthenticated TCP access.
+- A normal `up` mapping persists after the CLI exits; `--foreground` removes
+  the mapping and closes its connections when the control session ends.
+  Removing the last mapping does not stop the owner. `tunnel down` also closes
+  all forwarding listeners. Mappings are in-memory only and do not survive an
+  owner restart.
+- Each accepted local connection revalidates the asset/account/protocol and
+  opens a helper RPC `tcp` operation through the owner's existing KoKo SSH
+  connection. The helper dials the target from the asset and carries
+  half-close as explicit RPC frames because KoKo tears down a channel on EOF.
+  A matching helper build is required. The helper path is not subject to
+  JumpServer per-target port ACLs or payload audit; do not describe it as a
+  server-enforced policy boundary.
+- TCP half-close works in both directions. There is no per-connection idle
+  timeout; use `forward down`/`--foreground` rather than expecting idle expiry.
+  Reverse forwarding, SOCKS and Unix-socket forwarding are not implemented.
+- `forward status` and `forward down` only query/update the local owner and do
+  not log in. They do not manage incompatible wire-protocol owners; use a
+  matching build or wait for idle. Check `forward status --json` for `exposed`
+  before leaving a mapping running.
+- **No automatic retry or reconnect**: an interrupted forwarded connection is
+  closed, already-sent bytes are not replayed, and the client application must
+  reconnect; there is no stream resume. If the owner and mapping are still
+  alive, a new local connection starts a new permission revalidation and helper
+  TCP operation (and may re-establish a down asset link before it starts).
+  Existing interrupted connections are not restored.
+- If the owner exits, crashes, is stopped with `tunnel down`, or the machine
+  restarts, all in-memory mappings/listeners disappear. Nothing auto-restarts
+  the owner, auto-logs in, or restores mappings. Check `forward status` and
+  `tunnel status`; if the owner is gone, re-run `forward up` (which may require
+  login/MFA). `--foreground` exits on owner loss. Management requests are not
+  blindly retried when their outcome is unknown, to avoid duplicate mappings.
+
 ## Owner lifecycle and security
 
 - Authenticated API session state is handed from the creating CLI to the
@@ -256,16 +307,17 @@ parse the human output.
 | `daemon_version`, `daemon_revision` | Local owner build identity |
 | `helper_version`, `helper_revision` | Verified helper build identity |
 | `client_version`, `client_revision` | Querying CLI build identity |
-| `protocol_version` | Local CLI/owner wire protocol (current `1`) |
-| `helper_protocol_version` | Asset RPC protocol (current `2`) |
+| `protocol_version` | Local CLI/owner wire protocol (current `2`) |
+| `helper_protocol_version` | Asset RPC protocol (current `3`) |
 | `compatible` | Whether the querying client and owner builds/protocol are compatible |
 | `pid` | Local owner PID |
 | `uptime`, `uptime_seconds` | Monotonic owner uptime |
 | `serve_pid`, `port` | Asset-side helper PID and asset loopback port (not local) |
 | `active_operations` | Current in-flight operations |
 | `pty_count`, `exec_count`, `sftp_count`, `stdio_count` | Cumulative CLI operations started on this owner since start (`login`, `exec`, `sftp`, `ssh-pipe`); not JumpServer audit data |
+| `forward_listeners`, `forward_count` | Current owner-held local TCP mappings and cumulative successful `forward up` requests |
 | `idle_timeout`, `idle_disabled`, `idle_for` | Idle policy and current idle time |
-| `capabilities` | Helper-advertised operations: `exec`, `pty`, `stdio`, `sftp` |
+| `capabilities` | Helper-advertised operations: `exec`, `pty`, `stdio`, `sftp`, `tcp` |
 
 Status never exposes tokens or cookies. The operation counters are local
 diagnostics; internal SFTP verification execs do not increment `exec_count`,

@@ -26,14 +26,17 @@ The fake accepts only the documented protocol and records protocol deviations
 as failures. It is deliberately strict, so a fake-test failure is either a CLI
 regression or a contract/implementation mismatch to resolve with the lead.
 
-## Tunnel, `serve` and `stat` (not covered by this harness)
+## Tunnel, `serve`, `forward` and `stat` (not covered by this harness)
 
 The harness above covers P0/P1 only. It contains **no** `TestLiveTunnel*`
-or `TestLiveStat*` tests and no fake tunnel/stat scenarios. Do not add fake
+or `TestLiveStat*` tests and no fake tunnel/stat scenarios. Port forwarding
+has local runtime/CLI regression tests but also **no live harness test**. Do not add fake
 results to acceptance records.
 
 Real tunnel/`serve`/`stat` acceptance is recorded separately in
 [`testdata/acceptance/TUNNEL_CHECKLIST.md`](../testdata/acceptance/TUNNEL_CHECKLIST.md);
+port forwarding has a separate all-NOT-RUN checklist in
+[`testdata/acceptance/FORWARD_CHECKLIST.md`](../testdata/acceptance/FORWARD_CHECKLIST.md);
 implementation details and the limits of the local tests are in
 [`docs/go-tunnel.md`](../docs/go-tunnel.md). Those real runs used the user's
 authorized installed configuration and a matching Linux helper on the asset
@@ -421,7 +424,7 @@ real-keyring checks are the gated package/CLI tests in 3a and 3b.
 | `JMS_E2E_BIN` | unset | Path to a prebuilt `jms` binary. When unset, `TestMain` runs `go build -o <tmp>/jms ./cmd/jms` from the repo root. |
 | `JMS_TEST_*` | unset | Live-server inputs; see table above. Never forwarded to the CLI child. |
 
-No e2e env var exists for tunnel/`serve`/`stat`; there are no e2e tests for
+No e2e env var exists for tunnel/`serve`/`forward`/`stat`; there are no e2e tests for
 them. The real tunnel/stat acceptance runs recorded in `TUNNEL_CHECKLIST.md`
 used the user's installed config, not `JMS_TEST_*`.
 

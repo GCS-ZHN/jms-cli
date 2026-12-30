@@ -24,7 +24,7 @@ const (
 
 	// ProtocolVersion is the local Unix-socket client/daemon protocol version.
 	// A client and daemon may only exchange messages when both agree on it.
-	ProtocolVersion = 1
+	ProtocolVersion = 2
 
 	// ReadinessFD is the inherited descriptor (ExtraFiles[0] in the child)
 	// used by the daemon to report readiness to its parent.
@@ -68,6 +68,10 @@ const (
 	OpStdio OpKind = "stdio"
 	// OpSFTP runs the trusted SFTP server with raw SFTP bytes on stdin/stdout.
 	OpSFTP OpKind = "sftp"
+	// OpForward is one accepted local TCP connection forwarded through the
+	// helper's TCP RPC operation. It is owned by a daemon mapping, not opened
+	// by a local operation request.
+	OpForward OpKind = "forward"
 )
 
 // ServerIdentity identifies the JumpServer server bound to an owner. ID is
@@ -248,6 +252,13 @@ type Status struct {
 	// IdleFor is the time since the last business operation finished while
 	// no operation is active; it is zero while operations are active.
 	IdleFor time.Duration `json:"idle_for"`
+	// ForwardListeners is the number of persistent and foreground port
+	// mappings currently owned by this daemon. While this is nonzero and
+	// authentication remains valid, the owner is not idle-expired.
+	ForwardListeners int `json:"forward_listeners"`
+	// ForwardCount counts successful add requests (one per CLI `forward up`)
+	// for this owner's lifetime.
+	ForwardCount uint64 `json:"forward_count,omitempty"`
 }
 
 // ExitStatus is the terminal status of an operation that exited on its own.

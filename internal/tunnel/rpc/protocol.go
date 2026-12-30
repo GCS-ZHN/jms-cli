@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"sort"
 	"strings"
 
@@ -14,14 +15,12 @@ import (
 
 // ProtocolVersion is the tunnel RPC wire protocol implemented by this build.
 //
-// Version 1 was the historical Python token-first protocol. This Go protocol
-// is version 2: its startup handshake announces the helper build before any
-// token is sent, and it adds the stdio/sftp operations and the stdin half-close
-// frame. Within version 2, stdin flow control is negotiated optionally: a
-// client that sets stdin_flow_control in HELLO receives a stdin_window in ACK
-// and STDIN_WINDOW credit frames; peers that do not opt in keep the legacy
-// behavior. Implementations of different protocol versions do not interoperate.
-const ProtocolVersion = 2
+// Version 1 was the historical Python token-first protocol. Version 2 added
+// the stdio/sftp operations and stdin half-close. Version 3 adds a helper-side
+// TCP operation with directional half-close (STDOUT_EOF) so an asset-side TCP
+// connection does not depend on KoKo preserving SSH channel half-close.
+// Implementations of different protocol versions do not interoperate.
+const ProtocolVersion = 3
 
 // Token bounds. The helper generates a 256-bit random token encoded as hex;
 // short tokens are rejected so a caller cannot accidentally use a guessable
@@ -39,6 +38,7 @@ const (
 	OpPTY      = "pty"
 	OpStdio    = "stdio"
 	OpSFTP     = "sftp"
+	OpTCP      = "tcp"
 	OpPing     = "ping"
 	OpShutdown = "shutdown"
 )
@@ -50,6 +50,7 @@ const (
 	CapPTY   = "pty"
 	CapStdio = "stdio"
 	CapSFTP  = "sftp"
+	CapTCP   = "tcp"
 )
 
 // Stable ERROR frame codes. Messages are human-readable and never carry the
@@ -62,6 +63,7 @@ const (
 	ErrorCodeExecFailed      = "exec_failed"
 	ErrorCodePTYFailed       = "pty_failed"
 	ErrorCodeSFTPUnavailable = "sftp_unavailable"
+	ErrorCodeTCPFailed       = "tcp_failed"
 	ErrorCodeStdinOverflow   = "stdin_overflow"
 	ErrorCodeInternal        = "internal"
 )
@@ -171,7 +173,7 @@ func CheckProtocol(version int) error {
 // Capabilities returns the data operations this build supports, in stable
 // order. The helper advertises this list before it receives its token.
 func Capabilities() []string {
-	return []string{CapExec, CapPTY, CapStdio, CapSFTP}
+	return []string{CapExec, CapPTY, CapStdio, CapSFTP, CapTCP}
 }
 
 // hasCapability reports whether caps contains name.
@@ -230,6 +232,34 @@ type StdioRequest struct {
 	// value is non-login, matching how sshd runs an SSH exec request and what
 	// rsync/scp expect on stdout.
 	LoginShell bool
+}
+
+// TCPRequest asks the helper to connect to a TCP target from the asset and
+// bridge arbitrary bytes over the RPC stream. Host is resolved on the asset;
+// an empty or malformed target is rejected. This operation does not use a
+// shell.
+type TCPRequest struct {
+	Host string
+	Port int
+}
+
+func validateTCPRequest(req TCPRequest) error {
+	host := req.Host
+	if host == "" || len(host) > 253 || strings.TrimSpace(host) != host {
+		return fmt.Errorf("%w: target host is invalid", ErrInvalidRequest)
+	}
+	for _, r := range host {
+		if r <= 0x20 || r == 0x7f || r == '[' || r == ']' || r == '/' || r == '\\' {
+			return fmt.Errorf("%w: target host is invalid", ErrInvalidRequest)
+		}
+	}
+	if strings.Contains(host, ":") && net.ParseIP(host) == nil {
+		return fmt.Errorf("%w: target host is not a valid IPv6 address", ErrInvalidRequest)
+	}
+	if req.Port < 1 || req.Port > 65535 {
+		return fmt.Errorf("%w: target port is out of range", ErrInvalidRequest)
+	}
+	return nil
 }
 
 // terminalEnvKeys is the fixed pty terminal-environment allowlist, excluding
@@ -460,6 +490,8 @@ type helloMetadata struct {
 	Width      int               `json:"width,omitempty"`
 	Height     int               `json:"height,omitempty"`
 	Env        map[string]string `json:"env,omitempty"`
+	TargetHost string            `json:"target_host,omitempty"`
+	TargetPort int               `json:"target_port,omitempty"`
 	// StdinFlowControl requests byte-credit flow control for an operation
 	// with stdin. Helpers that support it include stdin_window in ACK and
 	// send STDIN_WINDOW frames; old helpers ignore the field.

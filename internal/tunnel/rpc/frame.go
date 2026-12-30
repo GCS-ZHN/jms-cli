@@ -34,6 +34,7 @@ const (
 	FrameStdioEOF    FrameType = 13 // client -> helper: half-close stdio/sftp stdin
 	FrameStdinWindow FrameType = 14 // helper -> client: JSON stdin byte credit
 	FrameStdinClosed FrameType = 15 // helper -> client: remote stdin closed
+	FrameStdoutEOF   FrameType = 16 // helper -> client: half-close output, keep input open
 )
 
 // Frame codec limits. MaxFramePayload is the largest allowed payload; the
@@ -57,7 +58,7 @@ const (
 // validFrameType reports whether t is a frame type this protocol version
 // defines.
 func validFrameType(t FrameType) bool {
-	return t >= FrameHello && t <= FrameStdinClosed
+	return t >= FrameHello && t <= FrameStdoutEOF
 }
 
 // frameTypeName returns a short diagnostic name for t. It never includes
@@ -94,6 +95,8 @@ func frameTypeName(t FrameType) string {
 		return "stdin-window"
 	case FrameStdinClosed:
 		return "stdin-closed"
+	case FrameStdoutEOF:
+		return "stdout-eof"
 	default:
 		return fmt.Sprintf("0x%02x", byte(t))
 	}

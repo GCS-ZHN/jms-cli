@@ -4,13 +4,14 @@
 > 真实验收记录见 [TUNNEL_CHECKLIST.md](../testdata/acceptance/TUNNEL_CHECKLIST.md)；
 > 架构总览见 [DEVELOP.md](../DEVELOP.md)。
 
-本文覆盖当前主线中新增的两块能力：
+本文覆盖当前主线中的三块能力：
 
 - `jms tunnel up|status|down`、资产侧 `jms serve` helper，以及
   `exec` / `login` / `sftp` / `ssh-pipe` 的 `--via tunnel`；
+- `jms forward up|status|down` 的本地到资产 TCP 端口转发；
 - `jms stat` 审计快照。
 
-这两块能力**没有**新增公开 Go 库 API。`stat` 只增加 CLI 与内部可选接口，`tunnel` 全部
+这些能力**没有**新增公开 Go 库 API。`stat` 只增加 CLI 与内部可选接口，`tunnel`/`forward` 全部
 位于 `internal/`。
 
 ## 1. 前提与边界
@@ -39,11 +40,11 @@ KoKo SSH 连接上，以无 PTY 登录 shell 运行匹配版本的 helper，并�
 
 | 层 | 当前版本 | 作用 |
 |---|---|---|
-| 本地 CLI ↔ owner（Unix socket） | `protocol_version = 1` | 本地控制协议；`tunnel status --json` 的 `protocol_version` 与人类输出的 daemon 行 `protocol=` |
+| 本地 CLI ↔ owner（Unix socket） | `protocol_version = 2` | 本地控制协议；新增端口转发管理与一次性附着请求；`tunnel status --json` 的 `protocol_version` 与人类输出的 daemon 行 `protocol=` |
 | helper startup 协议 | `startup_protocol = 1` | helper 在请求 token 前通过 stdout 宣告身份与能力 |
-| 资产 RPC 协议 | `helper_protocol_version = 2` | `jms serve` 与 owner 之间的 RPC；`HELLO`/`ACK` 检查；状态的人类输出 helper 行 `protocol=`、JSON 的 `helper_protocol_version` |
+| 资产 RPC 协议 | `helper_protocol_version = 3` | `jms serve` 与 owner 之间的 RPC；`HELLO`/`ACK` 检查；协议 3 增加 helper 侧 TCP 操作与显式输出半关闭帧；状态的人类输出 helper 行 `protocol=`、JSON 的 `helper_protocol_version` |
 
-当前 helper 宣布的能力固定为 `exec`、`pty`、`stdio`、`sftp`，分别对应
+当前 helper 宣布的能力固定为 `exec`、`pty`、`stdio`、`sftp`、`tcp`，分别对应
 `exec`/`login`、`sftp`、`ssh-pipe` 所需的数据操作。`jms tunnel up` 要求全部能力；
 `exec --via tunnel` 只要求 `exec`，`login --via tunnel` 要求 `pty`，
 `sftp --via tunnel` 要求 `sftp`，`ssh-pipe --via tunnel` 要求 `stdio`。
@@ -111,7 +112,7 @@ KoKo SSH 连接上，以无 PTY 登录 shell 运行匹配版本的 helper，并�
 ## 3. 资产侧 `jms serve` 与启动握手
 
 `jms serve` 是 `jms` 二进制中的资产侧 helper 命令（`--listen` 默认 `127.0.0.1:0`，
-`--protocol` 默认 2，`--max-connections` 默认 16，`tunnel` 启动时传入 64，`--sftp-server`
+`--protocol` 默认 3，`--max-connections` 默认 16，`tunnel` 启动时传入 64，`--sftp-server`
 可选绝对路径，`--stdin-window` 默认 `1MiB`、范围 `32KiB`..`64MiB`）。它不是通用网络服务：
 
 - 只接受显式 loopback 监听地址（`127/8`、`::1` 或 `localhost`），非 loopback 在绑定前
@@ -179,7 +180,7 @@ openrsync 目标的 `<asset>@<server>` 或单个 `<asset>` 与 login 一样解�
 
 ### 4.1 stdin 字节信用与端到端背压
 
-`exec` 没有 stdin；`stdio`、`pty`、`sftp` 的 client 在 `HELLO` 中携带可选字段
+`exec` 没有 stdin；`stdio`、`pty`、`sftp`、`tcp` 的 client 在 `HELLO` 中携带可选字段
 `stdin_flow_control: true`。helper 在 `ACK` 中返回初始 `stdin_window`（当前 1 MiB，
 `stdinWindowBytes`/`MaxStdinWindow`），并在 `stdinWriter` 把字节**成功写入**子进程
 stdin 后发送 `FrameStdinWindow`（帧类型 14，JSON `{"bytes": N}`）归还 credit；client
@@ -198,14 +199,100 @@ stdout 与 EXIT 仍正常完成。会话层用写锁串行化 `Write`/`CloseWrit
 relay 同样按 256 KiB 字节有界（不再按 32 个帧槽位），避免大量小帧占满槽位而阻塞
 本地控制帧读取。
 
-上述扩展是 RPC 协议 2 的可选协商字段/帧：不提升 `ProtocolVersion`、`helper_protocol_version`
-（仍为 2）、`startup_protocol` 或 `tunnel status` schema；旧 helper 的 ACK 无
+上述扩展在 RPC 协议 2 中是可选协商字段/帧（v1.1.1）：旧 helper 的 ACK 无
 `stdin_window` 时新 client 退回 legacy、旧 client 不请求时 helper 不发送 14/15 帧。
-真实 tunnel 仍要求本地 CLI/owner/helper 为同一 `Version`+`Revision` 构建。v1.1.0 及
-更早构建对慢目标仍可能报 `stdin_overflow`，过渡期可在旧构建侧使用
-`rsync --no-inc-recursive` 规避，直到三方都升级到包含该修复的匹配构建。
+当前协议 3 在保留这些语义的基础上增加 `tcp` 操作与 `FrameStdoutEOF`；不同 RPC 版本严格
+拒绝，`startup_protocol` 仍为 1。真实 tunnel 始终要求本地 CLI/owner/helper 为同一
+`Version`+`Revision` 构建。v1.1.0 及更早构建对慢目标仍可能报 `stdin_overflow`，过渡期可在
+旧构建侧使用 `rsync --no-inc-recursive` 规避，直到三方都升级到包含该修复的匹配构建。
 
-## 5. 状态与人类/JSON 输出
+## 5. 端口转发（`forward`）
+
+`jms forward` 提供 VS Code Remote 式方向的本机端口转发：把本机监听端口接到
+**资产侧可达**的 TCP 服务。最常见目标是资产自身的 loopback，例如
+`jms forward up -L 15432:127.0.0.1:5432 db-01@prod` 表示本机
+`127.0.0.1:15432` 转发到 `db-01` 上的 `127.0.0.1:5432`。目标主机由资产解析和连接，
+不是本机地址，也不是反向转发或 SOCKS。
+
+### 5.1 资源归属与命令
+
+`forward up` 复用现有 per-target tunnel owner；没有 owner 时仍按普通流程前台登录一次并
+创建，有兼容 owner 时直接添加映射。监听由 owner 绑定和接受，CLI 通过 owner-only Unix
+socket 只发送管理请求，不承载转发字节。因此 CLI 退出后使用默认 `up` 的映射继续存在。
+映射不保存在磁盘，不随 owner 重启恢复。
+
+- `forward up -L [bind:]local_port:target_host:target_port TARGET`：添加映射。省略 bind
+  为 `127.0.0.1`，显式非回环地址才对外监听并在输出中显示警告；本地端口 `0` 由 owner
+  选择实际端口并返回。一次调用的多个映射全部绑定成功或全部回滚。
+- `forward up --foreground -L ... TARGET`：映射由本次控制连接临时持有；CLI 正常退出、
+  被杀或终端断开时由 owner 自动移除，owner 关闭时前台命令也退出。监听仍由 owner 持有，
+  没有第二套 CLI 监听实现。
+- `forward status [TARGET] [--json]`、`forward down [--local ADDR:PORT] TARGET` 和
+  `forward down --all`：本地管理，不登录。移除映射立即关闭监听和该映射已接受的连接；
+  它不默认停止 owner，最后一个映射移除后 owner 重新按原有 idle 规则运行。
+- `tunnel down` 仍停止整个 owner，并关闭其全部转发映射与连接。不兼容的 owner 不会被
+  自动接管；由于本地协议已升到 2，新 CLI 需要匹配协议才能管理旧协议 owner。
+
+映射记入 `ForwardListeners`；有映射且认证仍有效时 owner 不因 idle 退出。映射不计入业务
+操作累计数；`forward_count` 按成功的 `forward up` 请求累计一次，不按 TCP 连接累加。
+认证失效不会因为映射而无限阻止退出。每个映射执行 `--max-connections`（默认 64，达到后
+暂停接受）；真实 SSH/服务端仍可施加更低限制。
+
+### 5.2 数据路径与半关闭
+
+owner 接受本地 TCP 连接后，先做与普通操作相同的实时资产/账号/协议复查和链路检查，再在
+既有 KoKo SSH 连接上向 helper 开一条 `direct-tcpip` 通道，并通过 RPC `tcp` 操作让 helper
+从资产侧连接目标。数据在 owner 的本地 TCP 与 helper RPC 帧之间双向复制：
+
+```text
+本机应用 → owner 持有的本地 TCP 监听 → owner 的 KoKo SSH 连接
+         → direct-tcpip 到 helper → helper TCP RPC → 目标 TCP 服务
+```
+
+最初尝试由 owner 直接向目标开 `direct-tcpip`，但真机验收发现 KoKo 在 SSH 通道 EOF 时会
+拆掉整条通道：客户端写侧半关闭后目标的回包丢失，目标先半关闭后客户端继续发送的数据也
+不到达目标。因此最终路径用 helper 的真实 TCP socket 完成连接，并用 RPC 显式帧表达两个
+方向的 EOF；不能把 SSH channel EOF 当作 TCP 半关闭。
+
+helper 只有在目标 TCP 连接建立后才发送 ACK。客户端到目标的半关闭使用
+`FrameStdioEOF`，helper 对目标 `CloseWrite()`；目标输出 EOF 由 helper 发送
+`FrameStdoutEOF`，owner 只关闭本地写方向，仍可继续发送。双方结束、重置、取消、移除映射
+或 owner 关闭时才关闭两端。客户端数据走有字节 credit 的 `FrameStdin`，helper 输出走
+`FrameStdout`，队列有界并传播背压；没有默认的连接空闲超时。每条本地连接对应一个独立
+helper RPC 连接（受 helper `--max-connections` 总量限制，默认 64，并与其他 tunnel 操作
+共享），没有多路复用；映射管理请求发出后不自动重放。
+
+没有已建立连接级别的自动重连、断点续传或数据重放：中断的单条流直接关闭，由应用重新
+连接；已发送但结果不明的字节不会被客户端重发。只要 owner 和映射仍存活，新的本地连接
+会按新操作重新校验权限并建立 helper TCP 连接；链路断开时新操作可在开始前重建资产链路，
+已经中断的操作不会恢复。owner 退出、崩溃、被 `tunnel down` 或机器重启后，映射和监听不
+存在，owner 不会自动重启、重新登录或恢复映射；需要检查状态后重新执行 `forward up`，
+可能触发登录/MFA。`--foreground` 在 owner 消失时直接退出，也不重建。
+
+### 5.3 本地协议与安全边界
+
+本地控制协议 2 新增 add/list/remove 请求和携带临时映射的一次性附着连接。所有写请求都
+校验精确构建与目标，附着连接断开时释放该会话拥有的映射；普通状态仍只读。helper RPC
+升级为协议 3：新增 `tcp` 能力/操作、`HELLO` 的 `target_host`/`target_port` 与
+`FrameStdoutEOF`，并复用已有的 stdin credit 与半关闭帧。协议版本不同严格拒绝，不复用旧
+helper。
+
+目标由 helper 进程以资产登录账号解析和连接，所以 `target_host` 受资产网络与该账号权限
+约束；KoKo 只看到 helper 通道，不看到逐目标转发，JumpServer 的资产 sshd
+`AllowTcpForwarding`/`PermitOpen` 也不作用于 helper 建立的 TCP 连接。JumpServer 没有
+可依赖的端口级授权或内容审计，不能把本功能宣传为服务端目标策略边界。helper 仍受 RPC
+token、owner 本地 socket 权限、构建/协议校验及固定操作集保护，并且每次本地连接仍先做
+资产/账号/协议复查。
+
+owner 的控制面仍只有 owner-only Unix socket；本地 TCP 是用户显式创建、由 owner 持有的
+数据监听。默认只监听回环，但回环 TCP 没有应用层认证，同机其他用户也可连接；显式非回环
+绑定更是网络可达的未认证入口，所以 `status` 必须持续显示暴露状态。日志与状态不记录数据
+负载、token 或 cookie。
+
+当前不做 `-R`、`-D`/SOCKS、Unix socket、自动端口发现、多路复用、重启恢复或无 helper 的
+owner。`forward` 是 CLI-only；根包公开 API 不变。
+
+## 6. 状态与人类/JSON 输出
 
 `tunnel up --json`、`tunnel status [target] --json` 输出同一结构；无目标 `status` 列出
 全部 Go owner（JSON 数组）。
@@ -219,14 +306,15 @@ relay 同样按 256 KiB 字节有界（不再按 32 个帧槽位），避免大�
 | `daemon_version`、`daemon_revision` | 本地 owner 构建身份 |
 | `helper_version`、`helper_revision` | 经 announcement 校验的 helper 构建身份 |
 | `client_version`、`client_revision` | 当前查询 CLI 的构建身份 |
-| `protocol_version` | 本地 CLI/daemon 线协议，当前 `1` |
-| `helper_protocol_version` | 资产 RPC 协议，当前 `2` |
+| `protocol_version` | 本地 CLI/daemon 线协议，当前 `2` |
+| `helper_protocol_version` | 资产 RPC 协议，当前 `3` |
 | `compatible` | 当前客户端与 owner 构建身份及本地线协议是否兼容 |
 | `pid` | 本地 owner 进程 PID（不会等于 CLI 自身 PID） |
 | `uptime`、`uptime_seconds` | owner 单调时钟 uptime（非墙钟差） |
 | `serve_pid`、`port` | **资产侧** helper PID 与资产 loopback 端口；不是本地监听端口 |
 | `active_operations` | 当前进行中的业务操作数 |
 | `pty_count`、`exec_count`、`sftp_count`、`stdio_count` | 当前 owner 自启动以来已开始的高层 CLI 操作累计数：`login`、`exec`、`sftp`、`ssh-pipe`；与当前活跃数分开，空闲退出/重启后归零 |
+| `forward_listeners`、`forward_count` | 当前 owner 持有的转发监听数，以及自启动以来成功的 `forward up` 请求数；转发连接计入 `active_operations`（kind `forward`），监听本身不计为业务操作 |
 | `idle_timeout`、`idle_disabled`、`idle_for` | idle 配置与当前空闲时长；禁用时 `idle_disabled: true`、`idle_timeout: "never"` |
 | `capabilities` | helper 实际宣布的 RPC 能力列表 |
 
@@ -239,7 +327,10 @@ idle；`tunnel down` 不登录。不同构建的 owner 仍可被状态显示（`
 一次；传输引擎内部的 md5/合并/stat 等 exec 命令标记为非 usage，不增加 `exec_count`。
 usage 计数仅为本地诊断数据，不替代 JumpServer `stat` 审计。
 
-## 6. `jms stat` 审计快照
+人类输出另有 `forwarding: listeners=N total=N`。守护进程行现在显示 `protocol=2`，
+helper 行显示 `protocol=3`；`forward_listeners` 非零并不意味着有新业务操作。
+
+## 7. `jms stat` 审计快照
 
 `jms stat [server]` 只读当前登录用户自己的两类审计记录，不打开资产会话、不建立 SSH：
 
@@ -296,7 +387,7 @@ authentications.”** 结尾提醒审计会话不等同底层 SSH 认证次数�
 `jms cache clear` 再测量。`stat` 单次结果本身不能证明实现一般正确；它只证明给定窗口内的
 审计记录，且受服务端审计写入/可见性影响。真实测量结果见 TUNNEL_CHECKLIST。
 
-## 7. 代码与测试位置
+## 8. 代码与测试位置
 
 | 路径 | 职责 |
 |---|---|
@@ -304,17 +395,17 @@ authentications.”** 结尾提醒审计会话不等同底层 SSH 认证次数�
 | `internal/jumpserver/handoff.go` | 内存中 API 会话的导出/恢复 |
 | `internal/jumpserver/audit.go` | 用户范围只读审计分页接口 |
 | `internal/jumpserver/assets.go`、`errors.go` | `ResolveAsset`、只读 GET 的 `RevalidateAsset`（按实时 `permed_accounts`/`permed_protocols` 校验绑定选择）与 `ErrAssetPermission` |
-| `internal/tunnel/rpc/` | 帧编解码、版本化 RPC、exec/pty/stdio/sftp 会话与进程组清理 |
+| `internal/tunnel/rpc/` | 帧编解码、版本化 RPC、exec/pty/stdio/sftp/tcp 会话与进程组清理 |
 | `internal/tunnel/helper/` | 资产侧 announce/token/ready 启动协议、loopback helper、并发上限与关闭 |
-| `internal/tunnel/runtime/` | 本地 owner 生命周期、daemon 自身构建校验、Unix socket 客户端、锁、idle/pending open、实时权限 revalidation、SSH/helper 连接 |
+| `internal/tunnel/runtime/` | 本地 owner 生命周期、daemon 自身构建校验、Unix socket 客户端、锁、idle/pending open、实时权限 revalidation、SSH/helper 连接、端口转发监听与 helper TCP RPC 通道 |
 | `internal/stat/` | `stat` 窗口校验、分页、脱敏、摘要与 JSON 输出 |
-| `internal/cli/tunnel.go`、`tunnel_ops.go`、`tunnel_sftp.go`、`serve.go`、`stat.go` | Cobra 命令、flag、输出与适配 |
+| `internal/cli/tunnel.go`、`tunnel_ops.go`、`tunnel_sftp.go`、`forward.go`、`serve.go`、`stat.go` | Cobra 命令、flag、输出与适配 |
 | `internal/cli/sshpipe.go`、`internal/bridge/`、`internal/transfer/` | `--via tunnel` 解析与可插拔进程/SFTP 连接缝 |
 | `e2e/` | 现有 P0/P1/P2 黑盒 harness；**当前没有 tunnel/stat live e2e 测试** |
 
 本地自动化测试（协议回归，不是验收证据）：
 
-- `internal/tunnel/rpc`：帧边界、握手校验、exec/pty/stdio/sftp（含真实本地 PTY 与进程组
+- `internal/tunnel/rpc`：帧边界、握手校验、exec/pty/stdio/sftp/tcp（含真实本地 PTY、真实 TCP 半关闭与进程组
   取消清理）；
 - `internal/tunnel/helper`：启动顺序、版本/能力/token 拒绝、loopback 限制、并发与关闭；
   `TestHelperStartupSequenceAndShutdown` 在 ready 顺序修复后以 `-count=20` 压测与 helper
@@ -323,21 +414,30 @@ authentications.”** 结尾提醒审计会话不等同底层 SSH 认证次数�
   idle/revalidation/down/取消/不兼容不接管测试；`daemon_identity_test.go` 覆盖请求构建与
   daemon 自身编译构建不匹配时在任何 API/socket 前被拒绝（readiness 为 incompatible）；
   `runtime_unit_test.go` 覆盖权限撤销映射为 `ErrIdentityChanged` 且不锁存 `auth_expired`；
+  `forward_test.go` 覆盖映射绑定/移除/并发上限资源、持久与前台生命周期、独立 TCP 半关闭；
   `ssh_e2e_test.go` 用本地 fake KoKo（绑定 `127.0.0.1:2222`，端口不可用则 skip）驱动
-  生产 SSH/helper 链路；
+  生产 SSH/helper 链路，并验证转发通过 helper TCP RPC 而不是直接向目标开通道；
 - `internal/jumpserver/revalidate_test.go`：`RevalidateAsset` 接受实时已授权账号/协议、
   拒绝被撤销的账号/协议（`ErrAssetPermission`）、保留空权限列表回退；同时证明
   `ResolveAsset` 的 override 行为不能被当作权限证明；
 - `internal/stat`：窗口、分页/重叠/漂移/预算/不完整错误、脱敏、摘要、JSON、时间解析；
 - `internal/cli`：`--via`/ssh-pipe 参数解析、PTY 环境白名单、tunnel 状态投影（含
-  `protocol_version=1`、`helper_protocol_version=2`）；`stat` 的参数、退出码、登录前捕获
+  `protocol_version=2`、`helper_protocol_version=3`）、转发映射解析；`stat` 的参数、退出码、登录前捕获
   快照与窗口、HTTP fake 集成测试。
 
 这些测试不访问真实 JumpServer 或真实钥匙串，也不构成真机验收。真实 tunnel/stat 验收
 由负责人在真实环境运行并记录在 [TUNNEL_CHECKLIST.md](../testdata/acceptance/TUNNEL_CHECKLIST.md)；
 `e2e/README.md` 只记录实际存在的 harness 测试。
 
-## 8. 尚未验证 / 已知限制
+## 9. 尚未验证 / 已知限制
+
+- 端口转发已有一次真实 JumpServer/KoKo 验收（`1.2.0-dev2` + revision `94cf0bd...`，
+  `vcs.modified=true`，helper RPC 3），记录在
+  [FORWARD_CHECKLIST.md](../testdata/acceptance/FORWARD_CHECKLIST.md)：7 PASS、2 PARTIAL、
+  1 NOT RUN。真实路径已验证后台映射、owner 复用、HTTP/二进制、双向 TCP 半关闭、并发上限、
+  前台 SIGTERM 清理、移除/owner 停止和目标失败；未覆盖权限撤销/会话过期真机、SIGINT/SIGKILL、
+  跨主机访问显式非回环监听、第三方网络主机目标和指定 KoKo 版本。真实半关闭测试还证明 KoKo
+  会拆掉 EOF 的 SSH 通道，因此最终采用 helper TCP RPC 而不是直接目标通道。
 
 - 跨服务器 SFTP relay 经 `--via tunnel` 未真机验证（授权环境只有一个资产/服务器）；
   同资产 relay 以及经 tunnel 的上传/下载已验证。

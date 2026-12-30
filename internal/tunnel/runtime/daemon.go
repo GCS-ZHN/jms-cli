@@ -177,6 +177,7 @@ func runDaemon(ctx context.Context, opts daemonOptions) error {
 		shutdownCh:   make(chan struct{}),
 		conns:        make(map[*serverConn]struct{}),
 	}
+	d.forwards = newForwardManager(d)
 
 	cleanup := func() {
 		runCancel()
@@ -363,6 +364,9 @@ func (d *daemon) shutdown() {
 			d.cancel()
 		}
 		d.requestShutdown("shutdown")
+		if d.forwards != nil {
+			d.forwards.closeAll()
+		}
 
 		if d.listener != nil {
 			_ = d.listener.Close()
@@ -388,6 +392,9 @@ func (d *daemon) shutdown() {
 
 		done := make(chan struct{})
 		go func() {
+			if d.forwards != nil {
+				d.forwards.wait()
+			}
 			d.handlersWG.Wait()
 			close(done)
 		}()

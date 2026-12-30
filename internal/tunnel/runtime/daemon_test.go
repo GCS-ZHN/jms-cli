@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/GCS-ZHN/jms-cli/internal/buildinfo"
+	"github.com/GCS-ZHN/jms-cli/internal/tunnel/rpc"
 )
 
 // collectOp drains both output streams concurrently with Wait and returns
@@ -77,13 +78,13 @@ func TestStartStatusFindDownLifecycle(t *testing.T) {
 	if status.Target.AssetID != "asset-1" || status.Target.Account != "@USER" || status.Target.Protocol != "ssh" {
 		t.Fatalf("status target = %+v", status.Target)
 	}
-	if status.Helper.BuildInfo != testBuildA || status.Helper.Protocol != 2 {
+	if status.Helper.BuildInfo != testBuildA || status.Helper.Protocol != rpc.ProtocolVersion {
 		t.Fatalf("helper identity = %+v", status.Helper)
 	}
 	if status.Helper.ServePID <= 0 || status.Helper.ServePort <= 0 {
 		t.Fatalf("helper endpoint = %d/%d", status.Helper.ServePID, status.Helper.ServePort)
 	}
-	if got, want := strings.Join(status.Capabilities, ","), "exec,pty,sftp,stdio"; got != want {
+	if got, want := strings.Join(status.Capabilities, ","), "exec,pty,sftp,stdio,tcp"; got != want {
 		t.Fatalf("capabilities = %q, want %q", got, want)
 	}
 	if status.ActiveOps != 0 || status.ActiveByKind != nil {

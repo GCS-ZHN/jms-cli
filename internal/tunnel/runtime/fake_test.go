@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -252,7 +254,7 @@ func (f *fakeOpener) infoLocked() LinkInfo {
 		Up:           f.up,
 		Helper:       f.helper.BuildInfo,
 		Protocol:     f.helper.Protocol,
-		Capabilities: []string{"exec", "pty", "stdio", "sftp"},
+		Capabilities: []string{"exec", "pty", "stdio", "sftp", "tcp"},
 		ServePID:     3000 + f.generation,
 		ServePort:    4000 + f.generation,
 	}
@@ -279,6 +281,27 @@ func (f *fakeOpener) Open(ctx context.Context, spec OperationSpec) (AssetOperati
 		return nil, fmt.Errorf("%w: fake link is down", ErrHelper)
 	}
 	return newFakeOp(ctx, f, spec), nil
+}
+
+// OpenForward emulates the helper TCP operation by dialing the target from the
+// test process. Real RPC forwarding is covered by RPC and fake KoKo tests.
+func (f *fakeOpener) OpenForward(ctx context.Context, host string, port int) (ForwardStream, error) {
+	f.mu.Lock()
+	up := f.up
+	f.mu.Unlock()
+	if !up {
+		return nil, fmt.Errorf("%w: fake link is down", ErrHelper)
+	}
+	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+	if err != nil {
+		return nil, err
+	}
+	stream, ok := conn.(ForwardStream)
+	if !ok {
+		_ = conn.Close()
+		return nil, fmt.Errorf("%w: fake TCP connection lacks half-close", ErrHelper)
+	}
+	return stream, nil
 }
 
 // markDead simulates helper death: the link reports down until the next

@@ -151,7 +151,7 @@ func (h *Handler) parseHello(payload []byte) (*helloMetadata, *helloRejection) {
 		return nil, &helloRejection{code: ErrorCodeAuth, message: "authentication failed", err: ErrAuth}
 	}
 	switch meta.Op {
-	case OpPing, OpShutdown, OpExec, OpPTY, OpStdio, OpSFTP:
+	case OpPing, OpShutdown, OpExec, OpPTY, OpStdio, OpSFTP, OpTCP:
 	default:
 		return nil, &helloRejection{
 			code:    ErrorCodeUnknownOp,
@@ -268,6 +268,8 @@ func (h *Handler) serveOperation(ctx context.Context, reader *FrameReader, write
 		return h.serveStdio(ctx, reader, writer, hello)
 	case OpSFTP:
 		return h.serveSFTP(ctx, reader, writer, hello)
+	case OpTCP:
+		return h.serveTCP(ctx, reader, writer, hello)
 	default:
 		return fmt.Errorf("%w: unknown operation", ErrProtocol)
 	}
