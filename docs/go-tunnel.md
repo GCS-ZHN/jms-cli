@@ -40,7 +40,7 @@ KoKo SSH 连接上，以无 PTY 登录 shell 运行匹配版本的 helper，并�
 
 | 层 | 当前版本 | 作用 |
 |---|---|---|
-| 本地 CLI ↔ owner（Unix socket） | `protocol_version = 2` | 本地控制协议；新增端口转发管理与一次性附着请求；`tunnel status --json` 的 `protocol_version` 与人类输出的 daemon 行 `protocol=` |
+| 本地 CLI ↔ owner（Unix socket 或 Windows 命名管道） | `protocol_version = 2` | 本地控制协议；新增端口转发管理与一次性附着请求；`tunnel status --json` 的 `protocol_version` 与人类输出的 daemon 行 `protocol=` |
 | helper startup 协议 | `startup_protocol = 1` | helper 在请求 token 前通过 stdout 宣告身份与能力 |
 | 资产 RPC 协议 | `helper_protocol_version = 3` | `jms serve` 与 owner 之间的 RPC；`HELLO`/`ACK` 检查；协议 3 增加 helper 侧 TCP 操作与显式输出半关闭帧；状态的人类输出 helper 行 `protocol=`、JSON 的 `helper_protocol_version` |
 
@@ -80,10 +80,15 @@ KoKo SSH 连接上，以无 PTY 登录 shell 运行匹配版本的 helper，并�
 - **复用的操作不登录**：`tunnel up`、`exec`/`login`/`sftp`/`ssh-pipe --via tunnel` 命中
   已有兼容 owner 时直接复用，不调用登录 API；`tunnel status`、`tunnel down`、`Find`
   只读本地状态，不登录、不创建资产会话，也不重置 idle 计时。
-- **本地控制**：owner 只监听当前用户的 Unix domain socket（默认
-  `$XDG_RUNTIME_DIR/jms-tunnel`，没有该变量时 `<temp>/jms-tunnel-<uid>`；目录与 socket
-  均为当前用户所有且仅 owner 可访问，并校验对端 uid）。**不创建本地 TCP 监听**；每个目标
-  有独立锁与 socket 名，只清理自己创建且 inode 匹配的陈旧 socket。
+- **本地控制**：**不创建本地 TCP 控制监听**。Linux/macOS 的 owner 只监听当前用户的 Unix
+  domain socket（默认 `$XDG_RUNTIME_DIR/jms-tunnel`，没有该变量时
+  `<temp>/jms-tunnel-<uid>`；目录与 socket 均为当前用户所有且仅 owner 可访问，并校验
+  对端 uid）。每个目标有独立锁与 socket 名，只清理自己创建且 inode 匹配的陈旧 socket。
+  Windows 使用 `%LOCALAPPDATA%\jms\tunnel` 下的端点描述文件与
+  `\\.\pipe\jms-tunnel-*` 命名管道：管道/描述文件/锁文件使用受保护 DACL（当前用户、
+  SYSTEM、Administrators），拒绝重解析点，连接两端按对端 PID 校验进程 SID，目标锁使用
+  LockFileEx。daemon readiness 走父进程创建的随机命名管道；环境变量只传非秘密名称，
+  配置/session 仍只走 stdin，父子校验 PID。只有显式 `forward up` 才创建本地 TCP 数据监听。
 - **idle 与停止**：默认 30 分钟无业务操作后自动退出；进行中的操作保持存活；失败的操作
   尝试和只读 status/list 探测不视为业务操作，不重置 idle。已接受、正在 setup（重新校验、
   确保链路、启动进程）的 open 请求以 pending 计数阻止 idle 关闭在 `opStarted` 前抢先发生，
@@ -281,10 +286,10 @@ helper。
 约束；KoKo 只看到 helper 通道，不看到逐目标转发，JumpServer 的资产 sshd
 `AllowTcpForwarding`/`PermitOpen` 也不作用于 helper 建立的 TCP 连接。JumpServer 没有
 可依赖的端口级授权或内容审计，不能把本功能宣传为服务端目标策略边界。helper 仍受 RPC
-token、owner 本地 socket 权限、构建/协议校验及固定操作集保护，并且每次本地连接仍先做
+token、owner 本地控制端点权限、构建/协议校验及固定操作集保护，并且每次本地连接仍先做
 资产/账号/协议复查。
 
-owner 的控制面仍只有 owner-only Unix socket；本地 TCP 是用户显式创建、由 owner 持有的
+owner 的控制面仍只有 owner-only 本地控制端点（Unix socket 或 Windows 命名管道）；本地 TCP 是用户显式创建、由 owner 持有的
 数据监听。默认只监听回环，但回环 TCP 没有应用层认证，同机其他用户也可连接；显式非回环
 绑定更是网络可达的未认证入口，所以 `status` 必须持续显示暴露状态。日志与状态不记录数据
 负载、token 或 cookie。
@@ -397,7 +402,7 @@ authentications.”** 结尾提醒审计会话不等同底层 SSH 认证次数�
 | `internal/jumpserver/assets.go`、`errors.go` | `ResolveAsset`、只读 GET 的 `RevalidateAsset`（按实时 `permed_accounts`/`permed_protocols` 校验绑定选择）与 `ErrAssetPermission` |
 | `internal/tunnel/rpc/` | 帧编解码、版本化 RPC、exec/pty/stdio/sftp/tcp 会话与进程组清理 |
 | `internal/tunnel/helper/` | 资产侧 announce/token/ready 启动协议、loopback helper、并发上限与关闭 |
-| `internal/tunnel/runtime/` | 本地 owner 生命周期、daemon 自身构建校验、Unix socket 客户端、锁、idle/pending open、实时权限 revalidation、SSH/helper 连接、端口转发监听与 helper TCP RPC 通道 |
+| `internal/tunnel/runtime/` | 本地 owner 生命周期、daemon 自身构建校验、平台本地控制客户端（Unix socket / Windows 命名管道）、锁、idle/pending open、实时权限 revalidation、SSH/helper 连接、端口转发监听与 helper TCP RPC 通道 |
 | `internal/stat/` | `stat` 窗口校验、分页、脱敏、摘要与 JSON 输出 |
 | `internal/cli/tunnel.go`、`tunnel_ops.go`、`tunnel_sftp.go`、`forward.go`、`serve.go`、`stat.go` | Cobra 命令、flag、输出与适配 |
 | `internal/cli/sshpipe.go`、`internal/bridge/`、`internal/transfer/` | `--via tunnel` 解析与可插拔进程/SFTP 连接缝 |
@@ -410,7 +415,7 @@ authentications.”** 结尾提醒审计会话不等同底层 SSH 认证次数�
 - `internal/tunnel/helper`：启动顺序、版本/能力/token 拒绝、loopback 限制、并发与关闭；
   `TestHelperStartupSequenceAndShutdown` 在 ready 顺序修复后以 `-count=20` 压测与 helper
   race `-count=2` 复核通过（详见 `TUNNEL_CHECKLIST.md` TUN-11）；
-- `internal/tunnel/runtime`：真实子进程 daemon + Unix socket + 注入 opener 的生命周期、
+- `internal/tunnel/runtime`：真实子进程 daemon + Unix socket/Windows 命名管道 + 注入 opener 的生命周期、
   idle/revalidation/down/取消/不兼容不接管测试；`daemon_identity_test.go` 覆盖请求构建与
   daemon 自身编译构建不匹配时在任何 API/socket 前被拒绝（readiness 为 incompatible）；
   `runtime_unit_test.go` 覆盖权限撤销映射为 `ErrIdentityChanged` 且不锁存 `auth_expired`；

@@ -130,6 +130,14 @@ Run every row in both Windows Terminal and a classic conhost window.
 | WIN-43 | `jms serve` on Windows | Clearly unsupported: it is an asset-side Unix helper | NOT RUN |
 | WIN-44 | Permission revocation, auth expiry, idle timeout | Same revalidation and auth-expired behavior as Unix; no secrets in error/log output | NOT RUN |
 
+## Port forwarding
+
+The Windows client uses the same owner-held TCP listeners, helper RPC `tcp`
+operation, explicit TCP half-close and local control protocol as Linux/macOS.
+Use the `WIN-FWD-1` through `WIN-FWD-9` rows in
+[FORWARD_CHECKLIST.md](FORWARD_CHECKLIST.md). They are **NOT RUN** on a real
+Windows host at this revision; CI regression tests are not acceptance evidence.
+
 ## Completion
 
 Windows support is not declared complete until WIN-1 through WIN-46 that

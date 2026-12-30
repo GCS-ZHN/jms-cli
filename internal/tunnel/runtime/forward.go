@@ -1,5 +1,3 @@
-//go:build linux || darwin
-
 package runtime
 
 import (
@@ -49,7 +47,8 @@ type ForwardMapping struct {
 	Exposed        bool   `json:"exposed,omitempty"`
 }
 
-// Forward control messages are carried only on the owner's Unix socket. The
+// Forward control messages are carried only on the owner's local control
+// connection (a Unix socket on Linux/macOS or a named pipe on Windows). The
 // listener itself carries the TCP payload.
 const (
 	forwardActionAdd    = "add"

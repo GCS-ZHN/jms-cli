@@ -1,11 +1,13 @@
 ---
 name: jms
 description: >-
-  Use the jms CLI (jms-cli) from Linux or macOS to access assets behind a
+  Use the jms CLI (jms-cli) from Linux or macOS, or the Windows amd64 client
+  build when available, to access assets behind a
   JumpServer v4 bastion: inspect existing server configuration, list or resolve
   authorized assets, run remote commands with jms exec, open interactive
   terminals with jms login, transfer files with jms sftp or rsync through jms
-  ssh-pipe, manage reusable tunnels, and take audit snapshots. Use
+  ssh-pipe, manage reusable tunnels and local TCP port forwarding, and take
+  audit snapshots. Use
   whenever the user mentions JumpServer, jms, jms-cli, a bastion host, internal
   assets, or asks to run commands, transfer files, or audit sessions through
   JumpServer. Also trigger for Chinese requests about 堡垒机/跳板机资产, jms
@@ -29,9 +31,10 @@ compatibility: >-
 
 `jms` is a client-side CLI for operating assets behind a JumpServer v4 bastion:
 server configuration, asset discovery, remote commands, interactive terminals,
-SFTP and rsync transfers, persistent SSH tunnels, and audit snapshots. It is
-**not** a JumpServer server, admin API, or management platform, and it does not
-run on Windows.
+SFTP and rsync transfers, persistent SSH tunnels, local TCP port forwarding, and
+audit snapshots. It is **not** a JumpServer server, admin API, or management
+platform. Linux/macOS are released; the Windows amd64 client implementation is
+in mainline, with real Windows acceptance still tracked separately.
 
 ## Scope & Boundaries
 

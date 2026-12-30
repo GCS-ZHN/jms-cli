@@ -110,3 +110,39 @@ Local regression coverage lives in `internal/tunnel/runtime/forward_test.go`,
 `internal/tunnel/rpc/tcp_test.go` (helper TCP half-close),
 `internal/tunnel/rpc/session_tcp.go`, `internal/tunnel/rpc/server_tcp.go`, and
 `internal/cli/forward_test.go`.
+
+## Windows client acceptance — NOT RUN
+
+The Windows amd64 client uses the same owner-held TCP listeners, helper TCP RPC
+`tcp` operation, explicit TCP half-close and local control protocol as
+Linux/macOS; only the local control transport differs (named pipe + peer SID
+verification). These rows require a real Windows host and matching Linux/macOS
+asset helper; they have not been run on a Windows machine at this revision.
+
+- [ ] **WIN-FWD-1 build and command surface**: `jms forward --help` and
+  `up/status/down` flags match the documented contract.
+- [ ] **WIN-FWD-2 persistent listener**: `forward up -L 0:127.0.0.1:<port>
+  TARGET` returns an effective loopback port, survives CLI exit, and a local
+  client reaches the asset test service.
+- [ ] **WIN-FWD-3 owner reuse**: repeated forward operations reuse the owner;
+  no new asset/helper session is created.
+- [ ] **WIN-FWD-4 TCP half-close in both directions**: client-first and
+  target-first write-half-close retain the opposite direction and all bytes.
+- [ ] **WIN-FWD-5 status/down selectors**: `forward status --json`, `down
+  --local`, `down TARGET`, `down --all` and `tunnel down` behave as documented;
+  removing mappings does not stop the owner unless requested.
+- [ ] **WIN-FWD-6 foreground cleanup**: Ctrl+C/SIGTERM closes the CLI control
+  connection and the owner removes only its foreground mappings; abrupt CLI
+  termination is cleaned up through the named-pipe EOF path.
+- [ ] **WIN-FWD-7 limits and failures**: per-mapping connection limit,
+  unreachable target, nonexistent target service, local bind conflict and
+  atomic rollback behave as documented.
+- [ ] **WIN-FWD-8 exposure warning**: explicit non-loopback bind is reported as
+  exposed; a cross-host connection is only claimed after real testing.
+- [ ] **WIN-FWD-9 cleanup/security**: no listener remains after `down`/owner
+  exit; state/logs contain no payload, token or cookie; named-pipe ACL/peer
+  checks and LockFileEx behavior are verified on Windows.
+
+Status: **NOT RUN** for all WIN-FWD rows. CI compiles and runs the portable
+forward tests on `windows-latest`, but those are regression evidence, not
+real-machine acceptance.

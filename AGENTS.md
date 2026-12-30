@@ -12,8 +12,11 @@
 客户端发起、使用结束即退出的组件，不是 JumpServer 服务端组件或通用 daemon。
 目标语法：`<asset>[@<server>]`，省略 `@server` 用默认服务器。
 
-支持平台：**Linux、macOS**（发布 amd64/arm64）；**Windows 不支持**，不要承诺 Windows
-行为。交互登录只支持真实 TTY。
+支持平台：**Linux、macOS** 是已发布平台（amd64/arm64）。**Windows amd64 客户端**实现已
+落在代码树并通过 CI/交叉编译与真实 Windows 初轮验收，但仍有未通过/未跑项
+（`testdata/acceptance/WINDOWS_CHECKLIST.md`），尚未加入 GoReleaser 发布目标；不要把
+“能编译”或部分通过当作已验收。Windows 资产机、Windows arm64 客户端、Windows 资产侧
+helper 明确不支持。交互登录要求真实终端：Unix TTY 或支持 VT 输出的 Windows 控制台。
 
 ## 当前状态
 
@@ -30,6 +33,14 @@
   真机 TUN-15 在基线 `9fa1da1` 复现真实 KoKo tunnel + 真实 rsync 的慢消费者
   `stdin_overflow`（exit 10），在修复构建 `b3e4d79` 同场景、默认增量递归 1280 文件/160 MiB
   及 `--stdin-window 4MiB` 下均 exit 0 且哈希一致；真实 NFS/68 GB 全树/吞吐基准仍 NOT RUN。
+- Windows 客户端开发（未发布）：Windows amd64 覆盖配置/认证缓存、SSH/WS 非交互、
+  `sftp` 的 Windows 本地盘符/UNC 路径、`exec`/`stat`/`ssh-pipe`、Windows 控制台交互
+  `login`、本地 tunnel owner/client（命名管道 + 当前用户 ACL/对端 SID、LockFileEx、
+  daemon 命名管道 readiness）与 `forward`（owner 持有本地 TCP 监听、helper TCP RPC 3）。
+  `jms serve` 仍是 Linux/macOS 资产侧 helper。CI 增加 `windows-latest` 的 vet/test/build；
+  `.goreleaser.yaml` 在真实 Windows 验收通过前仍只发 Linux/macOS。初轮真机验收
+  36 PASS / 7 FAIL / 3 BLOCKED 的详情与后续修复记录在 `WINDOWS_CHECKLIST.md`；仍需真机
+  复测修复项与 forward Windows 行为。
 - **v1.1.0** 包含 tunnel（`tunnel up|status|down`、`serve`、`--via tunnel`）、`jms stat`、
   Web 登录状态缓存与 `skills/jms` 使用 skill，并移除本地 MCP server；公开 Go 库契约未因
   tunnel/stat 变化。设计与协议见 `docs/go-tunnel.md`，真机验收见
@@ -37,6 +48,7 @@
 - 当前未发布工作树新增 issue 14 的 `jms forward up|status|down`：owner 持有本地 TCP 监听，
   连接经 helper RPC `tcp` 操作（RPC 协议 3）访问资产侧目标；本地控制协议升到 2。真机验收
   为 PARTIAL（7 PASS / 2 PARTIAL / 1 NOT RUN），证据与未跑项见 `FORWARD_CHECKLIST.md`。
+  Windows 客户端使用同一 owner/forward 代码，但 forward 的 Windows 真机验收尚未执行。
 - Tunnel/stat 最终审阅树为 clean commit `93a46dc`（`fb69299` + helper ready 顺序修复）；
   `fb69299` 含 daemon 自身构建校验、实时资产权限 revalidation、status protocol 字段与
   `--via` help 更新，`TUNNEL_CHECKLIST.md` TUN-12 是在 `fb69299` 上完成的最终真机复审；
@@ -61,7 +73,9 @@
 
 - Go **1.27.5+**（`go.mod`）；模块 `github.com/GCS-ZHN/jms-cli`；根包 `jms` 是公开库门面。
 - 依赖：Cobra、x/crypto/ssh、x/term、gorilla/websocket、pkg/sftp、pquerna/otp、
-  zalando/go-keyring、trzsz-go（本地交互传输过滤器）、go.yaml.in/yaml/v3、x/sys。
+  zalando/go-keyring、trzsz-go（本地交互传输过滤器）、go.yaml.in/yaml/v3、x/sys；
+  Windows 本地控制管道使用
+  `github.com/Microsoft/go-winio`（仅 Windows 平台代码引用）。
 - 若环境把 Go 工具链放在非常规位置（如 `/tmp/.../go/bin`），先
   `export PATH=<toolchain>/go/bin:$PATH GOTOOLCHAIN=local`。
 - 测试离线；lint 即 `gofmt` + `go vet`；竞态用 `go test -race`。
@@ -73,7 +87,8 @@ CI=1 go test -race ./...
 go vet ./...
 gofmt -l .                  # 或 make fmt-check
 JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是验收证据
-# Makefile 便捷入口：make build|fmt|fmt-check|vet|test|test-race|e2e-fake|snapshot|check
+# Makefile 便捷入口：make build|fmt|fmt-check|vet|test|test-race|e2e-fake|windows-compile-check|snapshot|check
+# make windows-compile-check 只做 Windows 交叉构建/vet/测试包编译，不执行 Windows 测试。
 ```
 
 ## 架构速查
@@ -82,7 +97,8 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
 - 根包 `jms`（`jms.go`/`config.go`/`auth.go`/`terminal.go`/`transfer.go`/`errors.go`）：
   公开门面；不读 stdin、不提示、不打印、不装信号、不改 slog。导出签名不得暴露 internal 类型。
 - `internal/cli/`：Cobra 命令、flag、隐藏 `--config`、交互提示、输出、退出码；不含协议知识。
-- `internal/config/`：路径、YAML v1/v2、AES、钥匙串、迁移、原子写 `0600`。
+- `internal/config/`：路径、YAML v1/v2、AES、钥匙串、迁移、原子写（Unix `0600`；
+  Windows 使用 `%APPDATA%` 与当前用户 profile/ACL）。
 - `internal/authcache/`：Web 登录状态缓存、随机本地密钥加密、跨进程锁与清理代次。
 - `internal/jumpserver/`：双重登录、MFA、资产、连接 token、HTTP 重试、脱敏；`handoff.go`
   负责内存 API 会话交接，`audit.go` 提供用户范围只读审计分页，`assets.go` 的
@@ -90,7 +106,11 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   `ErrAssetPermission`。
 - `internal/transport/`：`Terminal`/`InteractiveTerminal` 契约、后端注册表、`auto` 序列；
   `ssh/` 与 `ws/` 在 `init` 自注册（CLI 与根包需空白 import）；`internal/console/` 共享
-  raw mode/Ctrl+]/SIGWINCH/终端恢复。
+  raw mode/Ctrl+]/resize/终端恢复，Unix 用 poll/SIGWINCH，Windows 用 Win32 控制台句柄、
+  `ReadConsoleInputW` 事件翻译、Go 控制台 Unicode 输出与 VT 处理标志（不修改代码页），
+  跟踪远端 DECCKM/DECKPAM 并支持 F1–F12，在所有退出路径恢复控制台模式；
+  Windows 要求真实控制台 stdin/stdout，重定向交互输入输出会明确拒绝。
+  Windows 的 Ctrl+C 作为远端字节，Ctrl+Break 是控制台控制事件，只能本地取消（help 已说明）。
 - `internal/transfer/`：并行分块 SFTP 引擎、md5 校验/坏块重试、split-files 合并、chroot、
   远程中继；`internal/bridge/`：ssh-pipe 单通道 stdio 桥；两者都有供 tunnel 复用的
   进程/SFTP 连接缝，直连语义不变。
@@ -99,9 +119,12 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
 - `internal/tunnel/rpc/`：有界版本化帧 RPC（`exec`/`pty`/`stdio`/`sftp`/`tcp`）、进程组清理、PTY
   终端环境白名单；`internal/tunnel/helper/`：资产侧 `jms serve` 与 version-first 启动协议
   （先在内存发布 ready 状态再写 ready 行、写失败回滚）；
-  `internal/tunnel/runtime/`：本地 owner、owner-only Unix socket、锁、idle/pending open、
-  daemon 自身编译构建校验（`RunDaemon(version)`）、实时权限 revalidation、SSH/helper 链路与
-  direct-tcpip 操作；`forward` 的本地 TCP 监听、映射生命周期与 helper TCP RPC 通道也在 runtime。
+  `internal/tunnel/runtime/`：本地 owner、平台本地控制端点（Linux/macOS 是 owner-only
+  Unix socket；Windows 是当前用户 ACL 的命名管道并对端校验进程 SID）、目标锁
+  （flock / LockFileEx）、idle/pending open、daemon 自身编译构建校验（`RunDaemon(version)`）、
+  实时权限 revalidation、SSH/helper 链路与 direct-tcpip 操作；`forward` 的本地 TCP 监听、
+  映射生命周期与 helper TCP RPC 通道也在 runtime。Unix readiness 走继承 fd 3，Windows 走
+  父进程创建的随机命名管道，名称经非秘密环境变量传递，配置/session 仍只走 stdin。
 - `internal/stat/`：`jms stat` 的窗口校验、完整分页证明、字段白名单脱敏、摘要/JSON。
 - `e2e/`：黑盒测试真实 CLI 进程，`JMS_E2E=1` 门控；当前**没有** tunnel/stat live 测试；
   `testdata/acceptance/`：夹具与验收记录（含 `TUNNEL_CHECKLIST.md`）。
@@ -218,8 +241,9 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
 
 - 只存 `config.yaml`；路径：`$XDG_CONFIG_HOME/jms/config.yaml`（设置时，macOS 也优先），
   否则 macOS `~/Library/Application Support/jms/config.yaml`、Linux
-  `~/.config/jms/config.yaml`。不自动发现 `./config.yaml`，不支持 `.env`；`--config PATH`
-  显式指定；写入原子且 `0600`。
+  `~/.config/jms/config.yaml`、Windows `%APPDATA%\jms\config.yaml`（忽略 XDG，APPDATA
+  缺失则失败）。不自动发现 `./config.yaml`，不支持 `.env`；`--config PATH` 显式指定；
+  写入原子；Unix 为 `0600`，Windows 依赖当前用户 profile/ACL 边界而非伪造 POSIX mode。
 - schema v2（`version: 2.0`）：每服务器随机持久 `id`、`host`、`username`、
   `credential_backend: keyring|aes`；keyring 模式 YAML 不写密钥；AES 模式写 `enc:v1:` 密文。
   v1 可读，`config migrate` 显式升级。**v2 keyring 配置 Python v0.2.0 读不了**，迁移不可随意回退。
@@ -232,8 +256,10 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   匹配、批量删除。没有批量删除命令；`config remove` 一次一个 alias，默认确认（`-y` 跳过）。
 - AES 是 PBKDF2(host|username)+AES-256-GCM 的文件保护，只是随意泄露防护，不等同钥匙串。
 - Web 认证状态单独缓存在用户缓存目录的 `jms/auth`：随机本地密钥 + AES-256-GCM，文件
-  `0600`、目录 `0700`，不写配置、不保存密码/OTP/连接 token；记录损坏视为未命中。清理使用
-  代次防止并发登录写回；`cache clear` 只删本机认证缓存，不碰配置、钥匙串或已打开会话。
+  `0600`、目录 `0700`（Unix），Windows 使用 `%LOCALAPPDATA%\jms\auth` 并设置/验证仅当前
+  用户、SYSTEM、Administrators 的受保护 DACL，拒绝重解析点；跨进程锁 Unix 用 flock，
+  Windows 用 LockFileEx。不写配置、不保存密码/OTP/连接 token；记录损坏视为未命中。清理
+  使用代次防止并发登录写回；`cache clear` 只删本机认证缓存，不碰配置、钥匙串或已打开会话。
 - **真实钥匙串红线**：绝不在临时 `HOME` 下调用真实系统钥匙串（macOS 会弹钥匙串对话框）；
   真实测试保留真实 HOME、用临时 `--config` + 唯一测试服务/alias，只清理自己记录过的精确账户；
   CI/无桌面会话时 Skip 且在接触钥匙串前跳过；fake keyring 只测错误分支，不作验收。
@@ -244,9 +270,10 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   每次操作前按实时权限列表校验绑定账号/协议，权限撤销按 `ErrIdentityChanged` 处理而非
   `auth_expired`；401/过期→`auth_expired`，需重建 owner。helper token 只走 helper shell
   stdin 与 RPC `HELLO`；
-  本地控制只用 owner-only Unix socket（owner 控制面不建本地 TCP）；只有用户显式
-  `forward up` 的映射才由 owner 绑定本地 TCP 数据监听，默认回环、非回环显式告警，helper
-  只绑定 loopback；不转发任意本地
+  本地控制只用 owner-only 本地端点（Unix socket；Windows 为当前用户 ACL 的命名管道并校验
+  对端 SID，均不建本地 TCP 控制面）；只有用户显式 `forward up` 的映射才由 owner 绑定本地
+  TCP 数据监听，默认回环、非回环显式告警，helper 只绑定 loopback；Windows readiness 管道
+  只把随机非秘密名称放环境变量，配置/session 仍只走 stdin 且校验父/子 PID；不转发任意本地
   环境变量（仅固定终端白名单），sftp-server 不查 `PATH`/不经 shell。状态/错误/日志不含
   token/cookie。真机验收使用用户真实配置时不复制凭据；临时 helper 路径（如
   `/tmp/jms-tunnel-e2e-2359`、`/tmp/jms-tunnel-e2e-mismatch`、`/tmp/jms-tunnel-e2e-final`、
@@ -287,6 +314,11 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   `TestHelperStartupSequenceAndShutdown -count=20` 与 helper race `-count=2` 重测通过
   （负责人及 docs author 均复核）；仍只是本地回归。
 - 记录到对应的 `testdata/acceptance/*CHECKLIST.md`，并同步 `e2e/README.md`（如命令/门控有变）。
+- Windows：`GOOS=windows GOARCH=amd64 CGO_ENABLED=0` 交叉编译与测试包编译是必需回归；
+  CI 用 `windows-latest` 跑 vet/test/build。真实 Windows 控制台、Credential Manager、
+  ACL/命名管道、detach、forward 与完整命令矩阵必须在真实 Windows 主机按
+  `WINDOWS_CHECKLIST.md` / `FORWARD_CHECKLIST.md` 执行；不能把交叉编译、CI 单测或旧的
+  Python issue 1 当作验收证据。
 
 ## 代码风格
 
@@ -305,7 +337,9 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   `.github/workflows/release.yml` 仅接受合法 semver、annotated 且在 `main` 上可达的 tag，
   跑单测后执行 GoReleaser `release --clean`（`GITHUB_TOKEN`、`contents: write`），只发
   GitHub Releases，不接 PyPI/Homebrew 等。CI 见 `.github/workflows/ci.yml`（Ubuntu+macOS
-  矩阵：格式、模块文件、vet、race 测试、构建与冒烟）；不配置真实凭据。
+  任务：格式、模块文件、vet、race 测试、构建与冒烟；另有 `windows-latest` 的 vet/test/
+  构建/冒烟）；不配置真实凭据。Windows 发布目标要等真实 Windows 验收通过后再加入
+  `.goreleaser.yaml`。
 - 版本通过 `-ldflags "-X github.com/GCS-ZHN/jms-cli.Version=<v>"` 注入，`jms --version`
   使用该值；源码构建默认 `dev`。GoReleaser 配置见 `.goreleaser.yaml`；本地验证用
   `goreleaser check` 与 `goreleaser release --snapshot --clean --skip=publish`（不发布）。

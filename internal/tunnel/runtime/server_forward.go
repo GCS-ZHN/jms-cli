@@ -1,5 +1,3 @@
-//go:build linux || darwin
-
 package runtime
 
 import (
@@ -9,7 +7,7 @@ import (
 
 // handleForward serves one port-forward management request after hello. The
 // owner, not the CLI, binds the TCP listeners. A foreground add keeps this
-// Unix connection open and owns its mappings until the connection ends.
+// local control connection open and owns its mappings until it ends.
 func (d *daemon) handleForward(sc *serverConn) {
 	f, err := readFrame(sc.conn)
 	if err != nil {
