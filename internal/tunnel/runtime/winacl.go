@@ -127,6 +127,7 @@ func validatePrivateDACL(sddl, userSID string) error {
 		"S-1-5-18":               {}, // Local System
 		"BA":                     {},
 		"S-1-5-32-544":           {}, // Builtin Administrators
+		"LA":                     {}, // Built-in local Administrator account (member of BA)
 		strings.ToUpper(userSID): {},
 	}
 	for _, ace := range aces {

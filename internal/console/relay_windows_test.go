@@ -76,20 +76,23 @@ func TestConsoleInputRecordLayout(t *testing.T) {
 	if got := unsafe.Offsetof(record.KeyEvent); got != 4 {
 		t.Errorf("event union offset = %d, want 4", got)
 	}
-	if got := unsafe.Offsetof(record.KeyEvent.KeyDown); got != 4 {
-		t.Errorf("KeyDown offset = %d, want 4", got)
+	// unsafe.Offsetof on a nested selector reports the field offset within its
+	// immediate struct, so check the KEY_EVENT_RECORD field offsets separately
+	// from the union's 4-byte offset in INPUT_RECORD.
+	if got := unsafe.Offsetof(record.KeyEvent.KeyDown); got != 0 {
+		t.Errorf("KeyDown offset = %d, want 0", got)
 	}
-	if got := unsafe.Offsetof(record.KeyEvent.RepeatCount); got != 8 {
-		t.Errorf("RepeatCount offset = %d, want 8", got)
+	if got := unsafe.Offsetof(record.KeyEvent.RepeatCount); got != 4 {
+		t.Errorf("RepeatCount offset = %d, want 4", got)
 	}
-	if got := unsafe.Offsetof(record.KeyEvent.VirtualKeyCode); got != 10 {
-		t.Errorf("VirtualKeyCode offset = %d, want 10", got)
+	if got := unsafe.Offsetof(record.KeyEvent.VirtualKeyCode); got != 6 {
+		t.Errorf("VirtualKeyCode offset = %d, want 6", got)
 	}
-	if got := unsafe.Offsetof(record.KeyEvent.UnicodeChar); got != 14 {
-		t.Errorf("UnicodeChar offset = %d, want 14", got)
+	if got := unsafe.Offsetof(record.KeyEvent.UnicodeChar); got != 10 {
+		t.Errorf("UnicodeChar offset = %d, want 10", got)
 	}
-	if got := unsafe.Offsetof(record.KeyEvent.ControlKeyState); got != 16 {
-		t.Errorf("ControlKeyState offset = %d, want 16", got)
+	if got := unsafe.Offsetof(record.KeyEvent.ControlKeyState); got != 12 {
+		t.Errorf("ControlKeyState offset = %d, want 12", got)
 	}
 }
 

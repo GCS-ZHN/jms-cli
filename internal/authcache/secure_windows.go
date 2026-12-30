@@ -145,10 +145,10 @@ func currentUserSID() (string, error) {
 func privateDACL(userSID string, isDir bool) string {
 	flags := ""
 	if isDir {
-		flags = "OICI;"
+		flags = "OICI"
 	}
 	return "D:P" +
-		"(A;" + flags + "FA;;;SY)" +
-		"(A;" + flags + "FA;;;BA)" +
-		"(A;" + flags + "FA;;;" + userSID + ")"
+		"(A;" + flags + ";FA;;;SY)" +
+		"(A;" + flags + ";FA;;;BA)" +
+		"(A;" + flags + ";FA;;;" + userSID + ")"
 }
