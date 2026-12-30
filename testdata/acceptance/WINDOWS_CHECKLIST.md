@@ -138,6 +138,14 @@ Use the `WIN-FWD-1` through `WIN-FWD-9` rows in
 [FORWARD_CHECKLIST.md](FORWARD_CHECKLIST.md). They are **NOT RUN** on a real
 Windows host at this revision; CI regression tests are not acceptance evidence.
 
+## Interactive trzsz
+
+`login` on Windows uses the same `--trzsz` (default), `--no-trzsz` and
+`--download-path` integration as Linux/macOS, with the native Windows file
+dialog provided by trzsz-go. See `WIN-TRZ-1` through `WIN-TRZ-8` in
+[TRZSZ_CHECKLIST.md](TRZSZ_CHECKLIST.md); they are **NOT RUN** on a real
+Windows host.
+
 ## Completion
 
 Windows support is not declared complete until WIN-1 through WIN-46 that

@@ -361,9 +361,14 @@ func Relay(ctx context.Context, remote Remote, opts Options) error {
 					ControlKeyState: record.KeyEvent.ControlKeyState,
 				}
 				pending = translator.appendKey(pending, key, modeTracker.current())
-				if prefix, exit := splitAtExitByte(pending, opts.ExitByte); exit {
-					pending = prefix
-					exited = true
+				// A terminal file-transfer Remote can carry arbitrary bytes.
+				// While its filter reports an active transfer, the exit byte is
+				// protocol data, not a local disconnect request.
+				if !suppressExitByte(remote) {
+					if prefix, exit := splitAtExitByte(pending, opts.ExitByte); exit {
+						pending = prefix
+						exited = true
+					}
 				}
 			case windows.WINDOW_BUFFER_SIZE_EVENT:
 				// The event only signals that the window changed; the visible

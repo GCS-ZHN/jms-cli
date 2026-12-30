@@ -35,12 +35,13 @@ helper 明确不支持。交互登录要求真实终端：Unix TTY 或支持 VT 
   及 `--stdin-window 4MiB` 下均 exit 0 且哈希一致；真实 NFS/68 GB 全树/吞吐基准仍 NOT RUN。
 - Windows 客户端开发（未发布）：Windows amd64 覆盖配置/认证缓存、SSH/WS 非交互、
   `sftp` 的 Windows 本地盘符/UNC 路径、`exec`/`stat`/`ssh-pipe`、Windows 控制台交互
-  `login`、本地 tunnel owner/client（命名管道 + 当前用户 ACL/对端 SID、LockFileEx、
+  `login`（含默认本地 trzsz 过滤、Windows 原生文件选择器和 ExitByteGuard）、
+  本地 tunnel owner/client（命名管道 + 当前用户 ACL/对端 SID、LockFileEx、
   daemon 命名管道 readiness）与 `forward`（owner 持有本地 TCP 监听、helper TCP RPC 3）。
   `jms serve` 仍是 Linux/macOS 资产侧 helper。CI 增加 `windows-latest` 的 vet/test/build；
   `.goreleaser.yaml` 在真实 Windows 验收通过前仍只发 Linux/macOS。初轮真机验收
   36 PASS / 7 FAIL / 3 BLOCKED 的详情与后续修复记录在 `WINDOWS_CHECKLIST.md`；仍需真机
-  复测修复项与 forward Windows 行为。
+  复测修复项、forward Windows 行为与 Windows trzsz（`TRZSZ_CHECKLIST.md` 的 WIN-TRZ 行）。
 - **v1.1.0** 包含 tunnel（`tunnel up|status|down`、`serve`、`--via tunnel`）、`jms stat`、
   Web 登录状态缓存与 `skills/jms` 使用 skill，并移除本地 MCP server；公开 Go 库契约未因
   tunnel/stat 变化。设计与协议见 `docs/go-tunnel.md`，真机验收见

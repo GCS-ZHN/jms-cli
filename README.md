@@ -517,6 +517,9 @@ ZMODEM (`rz`/`sz`) is not included. On Linux the local chooser requires
 The local directory is chosen on the machine running `jms`. This first version
 does not add a separate confirmation when the remote command requests an
 overwrite (for example `tsz -y`); avoid `--download-path` for untrusted targets.
+On Windows the same flags run through the console relay and use the native
+Windows file dialog provided by trzsz-go; the Windows-specific real-machine
+checks are tracked in [TRZSZ_CHECKLIST.md](testdata/acceptance/TRZSZ_CHECKLIST.md).
 
 A non-TTY stdin fails cleanly with exit code 1. Successful session end, remote
 shell close, and `Ctrl+]` exit are all exit code 0. Interactive mode needs a

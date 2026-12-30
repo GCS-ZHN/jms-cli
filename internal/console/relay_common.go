@@ -59,6 +59,13 @@ type ExitByteGuard interface {
 	SuppressExitByte() bool
 }
 
+// suppressExitByte reports whether remote is currently carrying protocol data
+// that must not be scanned for the local disconnect byte.
+func suppressExitByte(remote Remote) bool {
+	guard, guarded := remote.(ExitByteGuard)
+	return guarded && guard.SuppressExitByte()
+}
+
 // Options configures a relay. Zero values select os.Stdin, os.Stdout and
 // Ctrl+].
 type Options struct {

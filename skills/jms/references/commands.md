@@ -124,6 +124,10 @@ command.
 | `--trzsz` / `--no-trzsz` | enabled | Native `trz`/`tsz` integration in SSH/tunnel sessions |
 | `--download-path DIR` | — | Save trzsz downloads directly here instead of using the local chooser |
 
+- On Linux/macOS and the Windows amd64 client, SSH/tunnel `login` enables this
+  by default. On Windows it uses the console relay and native Windows file
+  dialog; `--no-trzsz` disables it and `--download-path DIR` skips the folder
+  chooser. WebSocket login does not support trzsz.
 - **Real TTY required**: non-TTY stdin fails cleanly with exit code 1. Agents
   in headless environments must not invoke `login`; give the user the command
   to run in a terminal.

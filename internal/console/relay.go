@@ -131,8 +131,7 @@ func Relay(ctx context.Context, remote Remote, opts Options) error {
 				return nil
 			}
 			data := buf[:read]
-			guard, guarded := remote.(ExitByteGuard)
-			suppressExit := guarded && guard.SuppressExitByte()
+			suppressExit := suppressExitByte(remote)
 			if idx := bytes.IndexByte(data, opts.ExitByte); idx >= 0 && !suppressExit {
 				if idx > 0 {
 					if _, err := remote.Write(data[:idx]); err != nil {
