@@ -83,6 +83,12 @@ or copied configuration files may appear in this record.
 
 ## ssh-pipe and local rsync
 
+Environment note from the first Windows run: a cwRsync/Cygwin `rsync -e`
+launched a native `jms.exe` with invalid Win32 stdin/stdout/stderr handles, so
+no jms-side bridge can recover the pipe. Use a native-Windows rsync or a
+Cygwin-aware wrapper; jms reports a clear diagnostic. This is an external
+rsync/launch limitation, not a reason to mark the row PASS with cwRsync.
+
 | ID | Check | Expected | Status |
 |---|---|---|---|
 | WIN-21 | Real rsync with `-e "jms ssh-pipe"` upload/download | Only rsync protocol bytes on stdio; transfer succeeds | NOT RUN |
@@ -130,3 +136,38 @@ Windows support is not declared complete until WIN-1 through WIN-46 that
 apply to the selected scope have real PASS evidence on a Windows machine (or
 are explicitly recorded as outside scope). Cross-compilation, CI unit tests,
 issue 1, and fake-server tests do not substitute for this checklist.
+
+## Real-machine run history
+
+### 2026-12-30 — revision `63a9e4b89d0d2c3a2bc1ce550e3f3c14ae9112c9`
+
+Windows 10 Enterprise 22H2 x64, classic conhost, real JumpServer asset and a
+matching Linux tunnel helper. Result: **36 PASS, 7 FAIL, 3 BLOCKED**.
+Full redacted commands, evidence, and follow-up analysis:
+<https://github.com/GCS-ZHN/jms-cli/pull/12#issuecomment-8208815200>,
+<https://github.com/GCS-ZHN/jms-cli/pull/12#issuecomment-8209188486>, and
+<https://github.com/GCS-ZHN/jms-cli/pull/12#issuecomment-8209384857>.
+
+- PASS included all interactive console rows except the forced second-signal
+  and multi-process blocked rows: UTF-8, ANSI/VT, Backspace/arrows, F1-F12,
+  key repeat, resize, Ctrl+C forwarding, Ctrl+] exit, console-mode
+  restoration, DECCKM/full-screen apps, classic conhost, and named-pipe tunnel
+  start/status/reuse plus `--via tunnel` exec/sftp.
+- FAIL: WIN-11/WIN-12/WIN-13/WIN-14 (shared transport, WS marker, shared exec
+  signal handling, and an API deadline); WIN-21/WIN-39 (cwRsync `-e` passes
+  invalid Win32 handles to native jms; external to the bridge); WIN-42
+  (Windows tunnel down→immediate-up stale target-lock window).
+- BLOCKED: WIN-34 (forced second interrupt), WIN-41 (mismatched build fixture),
+  WIN-44 (permission revocation/idle timeout not authorized).
+
+The status column above remains the checklist baseline for the next head;
+each re-run must record its own revision and results.
+
+Follow-up after that run: `exec` now installs termination-signal handling so a
+first Ctrl+C cancels the context and closes the remote session; `ssh-pipe`
+preflights invalid Windows standard handles with an explicit cwRsync/Cygwin
+diagnostic; and `tunnel down` waits for the per-target lock to be released
+(unless a different live owner has already replaced the old one). WIN-13,
+WIN-21/WIN-39, and WIN-42 need re-testing on the new head. WIN-11/WIN-12/
+WIN-14 remain shared transport/deployment observations tracked in the PR
+discussion.

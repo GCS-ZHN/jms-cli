@@ -429,6 +429,27 @@ func TestExecTimeout(t *testing.T) {
 	}
 }
 
+func TestExecSignalCancellationClosesRemoteSession(t *testing.T) {
+	h := newHarness(t)
+	h.writeDefaultConfig()
+	h.terminal.waitForCtx = true
+	h.signalCh = make(chan os.Signal, 2)
+	h.signalCh <- os.Interrupt
+
+	code := h.run("exec", "--config", h.configPath, "-b", "ssh", "web-01@fake", "sleep 60")
+	h.requireExit(code, 1)
+	if h.out() != "" {
+		t.Errorf("signal-canceled exec wrote to stdout: %q", h.out())
+	}
+	requireContains(t, "stderr", h.errOut(), "context canceled")
+	if !h.terminal.closed || h.terminal.closeCalls != 1 {
+		t.Errorf("terminal closed = %v (calls=%d), want one Close after signal cancellation", h.terminal.closed, h.terminal.closeCalls)
+	}
+	if h.signalRegistrations != 1 || h.signalStops != 1 {
+		t.Errorf("signal registrations/stops = %d/%d, want 1/1", h.signalRegistrations, h.signalStops)
+	}
+}
+
 func TestExecTargetResolution(t *testing.T) {
 	cases := []struct {
 		name         string

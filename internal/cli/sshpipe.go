@@ -339,6 +339,9 @@ func runSSHPipe(ctx context.Context, deps Deps, req sshPipeRequest) error {
 	if req.Via != "" && req.Via != viaTunnel {
 		return &UsageError{Err: fmt.Errorf("ssh-pipe: unsupported --via %q: only \"tunnel\" is supported", req.Via)}
 	}
+	if err := checkStandardStreams(); err != nil {
+		return sshPipeFatal(deps, err)
+	}
 	if req.Via == viaTunnel {
 		return runSSHPipeTunnel(ctx, deps, req)
 	}

@@ -268,6 +268,15 @@ func (m *Manager) Down(ctx context.Context, q Query) error {
 	}
 	snap := matches[0]
 	oldPID := snap.status.PID
+	var lockPath string
+	if dir, ok, dirErr := m.existingRuntimeDir(); dirErr != nil {
+		return fmt.Errorf("%w: locate runtime directory: %v", ErrUnavailable, dirErr)
+	} else if ok {
+		_, lockPath, dirErr = socketPathFor(dir, snap.targetKey)
+		if dirErr != nil {
+			return fmt.Errorf("%w: locate target lock: %v", ErrUnavailable, dirErr)
+		}
+	}
 	conn, _, err := dialHello(ctx, snap.path, buildInfo, snap.targetKey, kindDown, m.probeTimeout())
 	if err != nil {
 		return err
@@ -292,8 +301,20 @@ func (m *Manager) Down(ctx context.Context, q Query) error {
 	stopTimeout := m.stopTimeout()
 	deadline := time.Now().Add(stopTimeout)
 	for {
-		if m.ownerStopped(ctx, snap.path, buildInfo, oldPID) {
-			return nil
+		if stopped, replaced := m.ownerStopState(ctx, snap.path, buildInfo, oldPID); stopped {
+			if replaced {
+				// A different live owner already took over the target; the old
+				// owner is gone and its lock is intentionally held by the
+				// replacement, so there is nothing left for Down to wait for.
+				return nil
+			}
+			released, lockErr := targetLockReleased(lockPath)
+			if lockErr != nil {
+				return fmt.Errorf("%w: inspect target lock: %v", ErrUnavailable, lockErr)
+			}
+			if released {
+				return nil
+			}
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -307,6 +328,24 @@ func (m *Manager) Down(ctx context.Context, q Query) error {
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
+}
+
+// targetLockReleased reports whether the per-target lock can be acquired. Down
+// waits for this after the owner's endpoint disappears: Windows may report an
+// unreachable pipe before the daemon closes its lock, and a following Start
+// must not observe the dying owner as a live lock holder.
+func targetLockReleased(lockPath string) (bool, error) {
+	if lockPath == "" {
+		return true, nil
+	}
+	lock, err := acquireTargetLock(lockPath)
+	if err != nil {
+		if errors.Is(err, ErrOwnerExists) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, lock.Close()
 }
 
 // List returns the status of every live, owned tunnel endpoint in the runtime
@@ -474,16 +513,23 @@ func (m *Manager) clientFromSnapshot(s ownerSnapshot, buildInfo buildinfo.Info) 
 // Down keeps waiting for the daemon's cleanup so a following command sees a
 // clean runtime directory.
 func (m *Manager) ownerStopped(ctx context.Context, path string, buildInfo buildinfo.Info, oldPID int) bool {
+	stopped, _ := m.ownerStopState(ctx, path, buildInfo, oldPID)
+	return stopped
+}
+
+// ownerStopState reports whether the old owner is gone and, if so, whether a
+// different live owner has already replaced it at the same endpoint.
+func (m *Manager) ownerStopState(ctx context.Context, path string, buildInfo buildinfo.Info, oldPID int) (stopped, replaced bool) {
 	probeCtx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
 	defer cancel()
 	conn, hello, err := dialHello(probeCtx, path, buildInfo, "", kindStatus, 300*time.Millisecond)
 	if err != nil {
 		if !errors.Is(err, ErrUnavailable) {
-			return false
+			return false, false
 		}
 		_, statErr := os.Lstat(path)
 		if errors.Is(statErr, os.ErrNotExist) {
-			return true
+			return true, false
 		}
 		// On Windows the named-pipe listener disappears with the owner before
 		// its descriptor file is unlinked. The down acknowledgement was already
@@ -491,14 +537,17 @@ func (m *Manager) ownerStopped(ctx context.Context, path string, buildInfo build
 		// waiting for a descriptor that may be unlinked a moment later (or be
 		// left stale by a crashed cleanup). Unix keeps waiting for the socket
 		// unlink so a following command sees a clean runtime directory.
-		return statErr == nil && unreachableEndpointIsStopped()
+		return statErr == nil && unreachableEndpointIsStopped(), false
 	}
 	defer conn.Close()
 	status, err := readStatus(conn, hello, buildInfo, ProtocolVersion, "")
 	if err != nil {
-		return false
+		return false, false
 	}
-	return status.PID != oldPID
+	if status.PID == oldPID {
+		return false, false
+	}
+	return true, true
 }
 
 // waitForExisting waits for a racing winner to become ready and returns its
