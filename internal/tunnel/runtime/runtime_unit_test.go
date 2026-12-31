@@ -516,6 +516,69 @@ break'`
 	if _, err := helperCommandLine(HelperConfig{}); err == nil {
 		t.Fatal("empty helper command accepted")
 	}
+
+	bare, err := helperCommandLine(HelperConfig{Command: "jms", Args: []string{"serve"}})
+	if err != nil {
+		t.Fatalf("helperCommandLine bare: %v", err)
+	}
+	wantBare := "PATH=" + helperLookupPath + " exec 'jms' 'serve'"
+	if bare != wantBare {
+		t.Fatalf("bare command line = %q, want %q", bare, wantBare)
+	}
+}
+
+func TestHelperCommandLineFindsBareHelperWithCommonAndExistingPath(t *testing.T) {
+	name := fmt.Sprintf("jms-helper-test-%d", os.Getpid())
+	writeHelper := func(dir string) string {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("#!/bin/sh\nprintf 'found:%s\\n' \"$1\"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	run := func(t *testing.T, home, pathEnv string) string {
+		t.Helper()
+		line, err := helperCommandLine(HelperConfig{Command: name, Args: []string{"serve"}})
+		if err != nil {
+			t.Fatalf("helperCommandLine: %v", err)
+		}
+		cmd := exec.Command("/bin/sh", "-c", line)
+		cmd.Env = []string{"HOME=" + home, "PATH=" + pathEnv}
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("run helper lookup: %v", err)
+		}
+		return string(out)
+	}
+
+	t.Run("home local bin without profile PATH", func(t *testing.T) {
+		home := t.TempDir()
+		writeHelper(filepath.Join(home, ".local", "bin"))
+		if got := run(t, home, "/usr/bin:/bin"); got != "found:serve\n" {
+			t.Fatalf("helper lookup output = %q, want found:serve", got)
+		}
+	})
+
+	t.Run("home bin fallback", func(t *testing.T) {
+		home := t.TempDir()
+		writeHelper(filepath.Join(home, "bin"))
+		if got := run(t, home, "/usr/bin:/bin"); got != "found:serve\n" {
+			t.Fatalf("helper lookup output = %q, want found:serve", got)
+		}
+	})
+
+	t.Run("existing PATH retained", func(t *testing.T) {
+		home := t.TempDir()
+		custom := t.TempDir()
+		writeHelper(custom)
+		if got := run(t, home, custom+":/usr/bin:/bin"); got != "found:serve\n" {
+			t.Fatalf("helper lookup output = %q, want found:serve", got)
+		}
+	})
 }
 
 func TestBuildStatusFields(t *testing.T) {

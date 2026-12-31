@@ -203,6 +203,10 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   不进入状态展示；旧 protocol-2 owner 上报的遗留内部 `state=auth_expired` 在 CLI 展示层被
   归一化为 `state=degraded`，不把认证状态显示为隧道状态。人类另有
   `operations: pty(logins)=N exec=N sftp=N stdio=N` 行。
+  `--serve-command` 的裸命令名（默认 `jms`）在资产侧使用显式常见 `PATH` 前缀
+  `$HOME/.local/bin:$HOME/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin`
+  加现有 `PATH` 查找，不依赖资产 shell profile 是否设置用户目录；含 `/` 的显式路径按原样
+  执行（不展开 `~`）。这补充了 v1.2.1 之后的小 bug fix（helper 自动查找）。
 - `forward`：`up -L [bind:]lport:host:rport TARGET`（默认绑定 127.0.0.1、本地端口可为 0、
   `--foreground` 随控制会话撤销、`--max-connections` 默认 64）、`status [TARGET] [--json]`、
   `down [--local ADDR:PORT] TARGET`/`--all`。映射由 owner 持有，跨 CLI 退出存活；每次

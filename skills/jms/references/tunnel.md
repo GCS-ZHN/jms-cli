@@ -28,11 +28,15 @@ Additional requirements:
 - A binary without a verifiable revision (for example a bare `dev` build with
   no VCS revision) cannot establish a tunnel. Build from a git checkout or use
   a release artifact that carries the identity.
-- Asset-side helper: install the matching `jms` executable on the asset login
-  `PATH` as `jms` for automatic start, **or** pre-create the owner with
-  `jms tunnel up --serve-command PATH [--sftp-server ABS_PATH] [--stdin-window SIZE]`. Other
-  `--via tunnel` commands have no `--serve-command` or `--sftp-server` flag.
-  `jms` never uploads a helper or changes server configuration.
+- Asset-side helper: install the matching `jms` executable as `jms` in a common
+  lookup directory (`$HOME/.local/bin`, `$HOME/bin`, `/usr/local/bin`,
+  `/opt/homebrew/bin`, `/usr/bin`, `/bin`, `/usr/local/sbin`, `/usr/sbin`,
+  `/sbin`) or on the asset login `PATH` for automatic start, **or** pre-create
+  the owner with `jms tunnel up --serve-command PATH [--sftp-server ABS_PATH] [--stdin-window SIZE]`.
+  Bare helper names use that common PATH prefix plus the inherited PATH; a
+  path containing `/` runs as given (`~` is not expanded). Other `--via tunnel`
+  commands have no `--serve-command` or `--sftp-server` flag. `jms` never
+  uploads a helper or changes server configuration.
 
 Release status: `jms tunnel`, `jms serve`, `--via tunnel`, and `jms stat` are
 in the current mainline after v1.0.0 and are **not part of the v1.0.0 release
@@ -110,7 +114,7 @@ platform login to JumpServer audit records.
 |---|---|---|
 | `--account ALIAS` | — | Account alias for target lookup |
 | `--protocol PROTO` | — | Protocol override; must resolve to `ssh` |
-| `--serve-command PATH` | `jms` | Asset-side executable used as the helper |
+| `--serve-command PATH` | `jms` | Asset-side helper; bare names use common PATH prefix + inherited PATH, paths containing `/` run as given |
 | `--sftp-server ABS_PATH` | — | Absolute asset `sftp-server` path; default probes trusted system paths |
 | `--stdin-window SIZE` | `1MiB` | Helper RPC stdin byte-credit window (`32KiB`..`64MiB`; accepts `KiB`/`MiB` suffixes). Applies only when creating an owner; down/re-up an existing owner to change it |
 | `--idle-timeout DURATION` | `30m` | Retire owner after this idle time; `0` means never |
@@ -407,7 +411,7 @@ request on local protocol `2` used only with a same-build owner.
 |---|---|
 | Tunnel setup reports missing VS Code/port-forwarding support or fails to establish | A required server feature is likely disabled; tunnel cannot work here. Do not retry in a loop. Use direct mode where possible. |
 | `tunnel`/`stat` missing from `jms --help` | Installed binary predates these features (for example the v1.0.0 artifact). Use a build that includes them. |
-| Asset-side helper not found | Install matching `jms` on the asset login `PATH`, or have the user pre-create an owner with `--serve-command PATH`; otherwise use direct mode. `jms` never uploads helpers. |
+| Asset-side helper not found | Install matching `jms` as `jms` in a common lookup directory (`$HOME/.local/bin`, `$HOME/bin`, `/usr/local/bin`, `/opt/homebrew/bin`, `/usr/bin`, `/bin`, `/usr/local/sbin`, `/usr/sbin`, `/sbin`) or on the asset login `PATH`, or have the user pre-create an owner with `--serve-command /absolute/path`; otherwise use direct mode. `jms` never uploads helpers. |
 | rsync upload fails with `stdin_overflow` (queue full) | Old/mismatched build or legacy peer: upgrade CLI, owner and helper to matching builds. On a fixed build, slow targets use backpressure; if needed stop and recreate the owner with a larger `--stdin-window` (e.g. `4MiB`). On an old build only, `rsync --no-inc-recursive` is an interim workaround. |
 | Build/revision/protocol mismatch or `compatible: false` | Tunnel participants are incompatible. Tunnel mode is unavailable for that owner/helper; use direct mode or matching builds. Do not take over, kill, or delete an incompatible owner unless it is yours and you use a compatible build with `tunnel down`. |
 | MFA prompt when creating an owner or refreshing an expired session, or authentication needs interactive input | Agents without a TTY cannot complete it. Ask the user to run `jms tunnel up` (or the interactive command) in a TTY or configure OTP first. `ssh-pipe --via tunnel` never prompts, so it needs a non-interactive login path (OTP or usable cache). |

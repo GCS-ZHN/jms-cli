@@ -619,10 +619,21 @@ func extractJSONObjects(line []byte) [][]byte {
 	return objects
 }
 
+// helperLookupPath is prepended to the asset shell's PATH when the helper is
+// addressed by a bare command name (the default "jms"). It makes the common
+// user and system binary directories available even when the asset's
+// non-interactive/login shell does not add them from its profile, while
+// retaining the existing PATH as a fallback. The value contains only static
+// shell expansions of HOME and PATH; it is not derived from user input.
+const helperLookupPath = `"${HOME:+$HOME/.local/bin:}${HOME:+$HOME/bin:}/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin${PATH:+:$PATH}"`
+
 // helperCommandLine builds a shell-safe command line that replaces the
 // no-PTY login shell with the configured helper executable and arguments.
 // Every word is single-quoted, so the CLI may pass fixed helper commands
-// without shell injection concerns.
+// without shell injection concerns. A bare helper name is searched with
+// helperLookupPath so the default helper lookup does not depend on the
+// asset's shell profile PATH; an explicit path containing "/" is executed
+// unchanged.
 func helperCommandLine(cfg HelperConfig) (string, error) {
 	if strings.TrimSpace(cfg.Command) == "" {
 		return "", errors.New("helper command is empty")
@@ -632,7 +643,11 @@ func helperCommandLine(cfg HelperConfig) (string, error) {
 	for _, arg := range cfg.Args {
 		parts = append(parts, shellQuote(arg))
 	}
-	return "exec " + strings.Join(parts, " "), nil
+	command := "exec " + strings.Join(parts, " ")
+	if strings.ContainsRune(cfg.Command, '/') {
+		return command, nil
+	}
+	return "PATH=" + helperLookupPath + " " + command, nil
 }
 
 // shellQuote quotes one word for a POSIX shell using single quotes.

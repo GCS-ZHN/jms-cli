@@ -508,8 +508,9 @@ is joined with single spaces and sent once.
   `--via` value is a usage error (exit 2). Remote exit status, separate SSH
   stdout/stderr and the `-t` timeout behavior are the same as direct SSH; a
   timed-out or failed tunnel operation is never replayed. `--via tunnel` needs
-  a matching `jms serve` helper on the asset: either installed as `jms` on the
-  asset login `PATH`, or pre-created with `jms tunnel up --serve-command PATH`.
+  a matching `jms serve` helper on the asset: either installed as `jms` in a
+  common lookup directory (or on the asset login `PATH`), or pre-created with
+  `jms tunnel up --serve-command PATH`.
 
 ```bash
 jms exec web-01@prod 'uname -a'
@@ -755,11 +756,16 @@ replay an already-started command, PTY session, transfer, or rsync stream.
   identity (for example a bare `dev` build with no VCS revision) is rejected
   for tunnels; build from a git checkout or use an artifact that carries the
   version and revision.
-- Install the matching `jms` release on the asset's login `PATH` as `jms` for
-  automatic helper start, **or** pre-create the owner with
-  `jms tunnel up --serve-command PATH [--sftp-server ABS_PATH] [--stdin-window SIZE]`. The other
-  `--via tunnel` commands have no `--serve-command` flag. `jms` does not upload
-  a helper automatically or change server configuration.
+- Install the matching `jms` release as `jms` on the asset in a common lookup
+  directory or on the login `PATH` for automatic helper start, **or** pre-create
+  the owner with `jms tunnel up --serve-command PATH [--sftp-server ABS_PATH] [--stdin-window SIZE]`.
+  Bare helper names are searched with this explicit PATH prefix: `$HOME/.local/bin`,
+  `$HOME/bin`, `/usr/local/bin`, `/opt/homebrew/bin`, `/usr/bin`, `/bin`,
+  `/usr/local/sbin`, `/usr/sbin`, `/sbin`, followed by the asset shell's existing
+  `PATH`; this does not depend on the shell profile adding user directories.
+  An explicit helper path containing `/` is executed as given (`~` is not
+  expanded). The other `--via tunnel` commands have no `--serve-command` flag.
+  `jms` does not upload a helper automatically or change server configuration.
 
 **Flags for `tunnel up`**
 
@@ -767,7 +773,7 @@ replay an already-started command, PTY session, transfer, or rsync stream.
 |---|---|---|
 | `--account ALIAS` | — | Account alias for target lookup |
 | `--protocol PROTO` | — | Protocol override; must resolve to `ssh` |
-| `--serve-command PATH` | `jms` | Asset-side `jms` executable used as the helper |
+| `--serve-command PATH` | `jms` | Asset-side helper executable; bare names use the common PATH prefix plus inherited PATH, paths containing `/` run as given |
 | `--sftp-server ABS_PATH` | — | Absolute asset `sftp-server` path; default probes trusted system paths |
 | `--stdin-window SIZE` | `1MiB` | Helper RPC stdin byte-credit window (`32KiB`..`64MiB`; accepts `KiB`/`MiB` suffixes) |
 | `--idle-timeout DURATION` | `30m` | Retire the owner after this much idle time; `0` means never |
@@ -1488,11 +1494,14 @@ or silence them. See the package documentation
   mode. Mixed versions and Python owners do not interoperate. The owner checks
   its own compiled build identity against the requested owner/helper build and
   RPC protocol before restoring the session, so a swapped daemon binary is
-  rejected. The matching helper must be installed on the asset login `PATH`
-  as `jms` for auto-start, or the owner must be pre-created with
-  `tunnel up --serve-command PATH`. `jms` does not upload helpers or change
-  the server. Auto-start was live-tested only with the helper named `jms` on
-  the asset login `PATH`.
+  rejected. The matching helper must be installed as `jms` in a common lookup
+  directory (or on the asset login `PATH`) for auto-start, or the owner must be
+  pre-created with `tunnel up --serve-command PATH`. Bare helper names use the
+  explicit common PATH prefix (`$HOME/.local/bin`, `$HOME/bin`, `/usr/local/bin`,
+  `/opt/homebrew/bin`, `/usr/bin`, `/bin`, `/usr/local/sbin`, `/usr/sbin`,
+  `/sbin`) plus the inherited PATH; paths containing `/` run as given (`~` is
+  not expanded). `jms` does not upload helpers or change the server. Auto-start
+  was live-tested only with the helper named `jms`.
 - **Tunnel acceptance scope**: initial runs (TUN-1..TUN-11) used `27f72d4`;
   TUN-12 re-ran the flow on `fb69299`, including live permission-list
   revalidation; `93a46dc` adds only the helper ready-ordering fix, verified by

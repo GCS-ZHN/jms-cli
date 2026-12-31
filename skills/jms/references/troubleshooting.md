@@ -130,10 +130,14 @@ context.
 
 - **Missing server features**: if VS Code support or port forwarding is
   disabled, tunnel cannot be established. Use direct mode; do not retry.
-- **Helper not found**: the asset needs matching `jms` on its login `PATH` as
-  `jms`, or the user must pre-create the owner with `--serve-command PATH`;
-  other commands cannot pass that flag. `jms` never uploads helpers. Otherwise
-  use direct mode.
+- **Helper not found**: the asset needs matching `jms` as `jms` in a common
+  lookup directory (`$HOME/.local/bin`, `$HOME/bin`, `/usr/local/bin`,
+  `/opt/homebrew/bin`, `/usr/bin`, `/bin`, `/usr/local/sbin`, `/usr/sbin`,
+  `/sbin`) or on its login `PATH`; bare helper names prepend that common PATH
+  prefix to the inherited PATH. Alternatively the user must pre-create the
+  owner with `--serve-command /absolute/path` (paths containing `/` run as
+  given and `~` is not expanded); other commands cannot pass that flag. `jms`
+  never uploads helpers. Otherwise use direct mode.
 - **Build/revision/protocol mismatch**: tunnel participants must be the same
   build. A mismatched owner is not taken over. Use a matching build for
   tunnel mode, or direct mode; do not kill/delete owner state manually.
@@ -190,8 +194,9 @@ context.
   `--via tunnel`, or `stat`; those are mainline changes after v1.0.0.
 - Tunnel mode requires both server features, a matching helper build, and
   matching CLI/owner/helper versions + revisions. The helper is never uploaded
-  by jms and is auto-started only when `jms` is on the asset login `PATH`; use
-  `tunnel up --serve-command PATH` for other helper locations.
+  by jms and is auto-started only when `jms` is in a common lookup directory or
+  on the asset login `PATH`; use `tunnel up --serve-command /absolute/path` for
+  other helper locations.
 - Python tunnel owners are never touched by `tunnel down`; mixed Python/Go
   builds are rejected. Do not expect interoperability.
 - Cross-server relay between two real JumpServers has not been live-tested,
