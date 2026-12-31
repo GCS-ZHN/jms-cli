@@ -383,6 +383,17 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   `1.1.1` + `93e5b1d`、`compatible: true`，`exec --via tunnel` 成功）。TUN-15 真机证据在
   代码相同的 `b3e4d79` 上完成，最终发布产物未另跑慢消费者 rsync；真实 NFS/68GB 全树仍
   NOT RUN。
+- **v1.2.0** 已发布：annotated tag `v1.2.0` 指向 `9f72600`（含 PR #15 forward、PR #16
+  trzsz、PR #12 Windows 客户端合并，之后仅测试竞态修复 `e80cde0` 与发布状态文档
+  `9f72600`），Release workflow `52894744189` 成功；四个归档与 `checksums.txt` 已核对
+  SHA256/GitHub 摘要、归档内容（`jms`/`LICENSE`/`README.md`）和构建身份（`Version=1.2.0`
+  + revision `9f72600d`、`vcs.modified=false`）；`darwin_arm64`/`darwin_amd64` 产物
+  `jms --version` 为 `1.2.0`，help 含 `forward` 与 trzsz flags。发布前 main CI
+  `52894329225`（Ubuntu/macOS/windows-latest）与 PR #12 最终 head `63c32b1` CI
+  `52892997526` 全绿；发布说明已写入 GitHub Release（列出 forward、trzsz、Windows
+  源码/CI 支持与限制、tunnel 协议 1→2 / helper RPC 2→3 升级要求）。本轮仍只发布
+  Linux/macOS × amd64/arm64，不含 Windows 归档；未新增真机验收，各清单的
+  PARTIAL/NOT RUN/BLOCKED 记录不变。
 - 许可证为位于根目录的 MITNC-1.0（`LicenseRef-MITNC-1.0`）；源码分发和发布归档必须保留
   `LICENSE`，不得删除或改写许可条件。
 - Python 时代的 `scripts/pre-commit`、`scripts/pre-push`、`.flake8`、旧域 `skills/` 和

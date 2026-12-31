@@ -133,6 +133,25 @@ with the default `jms` helper auto-start reported daemon/helper/client `1.1.1`
 `installed-v1.1.1-ok`; the owner was stopped with `tunnel down --all`. This
 release verification is not a substitute for live slow-consumer/NFS acceptance.
 
+### v1.2.0 release verification (2026-12-31)
+
+The v1.2.0 GitHub Release was built by Release workflow run `52894744189` from
+annotated tag `v1.2.0` on clean `main` commit
+`9f72600d845278346a0911cb75a056322a64c8bc` (PR #15 forward, PR #16 trzsz, and
+PR #12 Windows client already merged; the tag also contains test-only bridge
+close-ordering fix `e80cde0` and release-status docs `9f72600`). All four
+archives and `checksums.txt` were downloaded: local SHA256 values matched
+`checksums.txt` and the GitHub asset digests, each archive contains `jms`,
+`LICENSE`, and `README.md`, and all four binaries embed Go 1.27.5, module
+`v1.2.0`, revision `9f72600d...`, and `vcs.modified=false`. The darwin_arm64
+and darwin_amd64 binaries print `jms version 1.2.0`; `--help` lists `forward`,
+and `login --help` lists `--trzsz`/`--no-trzsz`/`--download-path`. This release
+publishes Linux/macOS amd64/arm64 only and does not include a Windows archive.
+No new live tunnel or forward run was performed with the final release
+artifact; FORWARD_CHECKLIST.md PARTIAL/NOT RUN rows and the Windows
+WINDOWS_CHECKLIST.md/FORWARD_CHECKLIST.md/TRZSZ_CHECKLIST.md results remain as
+recorded. This release verification is not a substitute for live acceptance.
+
 Runs TUN-1..TUN-11 were performed on `27f72d4`. Post-review changes landed in
 `fb69299` (daemon self-build verification, live permission-list revalidation,
 status protocol fields, pending-open idle guarding, `--via` help updates and
