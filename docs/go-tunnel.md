@@ -134,14 +134,19 @@ KoKo SSH 连接上，以无 PTY 登录 shell 运行匹配版本的 helper，并�
 - **不接管不匹配的 owner**：发现同目标但构建/协议不匹配的存活 owner 时返回不兼容错误，
   不会自动停止或复用。可用支持同一本地线协议的构建（匹配构建）显式 `tunnel down`，
   或等其 idle 退出。
-- **helper 启动**：`tunnel up` 默认在资产登录 `PATH` 中查找名为 `jms` 的可执行文件并运行
-  `jms serve ...`；可用 `--serve-command PATH` 指定其他资产侧路径/命令，用
+- **helper 启动**：`tunnel up` 默认查找名为 `jms` 的可执行文件并运行 `jms serve ...`。
+  裸命令名使用显式常见 `PATH` 前缀（`$HOME/.local/bin`、`$HOME/bin`、`/usr/local/bin`、
+  `/opt/homebrew/bin`、`/usr/bin`、`/bin`、`/usr/local/sbin`、`/usr/sbin`、`/sbin`）
+  再追加资产 shell 现有 `PATH`，不依赖 login shell profile 是否把用户目录加入 `PATH`；
+  可用 `--serve-command PATH` 指定其他资产侧路径/命令（含 `/` 的路径按原样执行，不展开
+  `~`），用
   `--sftp-server ABS_PATH` 指定绝对 sftp-server 路径，用 `--stdin-window SIZE` 调整
   helper RPC stdin 字节信用窗口（默认 `1MiB`，范围 `32KiB`..`64MiB`，支持
   `512KiB`/`4MiB` 等二进制后缀；创建 owner 时生效，已存在 owner 需先 `down` 再以新参数
   `up`）。`exec`/`login`/`sftp`/`ssh-pipe` 的
   `--via tunnel` 没有 `--serve-command`，所以**自动启动**只适用于 helper 已以 `jms` 名称
-  安装在资产登录 `PATH` 的情况；否则需先 `tunnel up --serve-command PATH` 预创建 owner。
+  安装在常见 `PATH` 目录（或资产登录 `PATH`）的情况；否则需先
+  `tunnel up --serve-command PATH` 预创建 owner。
   helper 参数由 owner 生成，不来自用户输入以外的 RPC 客户端。
 - **连接故障与重放**：启动阶段可在连接/认证层有限重试（每次新建一次性 token）；认证拒绝的
   REST 重试仅限上述自动续期后重试原请求一次。操作一旦开始，取消、超时、helper 死亡或显式
@@ -516,8 +521,9 @@ authentications.”** 结尾提醒审计会话不等同底层 SSH 认证次数�
   成功），并在 `TUN-12` 记录最新状态/窗口证据。最终审阅树为 `93a46dc`（`fb69299` 加
   helper ready 顺序修复；仅 helper 包改动，以 stress/race 测试复核，未重跑真机，因为
   `fb69299` 的真机流程已经成功）。较早 `27f72d4` 的运行仍是该 revision 的证据。
-- 自动启动仅在 helper 以 `jms` 名称临时安装到资产登录 `PATH` 时验证；未验证其他部署方式
-  或服务端自动化上传。`--serve-command` 预创建路径已验证。
+- 自动启动仅在 helper 以 `jms` 名称安装在资产常见 `PATH` 目录/登录 `PATH` 时验证；显式常见
+  `PATH` 前缀（`$HOME/.local/bin` 等）的查找由本地 shell 回归与真机验收记录覆盖；未验证其他
+  部署方式或服务端自动化上传。`--serve-command` 预创建路径已验证。
 - 真实 401/会话过期恢复已作为 TUN-16 **PASS** 在 `1.2.0-dev-authfix` + revision
   `242fef808ac412688911e56267226f91cccbab19`（`vcs.modified=true`，未提交工作树）上完成：
   真实 401 后 owner 自动续期、CLI 重新 Login + `RenewSession` 热替换、owner/helper PID

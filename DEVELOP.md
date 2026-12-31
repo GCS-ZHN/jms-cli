@@ -292,8 +292,11 @@ graph TD
   重试）；`forward status`/`down` 不触发刷新。
 - **前置条件**：KoKo 需启用 `ENABLE_VSCODE_SUPPORT` 与 `ENABLE_LOCAL_PORT_FORWARD`。
   `jms` 不自动上传 helper、不修改服务端配置；相同构建的 helper 需以 `jms` 名称安装到资产
-  登录 `PATH`（自动启动），或由 `tunnel up --serve-command PATH [--sftp-server ABS]`
-  预创建 owner；`--stdin-window SIZE`（默认 `1MiB`、范围 `32KiB`..`64MiB`）可调整
+  常见 `PATH` 目录（`$HOME/.local/bin`、`$HOME/bin`、`/usr/local/bin`、`/opt/homebrew/bin`、
+  `/usr/bin`、`/bin`、`/usr/local/sbin`、`/usr/sbin`、`/sbin`，再追加登录 shell 现有 `PATH`；
+  自动启动），或由 `tunnel up --serve-command PATH [--sftp-server ABS]`
+  预创建 owner（含 `/` 的路径按原样执行，不展开 `~`）；`--stdin-window SIZE`（默认
+  `1MiB`、范围 `32KiB`..`64MiB`）可调整
   helper RPC stdin credit 窗口，仅创建 owner 时生效。`exec`/`login`/`sftp`/`ssh-pipe` 的
   `--via tunnel` 没有 `--serve-command`；
   自定义 helper 路径必须先用 `tunnel up` 建 owner。

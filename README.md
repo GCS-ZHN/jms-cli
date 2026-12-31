@@ -26,8 +26,14 @@ JumpServer service or a general-purpose daemon.
   package name. The curl installer exposes both `jumpserver` and `jms`, with
   `jumpserver` as a symlink to `jms`.
 
-> **Release status.** Go **v1.2.1** is the current release. It is a bugfix
-> release for tunnel Web-session expiry: the local tunnel owner now renews a
+> **Release status.** Go **v1.2.2** is the current release. It is a bugfix
+> release for tunnel helper lookup: bare helper names (the default `jms`) are
+> now resolved with an explicit common PATH prefix (`$HOME/.local/bin`,
+> `$HOME/bin`, `/usr/local/bin`, `/opt/homebrew/bin`, `/usr/bin`, `/bin`,
+> `/usr/local/sbin`, `/usr/sbin`, `/sbin`) plus the inherited PATH, so
+> `jms tunnel up` no longer depends on the asset shell profile adding
+> `$HOME/.local/bin` for non-interactive shells. Go **v1.2.1** was the previous
+> bugfix release for tunnel Web-session expiry: the local tunnel owner now renews a
 > rejected API session with the in-memory refresh credentials handed over at
 > owner creation, and if automatic renewal is impossible the next
 > `--via tunnel` command logs in, hot-swaps the fresh in-memory session
@@ -196,7 +202,7 @@ go build -o bin\jms.exe .\cmd\jms
 Download the archive for your OS/architecture from
 [GitHub Releases](https://github.com/GCS-ZHN/jms-cli/releases):
 `jms-cli_<version>_<os>_<arch>.tar.gz` (e.g.
-`jms-cli_1.2.1_darwin_arm64.tar.gz`) or
+`jms-cli_1.2.2_darwin_arm64.tar.gz`) or
 `jms-cli_<version>_windows_amd64.zip` on Windows. Each release also publishes
 `checksums.txt` with SHA256 sums. Verify the archive, extract `jms`, and place
 the binary on your `PATH`.
@@ -212,7 +218,7 @@ sudo ln -sfn jms /usr/local/bin/jumpserver
 
 ```bash
 go install github.com/GCS-ZHN/jms-cli/cmd/jms@latest
-go install github.com/GCS-ZHN/jms-cli/cmd/jms@v1.2.1   # pin the current release
+go install github.com/GCS-ZHN/jms-cli/cmd/jms@v1.2.2   # pin the current release
 ```
 
 ### Build from source
@@ -225,11 +231,11 @@ go build -o bin/jms ./cmd/jms
 ```
 
 Release builds inject the version at link time for `jms --version`. The release
-workflow injects the tag without its leading `v` (tag `v1.2.1` -> `1.2.1`):
+workflow injects the tag without its leading `v` (tag `v1.2.2` -> `1.2.2`):
 
 ```bash
-go build -ldflags "-X github.com/GCS-ZHN/jms-cli.Version=1.2.1" -o bin/jms ./cmd/jms
-./bin/jms --version       # jms version 1.2.1
+go build -ldflags "-X github.com/GCS-ZHN/jms-cli.Version=1.2.2" -o bin/jms ./cmd/jms
+./bin/jms --version       # jms version 1.2.2
 ```
 
 For `jms tunnel`, every participant must carry a verifiable version **and**
@@ -508,8 +514,9 @@ is joined with single spaces and sent once.
   `--via` value is a usage error (exit 2). Remote exit status, separate SSH
   stdout/stderr and the `-t` timeout behavior are the same as direct SSH; a
   timed-out or failed tunnel operation is never replayed. `--via tunnel` needs
-  a matching `jms serve` helper on the asset: either installed as `jms` on the
-  asset login `PATH`, or pre-created with `jms tunnel up --serve-command PATH`.
+  a matching `jms serve` helper on the asset: either installed as `jms` in a
+  common lookup directory (or on the asset login `PATH`), or pre-created with
+  `jms tunnel up --serve-command PATH`.
 
 ```bash
 jms exec web-01@prod 'uname -a'
@@ -755,11 +762,16 @@ replay an already-started command, PTY session, transfer, or rsync stream.
   identity (for example a bare `dev` build with no VCS revision) is rejected
   for tunnels; build from a git checkout or use an artifact that carries the
   version and revision.
-- Install the matching `jms` release on the asset's login `PATH` as `jms` for
-  automatic helper start, **or** pre-create the owner with
-  `jms tunnel up --serve-command PATH [--sftp-server ABS_PATH] [--stdin-window SIZE]`. The other
-  `--via tunnel` commands have no `--serve-command` flag. `jms` does not upload
-  a helper automatically or change server configuration.
+- Install the matching `jms` release as `jms` on the asset in a common lookup
+  directory or on the login `PATH` for automatic helper start, **or** pre-create
+  the owner with `jms tunnel up --serve-command PATH [--sftp-server ABS_PATH] [--stdin-window SIZE]`.
+  Bare helper names are searched with this explicit PATH prefix: `$HOME/.local/bin`,
+  `$HOME/bin`, `/usr/local/bin`, `/opt/homebrew/bin`, `/usr/bin`, `/bin`,
+  `/usr/local/sbin`, `/usr/sbin`, `/sbin`, followed by the asset shell's existing
+  `PATH`; this does not depend on the shell profile adding user directories.
+  An explicit helper path containing `/` is executed as given (`~` is not
+  expanded). The other `--via tunnel` commands have no `--serve-command` flag.
+  `jms` does not upload a helper automatically or change server configuration.
 
 **Flags for `tunnel up`**
 
@@ -767,7 +779,7 @@ replay an already-started command, PTY session, transfer, or rsync stream.
 |---|---|---|
 | `--account ALIAS` | — | Account alias for target lookup |
 | `--protocol PROTO` | — | Protocol override; must resolve to `ssh` |
-| `--serve-command PATH` | `jms` | Asset-side `jms` executable used as the helper |
+| `--serve-command PATH` | `jms` | Asset-side helper executable; bare names use the common PATH prefix plus inherited PATH, paths containing `/` run as given |
 | `--sftp-server ABS_PATH` | — | Absolute asset `sftp-server` path; default probes trusted system paths |
 | `--stdin-window SIZE` | `1MiB` | Helper RPC stdin byte-credit window (`32KiB`..`64MiB`; accepts `KiB`/`MiB` suffixes) |
 | `--idle-timeout DURATION` | `30m` | Retire the owner after this much idle time; `0` means never |
@@ -1488,11 +1500,14 @@ or silence them. See the package documentation
   mode. Mixed versions and Python owners do not interoperate. The owner checks
   its own compiled build identity against the requested owner/helper build and
   RPC protocol before restoring the session, so a swapped daemon binary is
-  rejected. The matching helper must be installed on the asset login `PATH`
-  as `jms` for auto-start, or the owner must be pre-created with
-  `tunnel up --serve-command PATH`. `jms` does not upload helpers or change
-  the server. Auto-start was live-tested only with the helper named `jms` on
-  the asset login `PATH`.
+  rejected. The matching helper must be installed as `jms` in a common lookup
+  directory (or on the asset login `PATH`) for auto-start, or the owner must be
+  pre-created with `tunnel up --serve-command PATH`. Bare helper names use the
+  explicit common PATH prefix (`$HOME/.local/bin`, `$HOME/bin`, `/usr/local/bin`,
+  `/opt/homebrew/bin`, `/usr/bin`, `/bin`, `/usr/local/sbin`, `/usr/sbin`,
+  `/sbin`) plus the inherited PATH; paths containing `/` run as given (`~` is
+  not expanded). `jms` does not upload helpers or change the server. Auto-start
+  was live-tested only with the helper named `jms`.
 - **Tunnel acceptance scope**: initial runs (TUN-1..TUN-11) used `27f72d4`;
   TUN-12 re-ran the flow on `fb69299`, including live permission-list
   revalidation; `93a46dc` adds only the helper ready-ordering fix, verified by
