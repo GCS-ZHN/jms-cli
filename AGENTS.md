@@ -441,6 +441,14 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   `1.1.1` + `93e5b1d`、`compatible: true`，`exec --via tunnel` 成功）。TUN-15 真机证据在
   代码相同的 `b3e4d79` 上完成，最终发布产物未另跑慢消费者 rsync；真实 NFS/68GB 全树仍
   NOT RUN。
+- **v1.2.1** 已发布：annotated tag `v1.2.1` 指向 `d56ade9`（PR #18 合并提交，含
+  `0801b21` tunnel 会话续期修复与 `9c81972` 发布状态文档），Release workflow
+  `52961038347` 成功；GitHub Release 已发布 Linux/macOS × amd64/arm64 四个 tar.gz、
+  Windows amd64 zip 与 `checksums.txt`，Release 资产 SHA256 digest 与 `checksums.txt`
+  一致（未本地解压核对归档内二进制身份）。TUN-16 真机证据在修复代码相同的
+  `1.2.0-dev-authfix` + revision `242fef8`（`vcs.modified=true`）上完成，发布产物未另跑
+  TUN-16；Windows 真机会话过期恢复未单独验收（修复为共享 Go 代码，无 Windows 专属文件
+  改动，交叉构建/vet/测试包编译通过）。发布说明已写入 GitHub Release。
 - **v1.2.0** 已发布（2026-12-31 按维护者要求重新发布以加入 Windows 归档）：annotated tag
   `v1.2.0` 指向 `b4ca054`（在 PR #15 forward、PR #16 trzsz、PR #12 Windows 客户端合并、
   `e80cde0` 测试竞态修复与 `9f72600` 发布状态文档之上，新增 `6fa4e3e` Windows 发布配置与
