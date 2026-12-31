@@ -438,6 +438,9 @@ func TestStartupConfigValidationAndRedaction(t *testing.T) {
 			BearerToken: "super-secret-bearer",
 			CSRFToken:   "secret-csrf",
 			SessionID:   "secret-session",
+			Username:    "secret-username",
+			Password:    "super-secret-password",
+			OTPSecret:   "secret-otp-seed",
 		},
 		Helper: HelperConfig{Command: "jms", BuildInfo: testBuildA, Protocol: rpc.ProtocolVersion},
 	}
@@ -448,7 +451,10 @@ func TestStartupConfigValidationAndRedaction(t *testing.T) {
 	for _, rendered := range []string{cfg.String(), cfg.GoString(), StartRequest{
 		Target: cfg.Target, SessionState: cfg.Session, BuildInfo: cfg.BuildInfo, Helper: cfg.Helper,
 	}.String()} {
-		for _, secret := range []string{"super-secret-bearer", "secret-csrf", "secret-session", "test-session"} {
+		for _, secret := range []string{
+			"super-secret-bearer", "secret-csrf", "secret-session", "test-session",
+			"secret-username", "super-secret-password", "secret-otp-seed",
+		} {
 			if strings.Contains(rendered, secret) {
 				t.Errorf("redacted formatting leaked %q: %s", secret, rendered)
 			}
@@ -580,6 +586,23 @@ func TestBuildStatusFields(t *testing.T) {
 		t.Fatalf("usage counts = %v, want exec=2 pty=1 sftp=2 stdio=1", got)
 	}
 
+	// An authentication failure is only an internal diagnostic: while the
+	// link is up the owner still reports ready, never a legacy auth_expired
+	// state, and a successful recovery returns auth to valid.
+	d.markAuthFailure()
+	st = d.buildStatus(true)
+	if st.State != StateReady || st.Auth != AuthExpired || st.Link != LinkUp {
+		t.Fatalf("auth-failed status while link up = %+v, want ready/expired/link up", st)
+	}
+	if st.State == StateAuthExpired {
+		t.Fatal("status must never report the legacy auth_expired state")
+	}
+	d.clearAuthFailure()
+	st = d.buildStatus(true)
+	if st.State != StateReady || st.Auth != AuthValid {
+		t.Fatalf("recovered auth status = %+v, want ready/valid", st)
+	}
+
 	// Helper death: link down, degraded, serve endpoint cleared, last helper
 	// identity and capabilities retained.
 	opener.markDead()
@@ -594,16 +617,16 @@ func TestBuildStatusFields(t *testing.T) {
 		t.Fatalf("last helper identity/caps lost: %+v", st.Helper)
 	}
 
-	// Auth expiry takes precedence over degraded; shutdown over everything.
-	d.markAuthExpired()
+	// Auth failure does not override degraded; shutdown wins over both.
+	d.markAuthFailure()
 	st = d.buildStatus(false)
-	if st.State != StateAuthExpired || st.Auth != AuthExpired || st.Compatible {
-		t.Fatalf("expired status = %+v", st)
+	if st.State != StateDegraded || st.Auth != AuthExpired || st.Compatible {
+		t.Fatalf("auth-failed degraded status = %+v, want degraded/expired", st)
 	}
 	d.requestShutdown("test")
 	st = d.buildStatus(true)
-	if st.State != StateShuttingDown {
-		t.Fatalf("shutting down state = %s", st.State)
+	if st.State != StateShuttingDown || st.Auth != AuthExpired {
+		t.Fatalf("shutting down state = %s auth=%s", st.State, st.Auth)
 	}
 }
 
@@ -694,8 +717,8 @@ func TestRevalidatePassesBoundOverridesAndDetectsChanges(t *testing.T) {
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("revalidate error = %v, want %v", err, tc.wantErr)
 			}
-			if dd.authExpiredNow() {
-				t.Fatal("identity change must not latch auth expiry")
+			if dd.authFailureNow() {
+				t.Fatal("identity change must not set the auth diagnostic")
 			}
 		})
 	}
@@ -725,28 +748,69 @@ func TestRevalidatePassesBoundOverridesAndDetectsChanges(t *testing.T) {
 	if _, err := dPerm.revalidate(context.Background()); !errors.Is(err, ErrIdentityChanged) {
 		t.Fatalf("permission revocation error = %v, want ErrIdentityChanged", err)
 	}
-	if dPerm.authExpiredNow() {
-		t.Fatal("permission revocation must not latch auth expiry")
+	if dPerm.authFailureNow() {
+		t.Fatal("permission revocation must not set the auth diagnostic")
 	}
 
-	// Auth rejection latches ErrAuthExpired and prevents further API calls.
+	// An authentication rejection sets only the non-blocking diagnostic and
+	// returns ErrAuthExpired. It does not latch: later calls try again, and a
+	// successful revalidation clears the diagnostic.
 	authCalls := 0
-	sess4 := &stubSession{baseURL: "https://jump.example.com/", resolveFn: func(context.Context, string, string, string) (jumpserver.Asset, error) {
+	authReject := true
+	sess4 := &stubSession{baseURL: "https://jump.example.com/", resolveFn: func(_ context.Context, name, account, protocol string) (jumpserver.Asset, error) {
 		authCalls++
-		return jumpserver.Asset{}, &jumpserver.AuthError{Op: "API GET", StatusCode: 401, Message: "unauthorized"}
+		if authReject {
+			return jumpserver.Asset{}, &jumpserver.AuthError{Op: "API GET", StatusCode: 401, Message: "unauthorized"}
+		}
+		return jumpserver.Asset{ID: "asset-1", Name: name, Account: account, Protocol: protocol}, nil
 	}}
 	d4 := newRevalDaemon(t, sess4)
 	if _, err := d4.revalidate(context.Background()); !errors.Is(err, ErrAuthExpired) {
 		t.Fatalf("auth error = %v, want ErrAuthExpired", err)
 	}
-	if !d4.authExpiredNow() {
-		t.Fatal("auth expiry not latched")
+	if !d4.authFailureNow() {
+		t.Fatal("auth rejection did not set the auth diagnostic")
 	}
 	if _, err := d4.revalidate(context.Background()); !errors.Is(err, ErrAuthExpired) {
 		t.Fatalf("second auth error = %v, want ErrAuthExpired", err)
 	}
-	if authCalls != 1 {
-		t.Fatalf("auth expiry did not short-circuit; calls = %d", authCalls)
+	if authCalls != 2 {
+		t.Fatalf("auth rejection short-circuited; calls = %d, want 2", authCalls)
+	}
+	authReject = false
+	asset, err = d4.revalidate(context.Background())
+	if err != nil || asset.ID != "asset-1" {
+		t.Fatalf("revalidate after restoring auth = %+v, %v", asset, err)
+	}
+	if d4.authFailureNow() {
+		t.Fatal("successful revalidation did not clear the auth diagnostic")
+	}
+
+	// Explicit 403 authentication rejections and sessions that cannot renew
+	// themselves classify as ErrAuthExpired; an ordinary 403 permission error
+	// remains an API failure and never marks authentication as failed.
+	for _, tc := range []struct {
+		name    string
+		err     error
+		want    error
+		authBit bool
+	}{
+		{"403 authentication", &jumpserver.APIError{Method: "GET", Path: "/x", StatusCode: 403, AuthRejected: true, Message: "expired"}, ErrAuthExpired, true},
+		{"session cannot refresh", jumpserver.ErrSessionCookieRefresh, ErrAuthExpired, true},
+		{"403 permission", &jumpserver.APIError{Method: "GET", Path: "/x", StatusCode: 403, Message: "forbidden"}, ErrUnavailable, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &stubSession{baseURL: "https://jump.example.com/", resolveFn: func(context.Context, string, string, string) (jumpserver.Asset, error) {
+				return jumpserver.Asset{}, tc.err
+			}}
+			dd := newRevalDaemon(t, s)
+			if _, err := dd.revalidate(context.Background()); !errors.Is(err, tc.want) {
+				t.Fatalf("revalidate error = %v, want %v", err, tc.want)
+			}
+			if got := dd.authFailureNow(); got != tc.authBit {
+				t.Fatalf("auth diagnostic = %v, want %v", got, tc.authBit)
+			}
+		})
 	}
 }
 

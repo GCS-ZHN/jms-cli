@@ -40,6 +40,9 @@ func freeTCPPort(t *testing.T) int {
 
 func TestForwardManagerBindPersistAndRemove(t *testing.T) {
 	d := newForwardTestDaemon(t)
+	// A temporarily failed authentication diagnostic must not block adding
+	// listener mappings (listeners do not contact JumpServer).
+	d.markAuthFailure()
 	port := freeTCPPort(t)
 	spec := ForwardSpec{
 		LocalPort: port, TargetHost: "127.0.0.1", TargetPort: 9, MaxConnections: 2,
@@ -117,6 +120,8 @@ func TestForwardManagerHoldsOwnerUntilLastMappingRemoved(t *testing.T) {
 	}, false, nil); err != nil {
 		t.Fatalf("add mapping: %v", err)
 	}
+	// A failed authentication attempt does not release the listener hold.
+	d.markAuthFailure()
 	idleDone := make(chan struct{})
 	go func() {
 		d.idleLoop()

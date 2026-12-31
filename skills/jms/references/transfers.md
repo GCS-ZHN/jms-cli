@@ -59,6 +59,12 @@ Transfer behavior:
   `sftp` if tunnel setup failed before the transfer started.
 - Each remote endpoint uses its own owner (same-asset relay reuses one owner).
   Creation may prompt for login/MFA on the first non-ssh-pipe tunnel command.
+  If an existing owner's automatic renewal fails, the pre-start Open for
+  `sftp --via tunnel` returns an authentication error; the CLI runs a normal
+  Login (interactive MFA allowed for `sftp`), verifies it with one lightweight
+  authenticated `ListAssets(limit=1)` GET, hands the fresh session to the same
+  owner via `RenewSession`, and retries Open once. The owner and its forward
+  mappings are preserved.
 - SFTP data uses the asset's trusted system `sftp-server` (fixed absolute
   candidates) or the absolute `--sftp-server` configured when the owner was
   created. There is no `PATH` lookup. Filesystem permissions and audit records
@@ -135,8 +141,10 @@ keeps its separate `<server>` argument.
   prompt** on either direct or tunnel routes. A configured OTP secret is used
   automatically; if the server demands interactive MFA, it fails cleanly
   instead of consuming protocol bytes. A tunnel owner creation from
-  `ssh-pipe --via tunnel` is non-interactive for the same reason, so
-  pre-create the owner or configure OTP if needed.
+  `ssh-pipe --via tunnel`, and any CLI fallback session refresh after
+  automatic renewal fails, is non-interactive for the same reason (OTP or a
+  usable cache; never stdin), so pre-create the owner or configure OTP if
+  needed.
 - A remote command exit status is propagated unchanged. Bridge/setup failures
   print one `jms ssh-pipe: fatal: ...` line to stderr and exit 1.
 - `--via tunnel` reuses a persistent tunnel's full-duplex `stdio` operation.

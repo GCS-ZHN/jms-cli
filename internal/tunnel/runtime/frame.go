@@ -43,6 +43,11 @@ const (
 	frameStdinWindow
 	frameForwardRequest
 	frameForwardOK
+	// frameRenew and frameRenewOK implement session hot-swap for the same
+	// protocol version. New frame types are appended so existing frame
+	// numbers remain stable for older protocol-2 peers.
+	frameRenew
+	frameRenewOK
 )
 
 // frame is one decoded protocol frame.
@@ -57,6 +62,11 @@ const (
 	kindDown    = "down"
 	kindOpen    = "open"
 	kindForward = "forward"
+	// kindRenew asks the owner to atomically replace its in-memory JumpServer
+	// session with a freshly authenticated one supplied by the CLI. It is an
+	// additive request kind of local protocol version 2 and is only served to
+	// a same-build client.
+	kindRenew = "renew"
 )
 
 // helloMsg is the first client frame on every connection.

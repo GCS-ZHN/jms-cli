@@ -246,6 +246,107 @@ func TestAPIAuthenticationRetryIsBoundedAndSkips403(t *testing.T) {
 	}
 }
 
+func TestConcurrentRequestsAdoptInFlightBearerRefresh(t *testing.T) {
+	loginStarted := make(chan struct{})
+	releaseLogin := make(chan struct{})
+	emptyAuthSeen := make(chan struct{}, 8)
+	var mu sync.Mutex
+	emptyAuthRequests := 0
+	loginCalls := 0
+	assetsPath := "/api/v1/perms/users/self/assets/"
+	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, rec requestRecord) {
+		switch {
+		case rec.method == http.MethodPost && rec.path == authLoginPath:
+			mu.Lock()
+			loginCalls++
+			first := loginCalls == 1
+			mu.Unlock()
+			if first {
+				close(loginStarted)
+				<-releaseLogin
+			}
+			writeJSON(w, http.StatusCreated, map[string]any{"token": testBearer})
+		case rec.method == http.MethodGet && rec.path == assetsPath:
+			if rec.header.Get("Authorization") != "Bearer "+testBearer {
+				if rec.header.Get("Authorization") == "" {
+					mu.Lock()
+					emptyAuthRequests++
+					mu.Unlock()
+					select {
+					case emptyAuthSeen <- struct{}{}:
+					default:
+					}
+				}
+				writeJSON(w, http.StatusUnauthorized, map[string]any{"detail": "token expired"})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"count": 0, "results": []any{}})
+		default:
+			t.Errorf("unexpected request %s %s", rec.method, rec.path)
+			http.NotFound(w, r)
+		}
+	})
+	// A restored session has autoRefresh enabled from handed credentials but
+	// no persistent cache, so refresh goes straight to the API login.
+	session, err := RestoreSession(SessionState{
+		BaseURL: f.baseURL(), BearerToken: "revoked-bearer", SessionID: testSessionID,
+		Username: testUsername, Password: testPassword,
+	})
+	if err != nil {
+		t.Fatalf("RestoreSession: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	firstErr := make(chan error, 1)
+	go func() {
+		_, err := session.ListAssets(ctx, "", 1)
+		firstErr <- err
+	}()
+	select {
+	case <-loginStarted:
+	case <-ctx.Done():
+		t.Fatal("first refresh did not reach API login")
+	}
+	// The first request has emptied the in-memory Bearer while its API login
+	// is in flight. Concurrent requests must wait for and adopt that refresh
+	// instead of sending no Authorization header and failing.
+	const concurrent = 4
+	errs := make(chan error, concurrent)
+	for i := 0; i < concurrent; i++ {
+		go func() {
+			_, err := session.ListAssets(ctx, "", 1)
+			errs <- err
+		}()
+	}
+	for i := 0; i < concurrent; i++ {
+		select {
+		case <-emptyAuthSeen:
+		case <-ctx.Done():
+			t.Fatal("concurrent requests did not reach the empty-bearer window")
+		}
+	}
+	close(releaseLogin)
+	if err := <-firstErr; err != nil {
+		t.Fatalf("first ListAssets: %v", err)
+	}
+	for i := 0; i < concurrent; i++ {
+		if err := <-errs; err != nil {
+			t.Fatalf("concurrent ListAssets %d: %v", i, err)
+		}
+	}
+	mu.Lock()
+	gotLogins := loginCalls
+	gotEmpty := emptyAuthRequests
+	mu.Unlock()
+	if gotLogins != 1 {
+		t.Fatalf("API login calls = %d, want 1", gotLogins)
+	}
+	if gotEmpty != concurrent {
+		t.Fatalf("empty-Authorization asset requests = %d, want %d", gotEmpty, concurrent)
+	}
+}
+
 func TestConcurrentColdLoginPerformsOneAuthentication(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})

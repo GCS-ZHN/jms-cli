@@ -297,6 +297,14 @@ func (s *session) recoverBearer(ctx context.Context, rejected string) error {
 	if current := s.currentAuth(); current.bearer != "" && current.bearer != rejected {
 		return nil
 	}
+	if rejected == "" {
+		// A concurrent request raced a refresh that emptied the in-memory
+		// Bearer and has now failed without installing a replacement (or the
+		// session genuinely has no Bearer). Do not start another login from an
+		// empty state; the caller receives an authentication error and a later
+		// command can renew explicitly.
+		return ErrSessionCookieRefresh
+	}
 
 	state := s.currentAuth()
 	if state.bearer == rejected {

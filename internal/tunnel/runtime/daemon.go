@@ -150,9 +150,13 @@ func runDaemon(ctx context.Context, opts daemonOptions) error {
 		_ = lock.Close()
 		return fail(fmt.Errorf("restore session: %w", err))
 	}
+	// The opener and the daemon share one swappable session. A CLI hot-swap
+	// therefore takes effect for both asset revalidation and any later
+	// reconnect that creates a new connection token.
+	slot := newSessionSlot(session)
 
 	// 4. Build the asset-side opener.
-	opener, err := opts.newOpener(session, target, cfg.Helper, cfg.BuildInfo)
+	opener, err := opts.newOpener(slot, target, cfg.Helper, cfg.BuildInfo)
 	if err != nil {
 		_ = lock.Close()
 		return fail(fmt.Errorf("create asset opener: %w", err))
@@ -166,7 +170,8 @@ func runDaemon(ctx context.Context, opts daemonOptions) error {
 		target:       target,
 		targetKey:    targetKey,
 		buildInfo:    cfg.BuildInfo,
-		session:      session,
+		session:      slot,
+		sessionSlot:  slot,
 		opener:       opener,
 		endpointPath: endpointPath,
 		lockPath:     lockPath,

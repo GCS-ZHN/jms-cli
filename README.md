@@ -26,14 +26,21 @@ JumpServer service or a general-purpose daemon.
   package name. The curl installer exposes both `jumpserver` and `jms`, with
   `jumpserver` as a symlink to `jms`.
 
-> **Release status.** Go **v1.2.0** is the current release. It adds
-> owner-managed local TCP port forwarding (`jms forward up|status|down`),
-> native interactive `trz`/`tsz` transfers in `jms login` (enabled by default;
-> `--no-trzsz` disables it and `--download-path DIR` skips the download
-> chooser), and Windows amd64 client support, shipped as a Windows amd64 zip
-> archive alongside the four Linux/macOS amd64/arm64 tar.gz archives. Go
-> **v1.1.1** was a bugfix release for tunnel-mode `ssh-pipe`/`rsync` uploads (byte-credit stdin
-> backpressure and `--stdin-window SIZE`). Go **v1.1.0** added reusable
+> **Release status.** Go **v1.2.1** is the current release. It is a bugfix
+> release for tunnel Web-session expiry: the local tunnel owner now renews a
+> rejected API session with the in-memory refresh credentials handed over at
+> owner creation, and if automatic renewal is impossible the next
+> `--via tunnel` command logs in, hot-swaps the fresh in-memory session
+> through the owner-only `RenewSession` endpoint, and retries only the
+> pre-operation checks without recreating the owner, dropping forward mappings
+> or replaying started operations. `tunnel status` exposes only tunnel state
+> (no `auth` field). The fix ships in the Linux/macOS archives and the Windows
+> amd64 client zip (shared Go code; no Windows-specific files changed). Go
+> **v1.2.0** was the previous feature release: owner-managed local TCP port
+> forwarding (`jms forward up|status|down`), native interactive `trz`/`tsz`
+> transfers in `jms login`, and Windows amd64 client support. Go **v1.1.1**
+> was a bugfix release for tunnel-mode `ssh-pipe`/`rsync` uploads (byte-credit
+> stdin backpressure and `--stdin-window SIZE`). Go **v1.1.0** added reusable
 > tunnels, `jms serve`, `--via tunnel`, `jms stat`, the `jms` agent skill and
 > cached Web-login reuse, and removed the local MCP server. Go **v1.0.0** was
 > the first Go release and replaced the Python implementation, which is
@@ -104,7 +111,8 @@ jms sftp --via tunnel ./report.pdf web-01@prod:/tmp/report.pdf
 rsync -avz -e 'jms ssh-pipe --via tunnel' ./project/ web-01@prod:/data/
 ```
 
-Reusing one tunnel owner avoids repeated login/MFA and extra asset sessions.
+Reusing one tunnel owner normally avoids repeated login/MFA and extra asset
+sessions; a later session-expiry recovery may require one re-login.
 Tunnel participants (local CLI, local owner, and asset helper) must share the
 same `Version` + verifiable `Revision`; `jms` never uploads a helper or
 changes server configuration. See [`jms tunnel`](#jms-tunnel) for setup and
@@ -188,7 +196,7 @@ go build -o bin\jms.exe .\cmd\jms
 Download the archive for your OS/architecture from
 [GitHub Releases](https://github.com/GCS-ZHN/jms-cli/releases):
 `jms-cli_<version>_<os>_<arch>.tar.gz` (e.g.
-`jms-cli_1.2.0_darwin_arm64.tar.gz`) or
+`jms-cli_1.2.1_darwin_arm64.tar.gz`) or
 `jms-cli_<version>_windows_amd64.zip` on Windows. Each release also publishes
 `checksums.txt` with SHA256 sums. Verify the archive, extract `jms`, and place
 the binary on your `PATH`.
@@ -204,7 +212,7 @@ sudo ln -sfn jms /usr/local/bin/jumpserver
 
 ```bash
 go install github.com/GCS-ZHN/jms-cli/cmd/jms@latest
-go install github.com/GCS-ZHN/jms-cli/cmd/jms@v1.2.0   # pin the current release
+go install github.com/GCS-ZHN/jms-cli/cmd/jms@v1.2.1   # pin the current release
 ```
 
 ### Build from source
@@ -217,11 +225,11 @@ go build -o bin/jms ./cmd/jms
 ```
 
 Release builds inject the version at link time for `jms --version`. The release
-workflow injects the tag without its leading `v` (tag `v1.2.0` -> `1.2.0`):
+workflow injects the tag without its leading `v` (tag `v1.2.1` -> `1.2.1`):
 
 ```bash
-go build -ldflags "-X github.com/GCS-ZHN/jms-cli.Version=1.2.0" -o bin/jms ./cmd/jms
-./bin/jms --version       # jms version 1.2.0
+go build -ldflags "-X github.com/GCS-ZHN/jms-cli.Version=1.2.1" -o bin/jms ./cmd/jms
+./bin/jms --version       # jms version 1.2.1
 ```
 
 For `jms tunnel`, every participant must carry a verifiable version **and**
@@ -393,12 +401,26 @@ Default `INFO` logs distinguish the paths: actual authentication logs
 recovery logs `Reauthenticating JumpServer session` with its reason, and a pure
 cache hit emits no authentication `INFO` line.
 
-Once a tunnel owner exists, its operations reuse the owner's in-memory API
-session and do not call `Login`; the disk authentication cache is not involved.
-A warm Web cache can therefore also prevent a new platform login when creating
-a tunnel owner. Owner creation still establishes its asset shell session, and
-later tunnel operations still add no asset session or platform login. Clear
-the Web cache first when measuring tunnel-only platform-login behavior.
+Once a tunnel owner exists, its operations normally reuse the owner's in-memory
+API session; the disk authentication cache is not involved in owner reuse. If
+JumpServer rejects that session (401 or an explicit authentication 403), the
+owner first renews the Bearer token with the in-memory refresh credentials
+handed over at owner creation (a bounded API login, using automatic TOTP when
+an OTP secret is configured; it does not repeat the form login/cookie). If
+automatic renewal fails, the CLI fallback runs a normal `Login`
+(non-interactive for `ssh-pipe`): Open-based commands do this after the
+pre-start Open fails and then retry Open once, while `forward up`/`tunnel up`
+check the owner's internal pending-refresh diagnostic and do it proactively
+before continuing without an Open retry. The fresh session is verified with
+one lightweight `ListAssets(limit=1)` GET and handed to the existing owner
+over the owner-only local control endpoint; the owner and forward mappings
+are preserved. Automatic
+renewal or re-login adds a platform login to JumpServer audit records. A warm
+Web cache can also prevent a new platform login when creating a tunnel owner.
+Owner creation still establishes its asset shell session, and reused
+operations without session expiry/recovery add no asset session or platform
+login. Clear the Web cache first when measuring tunnel-only platform-login
+behavior.
 
 State is stored separately from `config.yaml` under `$XDG_CACHE_HOME/jms/auth`,
 or the platform user cache directory followed by `jms/auth` when that variable
@@ -678,7 +700,9 @@ exits 1.
 appear before the target (rsync's remote command may contain its own flags).
 The bridge creates a tunnel owner first if none exists, without an interactive
 MFA prompt, so a configured OTP secret is used automatically and an
-interactive-MFA-only server fails cleanly.
+interactive-MFA-only server fails cleanly. If an existing owner needs a
+session refresh after automatic renewal fails, that fallback Login is also
+non-interactive and never reads stdin.
 
 ```bash
 # Preferred when tunnel prerequisites are met (default alias):
@@ -707,8 +731,10 @@ jms tunnel down [--all] [target] [--account ALIAS] [--protocol PROTO]
 `tunnel up` establishes (or reuses) a persistent tunnel for one SSH asset.
 The local owner holds one authenticated KoKo SSH connection and one JumpServer
 API session; `exec --via tunnel`, `login --via tunnel`, `sftp --via tunnel`
-and `ssh-pipe --via tunnel` borrow that connection instead of logging in
-again.
+and `ssh-pipe --via tunnel` normally borrow that connection instead of logging
+in again. If JumpServer rejects the session, the owner first renews it with
+in-memory credentials; if renewal fails, a later owner-reusing command logs in
+once and hands the fresh session to the same owner in place (see below).
 
 **Prefer tunnel mode for `exec`, `login`, `sftp`, and `ssh-pipe` when the
 server and build/helper prerequisites below are met.** If either server
@@ -747,13 +773,261 @@ replay an already-started command, PTY session, transfer, or rsync stream.
 | `--idle-timeout DURATION` | `30m` | Retire the owner after this much idle time; `0` means never |
 | `--json` | off | Emit status as JSON |
 
+**Architecture, trust boundaries and auth recovery**
+
+The SSH tunnel path and the JumpServer Web/API authentication path are
+independent. `tunnel status` exposes only tunnel-owned state: `state` is
+limited to `ready`, `degraded` and `shutting_down`, and status has no `auth`
+field. A Web-session expiry is not tunnel expiry: the owner keeps its SSH
+link, existing streams, forward listeners and mappings alive, records a
+recoverable pending-refresh diagnostic internally, and reports authentication
+failure only as an operation error. A later owner-reusing command can hand
+over a fresh session. The local CLI/owner `protocol_version` remains `2`
+(the backwards-compatible `RenewSession` request is used only with a
+same-build owner), and helper RPC stays `3`.
+
+Credentials and refresh credentials reach the owner only over the inherited
+stdin private pipe at owner creation (`stdin handoff`) and the owner-only
+local control endpoint during `RenewSession`. The owner never reads config,
+keyring or the Web authentication cache. Started operations are never
+replayed. The Chinese implementation notes carry matching diagrams in
+[docs/go-tunnel.md](docs/go-tunnel.md).
+
+Component and trust-boundary view:
+
+```mermaid
+flowchart LR
+  subgraph WS["Workstation (current OS user)"]
+    subgraph CLI["CLI process"]
+      CMD["CLI commands<br/>exec / login / sftp / ssh-pipe<br/>forward up / status / down<br/>tunnel up / status / down"]
+      LOGIN["Foreground Login<br/>first owner creation or fallback refresh"]
+      CFG[("config.yaml + keyring")]
+      AC[("Web auth cache<br/>jms/auth (CLI login only)")]
+      CMD --> LOGIN
+      CFG --> LOGIN
+      LOGIN <--> AC
+    end
+    subgraph CTRL["owner-only local control endpoint<br/>Unix socket / Windows named pipe"]
+      REQ["open / status / down / forward / renew<br/>RenewSession session handoff"]
+    end
+    subgraph OWNER["Local tunnel owner daemon"]
+      SLOT[("In-memory session slot<br/>Bearer / cookie / CSRF<br/>+ memory-only username / password / OTP secret")]
+      ENTRY["Control entry<br/>same-build / target check"]
+      REVAL["RevalidateAsset before each operation<br/>CreateConnectionToken on link build/rebuild"]
+      RENEW["Bounded API login renewal<br/>retry original REST once"]
+      IDLE["idle / pending open / down"]
+      FWD["Forward manager"]
+      LINK["One reused KoKo SSH transport<br/>port 2222, one one-time token"]
+      ENTRY --> REVAL
+      ENTRY --> IDLE
+      ENTRY --> FWD
+      ENTRY --> SLOT
+      SLOT --> REVAL
+      REVAL --> RENEW
+      RENEW --> SLOT
+      REVAL --> LINK
+      FWD --> SLOT
+      FWD --> LINK
+    end
+    LISTEN["Explicit local TCP forward listeners<br/>created only by forward up, default loopback"]
+    NOSRC["Owner never reads or writes<br/>config / keyring / Web auth cache"]
+  end
+  subgraph ASSET["Asset side"]
+    HELPER["jms serve helper<br/>asset loopback + helper RPC 3<br/>exec / pty / stdio / sftp / tcp"]
+    TARGET["Asset-side target service"]
+  end
+  API["JumpServer REST API<br/>auth / assets / connection-token"]
+  CMD -->|"stdin handoff: inherited stdin private pipe only<br/>SessionState + memory-only refresh credentials"| SLOT
+  CMD -->|"local control open / status / down / forward / renew"| REQ
+  LOGIN -->|"owner-only local endpoint only<br/>new SessionState + memory-only refresh credentials"| REQ
+  REQ --> ENTRY
+  LOGIN -->|"HTTPS (CLI login)"| API
+  REVAL -->|"HTTPS (in-memory credentials refresh bearer)"| API
+  LINK -->|"SSH 2222 / direct-tcpip"| HELPER
+  HELPER -->|"target connection / operation"| TARGET
+  LISTEN -->|"accepted local TCP connections"| FWD
+  FWD -->|"helper RPC tcp (no CLI present)"| HELPER
+  ENTRY -.-> NOSRC
+  LINK -.->|"started commands/transfers never replayed<br/>SSH link and existing streams unaffected by renewal"| NOREPLAY["Never replayed / unaffected"]
+```
+
+Owner creation, automatic renewal, fallback session handoff and the forward
+data path:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor User as User
+    participant CLI as CLI command
+    participant Store as CLI-side credentials<br/>config / keyring / Web auth cache
+    participant API as JumpServer REST API
+    participant Owner as Local tunnel owner
+    participant Ctrl as Owner-only local endpoint
+    participant SSH as Reused KoKo SSH 2222
+    participant Helper as Asset-side jms serve (RPC 3)
+    participant App as Local application
+    participant Target as Asset-side target service
+
+    rect rgb(235, 245, 255)
+    Note over CLI,Helper: A. Create owner: foreground login once + stdin handoff
+    User->>CLI: tunnel up or first --via tunnel command
+    CLI->>Store: read config/keyring and try Web auth cache (CLI only)
+    CLI->>API: Login (MFA/TOTP as needed, warm cache may avoid it)
+    API-->>CLI: Bearer + cookie / CSRF
+    CLI->>Owner: start daemon and send SessionState over inherited stdin private pipe<br/>Bearer / cookie / CSRF + memory-only refresh credentials
+    Owner->>Owner: verify own compiled build, store in-memory session slot, discard handoff copy
+    Owner->>API: RevalidateAsset and CreateConnectionToken
+    Owner->>SSH: open one reused SSH transport with one one-time token
+    SSH->>Helper: start jms serve in a no-PTY login shell, verify announcement then send token
+    Helper-->>Owner: ready (build, RPC 3, capabilities)
+    end
+
+    rect rgb(240, 255, 240)
+    Note over CLI,Helper: B. Reuse exec --via tunnel: pre-start Open check and automatic renewal
+    CLI->>Ctrl: open (pre-start validation only)
+    Ctrl->>Owner: verify same build and target, then dispatch
+    Owner->>API: RevalidateAsset (authenticated GET)
+    API-->>Owner: 401 or explicit auth 403
+    Owner->>API: bounded API login with memory-only username/password/OTP secret<br/>automatic TOTP, no form login/cookie
+    API-->>Owner: fresh Bearer
+    Owner->>API: retry the original REST request once
+    API-->>Owner: 200, permissions still valid
+    Owner->>SSH: reuse the existing SSH link (no owner recreation)
+    SSH->>Helper: helper RPC for this operation
+    Helper-->>Owner: result / data
+    Owner-->>CLI: result / exit status
+    Note over CLI,Helper: Started commands, PTYs, transfers and rsync streams are never replayed
+    end
+
+    rect rgb(255, 245, 235)
+    Note over CLI,Owner: C1. Open-based commands (exec / login / sftp / ssh-pipe --via tunnel): Open fails before start, CLI refreshes, Open is retried once
+    CLI->>Ctrl: open (pre-start validation only)
+    Ctrl->>Owner: dispatch
+    Owner->>API: RevalidateAsset or CreateConnectionToken
+    API-->>Owner: 401 or explicit auth 403
+    Owner->>API: bounded renewal with memory-only credentials
+    API-->>Owner: renewal fails (for example interactive MFA required without OTP, or password changed)
+    Note over Owner: Owner records a pending-refresh diagnostic internally (not shown in tunnel status)<br/>Web-session expiry is not tunnel expiry, SSH link, existing streams and forward mappings stay up
+    Owner-->>Ctrl: ErrAuthExpired (this Open started no operation)
+    Ctrl-->>CLI: authentication failure
+    alt Interactive command (exec / login / sftp)
+        CLI->>User: normal Login, terminal MFA prompt allowed
+        User-->>CLI: credentials / MFA input
+    else ssh-pipe --via tunnel
+        Note over CLI: Non-interactive Login only (OTP or cache), never reads stdin
+    end
+    CLI->>API: tunnelRenewState: lightweight authenticated GET ListAssets(limit=1) to verify the fresh session
+    API-->>CLI: verification succeeds (stale warm-cache Bearer triggers normal bounded recovery here)
+    CLI->>Ctrl: RenewSession with new SessionState + memory-only refresh credentials
+    Ctrl->>Owner: verify same build, then dispatch
+    Owner->>Owner: validate and atomically replace the in-memory session slot
+    Owner-->>CLI: renewal accepted, internal pending-refresh diagnostic cleared
+    Note over Owner,CLI: No owner recreation, no forward mapping loss, existing streams and started operations are never replayed
+    CLI->>Ctrl: retry only the pre-start Open validation once
+    Ctrl->>Owner: open
+    Owner->>API: RevalidateAsset and create a connection token if needed
+    API-->>Owner: success
+    Owner-->>CLI: Open accepted, start this new operation
+    end
+
+    rect rgb(255, 248, 235)
+    Note over CLI,Owner: C2. forward up / tunnel up (no Open): proactively refresh a pending diagnostic, then continue
+    CLI->>Ctrl: reuse owner and check internal pending-refresh diagnostic (not user-facing tunnel status)
+    Ctrl-->>CLI: pending-refresh diagnostic state (present or absent)
+    opt pending-refresh diagnostic present
+        CLI->>User: normal Login, terminal MFA prompt allowed
+        User-->>CLI: credentials / MFA input
+        CLI->>API: tunnelRenewState: lightweight authenticated GET ListAssets(limit=1) to verify the fresh session
+        API-->>CLI: verification succeeds (stale warm-cache Bearer triggers normal bounded recovery here)
+        CLI->>Ctrl: RenewSession with new SessionState + memory-only refresh credentials
+        Ctrl->>Owner: verify same build, then dispatch
+        Owner->>Owner: validate and atomically replace the in-memory session slot
+        Owner-->>CLI: renewal accepted, internal pending-refresh diagnostic cleared
+    end
+    Note over CLI: If no pending diagnostic, continue directly without Login
+    Note over Owner,CLI: No owner recreation, no forward mapping loss, existing streams unaffected
+    CLI->>Ctrl: continue forward up (add mappings) or tunnel up (read and return status)
+    Ctrl-->>CLI: mapping added or status returned, no Open call and no Open retry
+    end
+
+    rect rgb(245, 245, 245)
+    Note over App,Target: D. Forward data path (no CLI present)
+    App->>Owner: TCP connection to explicit owner-held forward listener
+    Owner->>API: RevalidateAsset, auto-renew and retry once on 401/403
+    Note over Owner: If renewal still fails, only this new connection closes with an authentication error, listener and mappings remain
+    Owner->>SSH: reuse the existing SSH transport
+    SSH->>Helper: helper RPC tcp over direct-tcpip
+    Helper->>Target: real TCP connection with explicit EOF frames
+    Helper-->>Owner: data stream
+    Owner-->>App: data stream
+    end
+```
+
+Forward data path with no CLI in the data plane:
+
+```mermaid
+flowchart LR
+  APP["Local application"] -->|"TCP connect"| LISTEN["Explicit owner-held local TCP listener<br/>default 127.0.0.1; created only by forward up"]
+  LISTEN --> FWD["Owner forward manager<br/>(no CLI in the data path)"]
+  FWD --> REVAL["RevalidateAsset<br/>auto-renew and retry once on 401 / auth 403"]
+  REVAL -->|"authorized or renewed"| RPC["helper RPC tcp over the reused KoKo SSH transport"]
+  RPC --> HELPER["Asset-side jms serve helper"]
+  HELPER -->|"real TCP socket + explicit EOF frames"| TARGET["Asset-side target service"]
+  REVAL -.->|"renewal still fails"| FAIL["Only this new connection closes with an authentication error<br/>listener and forward mappings remain; existing streams unaffected"]
+  FWD -.->|"no CLI in the data path"| NOCTL["status / down never trigger refresh"]
+```
+
 **Lifecycle and security**
 
-- **One foreground login**: creating an owner performs the normal login/MFA
-  flow once in the foreground. The owner receives the authenticated API
-  session in memory over a private inherited stdin pipe; passwords and tokens
-  are never written to disk, argv or environment variables. Reused operations
-  never call the login API again.
+- **One foreground login; in-memory session renewal**: creating an owner
+  performs the normal login/MFA flow once in the foreground. The owner
+  receives the authenticated API session and the current server's in-memory
+  refresh credentials (username, password and optional OTP secret) over a
+  private inherited stdin pipe; credentials and tokens are never persisted or
+  written to argv, environment variables, status or logs. The owner does not
+  read config/keyring or read/write the Web authentication cache. Reused
+  operations normally do not call the login API; see the next bullet for
+  expiry recovery.
+- **Automatic renewal and session handoff**: before every operation the owner
+  revalidates the asset, and when building or rebuilding the SSH link it
+  creates a fresh connection token. If either REST call gets a 401 or an
+  explicit authentication 403, the owner uses its in-memory credentials for a
+  bounded API login (automatic TOTP when configured; no form login/cookie) and
+  retries that REST request once. SSH links and already-started operations
+  are unaffected; started commands are never replayed. If automatic renewal
+  fails (for example interactive MFA is required without an OTP secret, the
+  password changed, or no credentials were handed over), the owner records a
+  recoverable pending-refresh diagnostic internally (not exposed by
+  `tunnel status`) and returns an authentication error; this does not
+  invalidate the tunnel, the SSH link or existing streams. Recovery has two
+  paths:
+  - Commands that call `Open` (`exec`, `login`, `sftp` and `ssh-pipe` via
+    `--via tunnel`) see the authentication failure before the operation
+    starts, run a normal `Login` (interactive MFA is allowed for `exec`,
+    `login` and `sftp`; `ssh-pipe` remains non-interactive and never reads
+    stdin), hand the new session and refresh credentials to the same owner
+    through the owner-only local control endpoint, and retry only the
+    pre-start Open validation once.
+  - `forward up` and `tunnel up` do not call `Open`. When reusing an owner
+    they check its internal pending-refresh diagnostic directly; if it is
+    present they perform the same normal `Login` (interactive MFA is allowed)
+    and session handoff before adding mappings or returning status, with no
+    Open retry. If it is absent they continue without logging in.
+
+  The CLI `tunnelRenewState` helper first makes one lightweight authenticated
+  GET (`ListAssets` with `limit=1`) using the fresh login session. This
+  ensures a warm-cache Bearer that is not locally expired but already
+  rejected by JumpServer triggers the normal bounded recovery (including an
+  interactive MFA prompt for interactive commands) before the `SessionState`
+  is handed to the owner. The owner is not recreated, forward mappings are
+  preserved, and started commands are not replayed. A successful renewal via
+  `RenewSession` clears the internal pending-refresh diagnostic. The local
+  CLI/owner protocol stays `2` (the `RenewSession` control request is a
+  backwards-compatible addition, used only with a same-build owner), and
+  helper RPC stays `3`. Reusing an owner that already carries the internal
+  pending-refresh diagnostic may trigger this proactive check before any
+  command proceeds (including Open-based commands); the Open-failure path
+  above applies when the rejection surfaces during Open instead.
 - The owner daemon verifies its **own compiled build identity**
   (`version` + `revision`, from the binary itself) before restoring the
   session or binding its socket, and requires both the requested owner build
@@ -764,10 +1038,10 @@ replay an already-started command, PTY session, transfer, or rsync stream.
   account and protocol to still be listed in the asset's current
   `permed_accounts` / `permed_protocols`. Explicit `ResolveAsset` overrides
   are not treated as proof of permission. A removed account/protocol
-  permission is an identity change (`ErrIdentityChanged`) and does not mark
-  the session expired. If the server rejects the session (401/expiry), the
-  tunnel becomes `auth_expired`; it does not log in again, and you must
-  recreate the owner.
+  permission is an identity change (`ErrIdentityChanged`), not authentication
+  expiry. Authentication rejections are handled by the automatic renewal /
+  session handoff above; a renewal failure is reported as an operation error
+  and kept as an internal owner diagnostic, not a status field.
 - The owner's control plane uses only an owner-only local endpoint for the
   current OS user: a Unix domain socket on Linux/macOS, or a current-user-only
   named pipe on Windows with peer process SID verification. The control plane
@@ -779,7 +1053,9 @@ replay an already-started command, PTY session, transfer, or rsync stream.
   disables expiry (`idle_disabled: true`, `idle_timeout: "never"`). An accepted
   operation in setup (revalidation/link/process start) also blocks idle
   shutdown until setup completes, without counting as an active operation;
-  failed setup does not reset the idle timer.
+  failed setup does not reset the idle timer. An existing forward listener
+  keeps the owner alive even if the session temporarily awaits CLI refresh;
+  a later session handoff preserves those mappings.
 - `tunnel status` and `tunnel down` do not log in or create asset sessions.
   `tunnel down` interrupts the selected owner's active operations without
   replaying them. `tunnel down --all` stops only Go tunnel owners managed by
@@ -794,11 +1070,18 @@ replay an already-started command, PTY session, transfer, or rsync stream.
 
 `tunnel up --json` and `tunnel status --json` use the same object;
 `tunnel status --json` without a target returns an array of all live Go owners.
+They expose only tunnel-owned fields; there is no `auth` field in JSON and no
+`auth=...` in human output. An automatic-renewal failure is an internal owner
+diagnostic and an operation error, not a status field. For compatibility with
+older protocol-2 owners, the CLI normalizes a legacy internal
+`state=auth_expired` value to `state=degraded` in its display projection;
+authentication state is never displayed as tunnel state, and
+`tunnel status --json` still has no `auth` field.
 
 | Field | Meaning |
 |---|---|
 | `asset`, `server`, `account`, `protocol` | Bound target and protocol (`ssh`) |
-| `state`, `link`, `auth` | `ready`/`degraded`/`auth_expired`/`shutting_down`; link `up`/`down`; auth `valid`/`expired` |
+| `state`, `link` | `ready`/`degraded`/`shutting_down`; link `up`/`down` |
 | `daemon_version`, `daemon_revision` | Local owner build identity |
 | `helper_version`, `helper_revision` | Verified helper build identity |
 | `client_version`, `client_revision` | Querying CLI build identity |
@@ -813,10 +1096,13 @@ replay an already-started command, PTY session, transfer, or rsync stream.
 | `idle_timeout`, `idle_disabled`, `idle_for` | Idle policy and current idle time |
 | `capabilities` | Advertised helper capabilities (`exec`, `pty`, `stdio`, `sftp`, `tcp`) |
 
-Status never exposes tokens or cookies. Human output prints daemon
+Status never exposes tokens, cookies or credentials. Human output prints daemon
 `protocol=2` and helper `protocol=3`; JSON exposes `protocol_version` and
 `helper_protocol_version` separately. `tunnel status` (with or without a
-target) and `tunnel down` do not log in, open an asset session or reset idle.
+target) and `tunnel down` do not log in, trigger session renewal, open an
+asset session or reset idle. A renewal failure does not remove the owner or
+its mappings; the next owner-reusing operation can hand over a refreshed
+session in place.
 Human output also has an `operations:`
 line showing `pty(logins)`, `exec`, `sftp` and `stdio` cumulative counts
 since the current owner started. Counters increase when an operation starts;
@@ -854,8 +1140,17 @@ rejection, `--idle-timeout 0`, and clean `down`); TUN-12 re-ran the flow on
 ready-ordering fix in `93a46dc` was verified by stress/race tests without a
 live rerun. Later `1.1.0-dev` runs covered cumulative operation counters on
 `2f03fb3` (TUN-13) and host-only `ssh-pipe` default-alias handling, direct and
-via tunnel, on `818e1a6` (TUN-14). See the checklist for evidence and NOT RUN
-items.
+via tunnel, on `818e1a6` (TUN-14). Session-expiry recovery (in-owner automatic
+renewal and CLI session handoff) was validated live as TUN-16 PASS on
+`1.2.0-dev-authfix` + revision
+`242fef808ac412688911e56267226f91cccbab19` (`vcs.modified=true`, uncommitted
+worktree): real 401 owner automatic renewal, CLI Login + `RenewSession`
+hot-swap, unchanged owner/helper PIDs, preserved forward mapping, status
+without `auth`, and legacy protocol-2 owner normalization. Natural 24-hour TTL
+expiry, interactive MFA without an OTP secret, `ssh-pipe --via tunnel` real
+401 fallback, `forward up`/`tunnel up` proactive refresh, forward data-plane
+401 auto-renewal, and active streams surviving expiry remain NOT RUN. See the
+checklist for evidence and scope.
 
 ### `jms forward`
 
@@ -894,7 +1189,16 @@ There is **no automatic reconnection or resume for an interrupted forwarded
 connection**: the existing stream closes, already-sent bytes are not replayed,
 and the client must reconnect. While the owner and mapping remain alive, a new
 local connection attempts a new helper TCP operation (and may re-establish a
-down asset link before starting it). If the owner exits, crashes or is stopped,
+down asset link before starting it). If the owner's API session is temporarily
+rejected, the owner, its listeners and mappings remain alive; it records a
+pending-refresh diagnostic internally and reports the failure on the operation
+that needed authentication. The owner can renew automatically and the next
+owner-reusing command can hand over a fresh session in place without losing
+mappings. `forward up` proactively checks that internal pending-refresh
+diagnostic when reusing the owner and, if present, runs normal `Login` +
+`RenewSession` before adding mappings; it does not call Open.
+`forward status` and `forward down` never trigger renewal. If the owner exits,
+crashes or is stopped,
 its mappings and listeners disappear; nothing restarts it, logs in again or
 restores mappings. Re-run `forward up` (which may require login/MFA) after
 checking `forward status`/`tunnel status`. Mappings are also not persisted
@@ -1000,9 +1304,12 @@ jms stat --timezone Asia/Shanghai --since '2026-12-27 10:00:00'
 tunnel creation always creates one asset shell session, while a platform login
 is recorded only when `Login` actually authenticates. A warm Web cache can
 therefore remove the owner-creation platform login; clear the cache before
-measuring tunnel-only behavior. Reused operations should add neither asset
-sessions nor platform logins. Use a fixed window around the operations you want
-to measure (see [TUNNEL_CHECKLIST.md](testdata/acceptance/TUNNEL_CHECKLIST.md)).
+measuring tunnel-only behavior. When no session expiry/recovery occurs, reused
+operations add neither asset sessions nor platform logins. Automatic renewal or
+the CLI session handoff after an authentication rejection adds one platform
+login to the audit window, but does not recreate the owner or add an asset
+session. Use a fixed window around the operations you want to measure (see
+[TUNNEL_CHECKLIST.md](testdata/acceptance/TUNNEL_CHECKLIST.md)).
 
 ## Go library
 
@@ -1197,10 +1504,14 @@ or silence them. See the package documentation
   `--stdin-window` on a real KoKo tunnel with a throttled real rsync consumer;
   real NFS and the 68 GiB/152k-file full tree remain NOT RUN. Not live-tested:
   cross-server relay through tunnels,
-  Linux **local** CLI/desktop terminal behavior, real 401/session-expiry
-  transitions, **rejection after a live permission revocation**, natural
-  30-minute idle expiry, or `down --all` with live Python owners. Local tests
-  cover those code paths but are regression only; see
+  Linux **local** CLI/desktop terminal behavior, TUN-16's remaining
+  session-expiry sub-items (natural 24-hour TTL expiry, interactive MFA
+  without an OTP secret, `ssh-pipe --via tunnel` real 401 fallback,
+  `forward up`/`tunnel up` proactive refresh, forward data-plane 401
+  auto-renewal, active streams surviving expiry), **rejection after a live
+  permission revocation**, natural 30-minute idle expiry, or `down --all`
+  with live Python owners. Local tests cover those code paths but are
+  regression only; see
   [TUNNEL_CHECKLIST.md](testdata/acceptance/TUNNEL_CHECKLIST.md).
 - **Tunnel SFTP**: the helper runs the asset's trusted system `sftp-server`
   (fixed absolute candidates) or the absolute `--sftp-server` override and

@@ -66,7 +66,12 @@ Tunnel/stat 的本地自动化覆盖在 `internal/tunnel/{rpc,helper,runtime}`�
 issue 1 都不算 Windows 验收。它们都是协议/生命周期回归，**不是真机验收证据**；当前 `e2e/` 没有
 tunnel/stat live 测试。Tunnel 安全回归还包括 `internal/jumpserver/revalidate_test.go`
 （实时权限列表通过/撤销/空列表回退，`ResolveAsset` override 非证明）和
-`internal/tunnel/runtime/daemon_identity_test.go`（daemon 自身编译构建/协议不匹配时拒绝）。
+`internal/tunnel/runtime/daemon_identity_test.go`（daemon 自身编译构建/协议不匹配时拒绝）；
+另有 `internal/jumpserver/handoff_test.go`、runtime/CLI 回归覆盖内存续期凭据交接与脱敏、
+401/明确认证 403 自动续期并重试原 REST 一次、续期失败返回认证错误并记录内部待刷新诊断
+（不进入 status）且不阻塞 SSH link/已有流、下一次复用操作经 `RenewSession` 热替换会话后
+继续且不重建 owner/不丢 forward 映射、`ssh-pipe` 不交互、不重放已开始操作、`status`/`down`
+不触发刷新。
 
 CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在 `main` 推送、Pull
 Request 和手动触发时运行，矩阵为 `ubuntu-latest` 与 `macos-15-intel`。使用
@@ -98,8 +103,11 @@ setup 后测量，写明未运行项。
 - 根包 `github.com/GCS-ZHN/jms-cli`（package `jms`）的导出符号及行为；
 - CLI 命令、参数、退出码、stdout/stderr 语义与目标语法；
 - `tunnel up|status|down`、`serve`、`--via tunnel`（仅 `tunnel`）、`jms stat` 的参数/窗口/
-  退出码/输出 schema；tunnel status JSON 字段、`protocol_version`（本地=1）与
-  `helper_protocol_version`（RPC=2）、构建身份/能力检查及不接管/不重放语义；
+  退出码/输出 schema；tunnel status JSON 字段、`protocol_version`（本地=2，含向后兼容的
+  `RenewSession` 请求，仅同构建 owner 使用）与 `helper_protocol_version`（RPC=3）、构建
+  身份/能力检查及不接管/不重放语义；`state` 仅 `ready`/`degraded`/`shutting_down`，状态
+  只展示隧道自身信息（不含 `auth` 字段，人类输出无 `auth=...`；认证续期失败仅作 owner
+  内部待刷新诊断与操作错误原因）；
 - 配置路径、v1/v2 YAML 结构、凭据后端选择、迁移与安全删除行为；
 - SFTP/ssh-pipe 传输语义及 `auto` 后端的回退/不重试边界。
 
@@ -138,12 +146,23 @@ setup 后测量，写明未运行项。
 - 是否包含凭据、真实主机信息、日志泄密或未脱敏输出；
 - 测试是否真实、稳定、可重复；是否误把 skip/fake 当作真实验收；
 - 涉及 tunnel 时：构建身份/RPC 协议/能力是否在发 token 前校验、会话是否只经私有管道交接且
-  不重新登录、操作是否不重放、取消/down/helper 死亡是否清理进程组与本地控制端点、本地控制是否
+  续期凭据仅存内存且不落盘/不进 argv/env/status/日志、owner 是否不读配置/钥匙串/Web 缓存、
+  401/明确认证 403 是否用内存凭据有界续期并只重试原 REST 一次、续期失败后是否经
+  owner-only 本地控制端点 `RenewSession` 热替换而不重建 owner/不丢 forward 映射、
+  Open 型命令是否仅在操作开始前失败后重试 Open 一次、`forward up`/`tunnel up` 是否主动
+  检查内部待刷新诊断后刷新并继续（不调用/不重试 Open）、CLI `tunnelRenewState` 是否先以
+  `ListAssets(limit=1)` 轻量已认证 GET 验证新会话、交互命令可 MFA 而 `ssh-pipe` 不读
+  stdin、操作是否不重放、取消/down/helper 死亡是否清理
+  进程组与本地控制端点、本地控制是否
   仅 owner-only 本地端点（Unix socket 或当前用户 ACL 命名管道+对端 SID，且无本地 TCP）、
   Windows readiness 是否只传非秘密管道名并校验 PID、状态是否不含 token/cookie、helper 是否只绑定 loopback 且不转发
   任意环境变量/不查 `PATH`、daemon 是否以自身编译构建核对请求的 owner/helper 构建与 RPC
   协议、每次操作前是否按实时 `permed_accounts`/`permed_protocols` 校验账号/协议且把权限
-  撤销映射为身份变更而非认证过期、正在 setup 的 open 是否阻止 idle 抢跑且失败不重置 idle；
+  撤销映射为身份变更而非认证过期、`state`/`link` 投影（status 只展示隧道自身状态，不含
+  `auth` 字段）与续期失败后的内部待刷新/恢复语义是否正确（不是 tunnel 过期、不阻塞已有流、
+  有 forward listener 时不因 idle 退出）、旧 protocol-2 owner 遗留 `state=auth_expired` 是否
+  在展示层归一化为 `state=degraded`、
+  正在 setup 的 open 是否阻止 idle 抢跑且失败不重置 idle；
   涉及 `stat` 时：窗口/退出码、登录前捕获上界、分页不完整是否报错而非 0、脱敏白名单与未知
   状态是否保留、人类输出是否替换服务端标签控制字符；
 - 是否更新了文档、验收记录、许可证/依赖说明（如适用）；
@@ -192,11 +211,16 @@ git push origin v1.0.1
   并附最小化、脱敏的复现信息。
 - 处理依赖、工作流或发布凭据时遵循最小权限；不提交 `bin/`、`dist/`、
   `config.yaml`、`.env`、覆盖率产物或任何真实凭据。
-- Tunnel 的已认证 API 会话只经继承 stdin 私有管道交给本地 owner，不落盘、不进 argv/env/
-  日志；helper 私有 token 不进入状态/日志/错误；本地控制不使用 TCP，helper 只绑定 loopback。
+- Tunnel 的已认证 API 会话与当前服务器内存续期凭据（username/password/OTP secret）只经
+  继承 stdin 私有管道交给本地 owner（仅存内存），不落盘、不进 argv/env/status/日志；owner
+  可持有内存凭据做有界 API 登录刷新 bearer，但不读配置/钥匙串/Web 缓存，也不持久化。
+  自动续期失败后 CLI 重新 `Login` 得到的新会话与凭据只经 owner-only 本地控制端点
+  `RenewSession` 热替换，不重建 owner、不丢 forward 映射、不重放已开始操作；helper 私有
+  token 不进入状态/日志/错误；本地控制不使用 TCP，helper 只绑定 loopback。
   daemon 不信任父进程传入的构建身份，而以自身编译的 `Version`+`Revision` 核对请求的
   owner/helper 构建和 RPC 协议；每次操作前用已认证 GET 重新校验实时资产权限，权限撤销按
-  `ErrIdentityChanged` 处理而非锁存认证过期。
+  `ErrIdentityChanged` 处理而非认证过期；401/明确认证 403 走自动续期/CLI 刷新路径，
+  `status`/`down` 不触发刷新。
   真机验收使用用户真实配置时不复制凭据或主机身份到记录；临时 helper 路径/临时 PATH 安装
   只是测试产物，验证前确认不存在、验证后清理；不自动上传 helper 或修改服务端配置。
 

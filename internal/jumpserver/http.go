@@ -326,10 +326,12 @@ func (s *session) apiCall(ctx context.Context, method, path string, query url.Va
 				Err:        err,
 			}
 		}
-		if apiAuthRejected(resp) && attempt == 0 &&
-			s.autoRefresh && auth.bearer != "" {
+		if apiAuthRejected(resp) && attempt == 0 && s.autoRefresh {
 			// Only an explicit server authentication rejection is recoverable.
 			// Transport failures and ambiguous responses never arrive here.
+			// Recovery is also attempted when this request raced another
+			// goroutine's refresh and saw an empty Bearer: recoverBearer waits
+			// on authMu and adopts the replacement when one is installed.
 			if err := s.recoverBearer(ctx, auth.bearer); err != nil {
 				return nil, resp.status, err
 			}
@@ -399,9 +401,10 @@ func (s *session) decodeAPICall(method, path string, resp *rawResponse) (any, in
 	case resp.status < 200 || resp.status >= 300:
 		snippet := s.redactor.snippet(resp.body, snippetLimit)
 		return nil, resp.status, &APIError{
-			Method:     method,
-			Path:       path,
-			StatusCode: resp.status,
+			Method:       method,
+			Path:         path,
+			StatusCode:   resp.status,
+			AuthRejected: apiAuthRejected(resp),
 			Message: fmt.Sprintf(
 				"API %s %s failed (HTTP %d): %s",
 				method, path, resp.status, snippet,

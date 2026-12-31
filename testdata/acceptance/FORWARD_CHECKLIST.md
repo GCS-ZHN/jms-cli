@@ -10,6 +10,30 @@ Independent real-environment acceptance for issue 14:
 Status: **PARTIAL — 7 PASS, 2 PARTIAL, 1 NOT RUN**. Local fake-CLI/fake-KoKo
 tests are protocol regression only and do not satisfy these rows.
 
+Current session-recovery contract (TUNNEL_CHECKLIST TUN-16 PASS for core owner
+renewal/CLI handoff and mapping preservation; forward data-plane 401
+auto-renewal and `forward up`/`tunnel up` proactive refresh live paths remain
+NOT RUN):
+while a forward listener exists, the owner stays alive even when its session
+needs a CLI refresh; tunnel status exposes only tunnel-owned state and has no
+`auth` field or `auth=...` output. A failed automatic renewal returns an
+authentication error for the new local connection only; existing streams,
+listeners and mappings stay up. `forward up` does not call Open: when reusing
+an owner it checks the internal pending-refresh diagnostic and, if present,
+runs a normal Login (interactive MFA allowed), verifies the fresh session with
+a lightweight authenticated `ListAssets(limit=1)` GET, and sends the new
+session to the same owner via `RenewSession` before adding mappings (no Open
+retry). `tunnel up` follows the same proactive refresh path; `forward
+status`/`down` and `tunnel status`/`down` never trigger refresh or show an
+`auth` field. Automatic renewal or fallback re-login adds a platform login to
+the audit window; the FWD-2 zero-login observation was measured without
+expiry/recovery and remains valid for that condition. TUN-16's real run
+removed the owner's refresh credentials, refreshed via CLI Login +
+`RenewSession`, and preserved the existing forward mapping `f1` (port 3080)
+while owner/helper PIDs stayed unchanged; it did not exercise a forward
+data-plane connection receiving a 401 or the `forward up`/`tunnel up`
+proactive refresh path, so those remain NOT RUN.
+
 Use only authorized assets and dedicated test TCP services. Do not point
 forwarded connections at unrelated production services. Use explicit unique
 local ports and remove the test mappings and owner afterwards.
@@ -87,7 +111,10 @@ local ports and remove the test mappings and owner afterwards.
   contained no payload, token or cookie.
 - [ ] **FWD-9 authorization changes — NOT RUN**: no production account or
   permission was changed. Offline tests cover live revalidation/revocation
-  and auth-expired behavior, but this row is not a real-environment PASS.
+  and session-renewal/recovery logic, and TUNNEL_CHECKLIST TUN-16 PASS
+  validates core owner renewal/CLI handoff plus preservation of an existing
+  forward mapping through session refresh; it did not live-test forward
+  data-plane per-connection 401 auto-renewal, so FWD-9 remains NOT RUN.
 - [x] **FWD-10 lifecycle limit — PASS**: stopping the owner removed its
   mapping and listener; `tunnel status --json` remained empty, with no
   automatic login, recreation or mapping restore. A later acceptance owner
@@ -101,9 +128,11 @@ remote test directory/files and local acceptance binaries were removed after
 this run. No passwords, OTPs, tokens, cookies or real configuration files are
 recorded here. HTTP and purpose-built raw TCP services were used; a real
 PostgreSQL/MySQL client was not. Still NOT RUN beyond the rows above:
-third-party-host target reachability, session-expiry/permission-revocation
-live paths, SIGINT/SIGKILL foreground variants, and another-machine access to
-a non-loopback listener.
+third-party-host target reachability, the permission-revocation live path,
+forward data-plane 401 auto-renewal, `forward up`/`tunnel up` proactive
+refresh live paths, SIGINT/SIGKILL foreground variants, and another-machine
+access to a non-loopback listener. TUNNEL_CHECKLIST TUN-16 covers core owner
+session recovery and mapping preservation only; FWD-9 remains NOT RUN.
 
 Local regression coverage lives in `internal/tunnel/runtime/forward_test.go`,
 `internal/tunnel/runtime/ssh_e2e_test.go` (fake KoKo),

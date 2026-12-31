@@ -3,6 +3,7 @@ package jumpserver
 import (
 	"errors"
 	"fmt"
+	"net/http"
 )
 
 // Sentinel errors for classification with errors.Is. Concrete error types
@@ -100,10 +101,52 @@ type APIError struct {
 	// StatusCode is the HTTP status of the failed response; 0 when no
 	// response was received.
 	StatusCode int
+	// AuthRejected reports an explicit authentication rejection that kept its
+	// non-401 HTTP status, for example a 403 with a recognized token-expiry
+	// authentication code. A 401 is reported as *AuthError instead.
+	AuthRejected bool
 	// Message is the complete, secret-free error text.
 	Message string
 	// Err is the wrapped cause, if any (e.g. the transport or JSON error).
 	Err error
+}
+
+// IsAuthenticationRejection reports whether err represents an authentication
+// rejection or a session that can no longer renew itself. It covers
+// *AuthError, *MFARequiredError, API errors with status 401 or a recognized
+// 403 authentication code, and ErrSessionCookieRefresh (a restored session
+// with no refresh credentials). Callers such as the tunnel owner use it to
+// decide whether renewing credentials may recover the request; it never
+// classifies permission, transport or context errors as authentication
+// rejections.
+func IsAuthenticationRejection(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrSessionCookieRefresh) {
+		return true
+	}
+	var mfaErr *MFARequiredError
+	if errors.As(err, &mfaErr) {
+		return true
+	}
+	var authErr *AuthError
+	if errors.As(err, &authErr) {
+		// A zero status means the login flow failed before a server rejection
+		// was observed (transport/context failure, encoding, or a local TOTP
+		// configuration error). Those are not authentication rejections that
+		// a fresh login can repair.
+		return authErr.StatusCode != 0
+	}
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.StatusCode == http.StatusUnauthorized ||
+			(apiErr.StatusCode == http.StatusForbidden && apiErr.AuthRejected)
+	}
+	if errors.Is(err, ErrAuth) {
+		return true
+	}
+	return false
 }
 
 // Error implements error.

@@ -81,6 +81,15 @@ jms exec -t 120 --account root -- web-01@prod 'systemctl is-active nginx'
 - If no compatible owner exists, `--via tunnel` logs in and creates one, which
   may require a foreground MFA prompt. The helper must provide the `exec`
   capability. See [tunnels](tunnel.md).
+- If an existing owner's automatic session renewal fails, Open-based commands
+  (`exec`/`login`/`sftp`/`ssh-pipe --via tunnel`) run a normal Login after the
+  pre-start Open fails (interactive commands may prompt MFA on a TTY;
+  `ssh-pipe` never reads stdin), verify it with one lightweight authenticated
+  `ListAssets(limit=1)` GET, hand it to the same owner via `RenewSession`, and
+  retry Open once. `forward up`/`tunnel up` do not call Open; they check the
+  owner's internal pending-refresh diagnostic on reuse and refresh in place
+  before continuing. The owner is not recreated and forward mappings are
+  preserved. Tunnel status remains tunnel-only and has no `auth` field.
 - Timeout/cancellation applies to that operation only; the operation is never
   replayed.
 - Output and remote exit semantics match SSH: separate streams and remote
@@ -213,5 +222,8 @@ jms stat --timezone Asia/Shanghai --since '2026-12-27 10:00:00'
 `stat` is a measurement tool, not proof of general tunnel behavior. Creating a
 tunnel owner always adds one asset shell session; it adds a platform login
 only when authentication is actually required (a warm Web cache may avoid it).
-Reused operations should add neither. To measure reuse, create the owner
-first, then run `stat` over a fixed window around later operations.
+When no session expiry/recovery occurs, reused operations add neither asset
+sessions nor platform logins; automatic renewal or the CLI session handoff
+adds one platform login but does not recreate the owner or add an asset
+session. To measure reuse, create the owner first, then run `stat` over a fixed
+window around later operations.

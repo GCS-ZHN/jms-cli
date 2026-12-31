@@ -94,12 +94,26 @@ internally. Agent-relevant behavior:
   A valid Web authentication cache can satisfy later logins without an MFA
   prompt; see [Authentication cache](#authentication-cache).
   `jms ssh-pipe` never prompts. It needs a non-interactive auth path: a
-  configured OTP secret or a valid Web authentication cache (or, for
-  `ssh-pipe --via tunnel`, an already-created compatible owner).
-- A `401`/expired session is an authentication failure. A tunnel whose session
-  expired reports `auth_expired` and must be recreated; it does not log in
-  again. Removed account/protocol permissions are reported as an identity
-  change, not as an expired login.
+  configured OTP secret or a valid Web authentication cache (for
+  `ssh-pipe --via tunnel`, an already-created compatible owner whose session
+  is valid or can renew automatically also works).
+- A `401`/expired session is an authentication failure. For a tunnel owner,
+  the owner first renews automatically with its in-memory refresh credentials
+  and retries the original REST request once. If renewal fails, it keeps a
+  recoverable pending-refresh diagnostic internally (never shown in
+  `tunnel status`, which has no `auth` field), reports an authentication error
+  on that operation, and keeps the SSH link, existing streams and forward
+  mappings. Open-based commands (`exec`/`login`/`sftp`/`ssh-pipe --via tunnel`)
+  run a normal Login after the pre-start Open fails (interactive commands may
+  prompt MFA on a TTY; `ssh-pipe` never reads stdin), hand the fresh session
+  to the same owner via `RenewSession`, and retry only the pre-start Open once.
+  `forward up`/`tunnel up` do not call Open: they check the owner's internal
+  pending-refresh diagnostic on reuse and, if present, refresh in place before
+  continuing. The CLI verifies the fresh Login session with one lightweight
+  authenticated `ListAssets(limit=1)` GET before `RenewSession`. Do not
+  recreate the owner just for this authentication failure. Removed
+  account/protocol
+  permissions are reported as an identity change, not as an expired login.
 - Never try to bypass MFA or feed stdin to an interactive prompt. If an agent
   environment cannot answer a prompt, hand the command to the user or use the
   non-interactive path where one exists.
@@ -124,8 +138,11 @@ jms cache clear [server]    # clear cached auth for all servers or one alias
 - Use an unfiltered clear when entries remain for a renamed alias or rotated
   credentials.
 - A tunnel owner's reused operations use the owner's in-memory API session and
-  do not touch the disk cache. Creating a new owner can use the Web cache, so
-  clear it before measuring tunnel-only platform logins.
+  do not touch the disk cache; automatic renewal also uses only in-memory
+  credentials. Creating a new owner (or the CLI fallback Login after automatic
+  renewal fails) can use the Web cache, so clear it before measuring
+  tunnel-only platform logins. Automatic renewal or fallback re-login adds a
+  platform login to audit records.
 - Only clear the cache when the user asks or when diagnosing stale
   authentication; do not clear it as a reflex or to hide an authentication
   error.

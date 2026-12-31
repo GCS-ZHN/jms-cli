@@ -23,9 +23,12 @@ var (
 	// for example because the endpoint is gone, the owner is shutting down or
 	// the connection was lost before the operation finished.
 	ErrUnavailable = errors.New("tunnel runtime: tunnel owner or operation unavailable")
-	// ErrAuthExpired reports that the daemon's restored session was rejected
-	// by JumpServer or that its credentials can no longer be used. The owner
-	// cannot log in again.
+	// ErrAuthExpired reports that the owner's restored session was rejected by
+	// JumpServer and its bounded automatic renewal did not recover it. The
+	// owner does not latch this condition: the next operation tries again, and
+	// a CLI may hot-swap a fresh in-memory session through RenewSession. The
+	// wire code "auth_expired" and this sentinel remain stable for
+	// compatibility.
 	ErrAuthExpired = errors.New("tunnel runtime: session authentication expired")
 	// ErrIdentityChanged reports that the asset resolved by the daemon no
 	// longer matches the identity bound when the owner was created.

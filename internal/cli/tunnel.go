@@ -127,9 +127,97 @@ func helperConfig(serveCommand, sftpServer string, required []string, stdinWindo
 	}
 }
 
-// findOrStartTunnel returns a live owner without logging in when one matches,
-// or logs in once and starts a new owner when none exists. A matching owner
-// with a different build is never taken over.
+// tunnelLogin performs the normal login for one tunnel command. Interactive
+// commands may prompt for MFA; commands whose stdin is protocol data must use
+// the non-interactive path, which can still use a configured TOTP secret or
+// the Web authentication cache.
+func tunnelLogin(ctx context.Context, deps Deps, server config.Server, interactive bool) (jumpserver.Session, error) {
+	if interactive {
+		return authenticate(ctx, deps, server, newPrompter(deps))
+	}
+	return deps.Login(ctx, server, jumpserver.LoginOptions{AuthObserver: authLog(server.Name)})
+}
+
+// tunnelRenewState logs in again for the bound server and returns a fresh
+// in-memory session state to hand to the existing owner. The owner validates
+// the state and swaps it in without restarting the SSH link or losing forward
+// mappings. The optional Web authentication cache may make this a cache hit.
+func tunnelRenewState(
+	ctx context.Context,
+	deps Deps,
+	configPath, serverAlias string,
+	interactive bool,
+) (jumpserver.SessionState, error) {
+	store, err := openStore(deps, configPath)
+	if err != nil {
+		return jumpserver.SessionState{}, fmt.Errorf("renew tunnel session: %w", err)
+	}
+	server, err := resolveServer(store, serverAlias)
+	if err != nil {
+		return jumpserver.SessionState{}, fmt.Errorf("renew tunnel session: %w", err)
+	}
+	session, err := tunnelLogin(ctx, deps, server, interactive)
+	if err != nil {
+		return jumpserver.SessionState{}, fmt.Errorf("renew tunnel session: %w", err)
+	}
+	// A warm Web cache may hand back a Bearer that JumpServer already
+	// rejected even though its local expiry time has not passed. Make one
+	// lightweight authenticated request through the freshly created session
+	// so its normal bounded recovery (including an interactive MFA prompt for
+	// interactive commands) runs before the state is handed to the owner.
+	if _, err := session.ListAssets(ctx, "", 1); err != nil {
+		return jumpserver.SessionState{}, fmt.Errorf("renew tunnel session: verify authenticated session: %w", err)
+	}
+	state, err := jumpserver.ExportSession(session)
+	if err != nil {
+		return jumpserver.SessionState{}, fmt.Errorf("renew tunnel session: hand off credentials: %w", err)
+	}
+	return state, nil
+}
+
+// installTunnelRenewal gives the runtime client the callback it uses when the
+// owner reports that its API session could not be renewed on its own. It is
+// only called for operations that have not started yet.
+func installTunnelRenewal(
+	client *runtime.Client,
+	deps Deps,
+	configPath, serverAlias string,
+	interactive bool,
+) {
+	client.RenewSessionState = func(ctx context.Context) (jumpserver.SessionState, error) {
+		return tunnelRenewState(ctx, deps, configPath, serverAlias, interactive)
+	}
+}
+
+// renewExpiredTunnelSession proactively refreshes an owner whose last API
+// request failed authentication. This keeps commands that do not call the API
+// themselves (forward up) from adding an unusable mapping; tunnel status and
+// down never call it.
+func renewExpiredTunnelSession(ctx context.Context, client *runtime.Client) error {
+	status, err := client.Status(ctx)
+	if err != nil || status.Auth != runtime.AuthExpired {
+		return nil
+	}
+	if client.RenewSessionState == nil {
+		return nil
+	}
+	state, err := client.RenewSessionState(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { state = jumpserver.SessionState{} }()
+	if err := client.RenewSession(ctx, state); err != nil {
+		return fmt.Errorf("renew tunnel session: %w", err)
+	}
+	return nil
+}
+
+// findOrStartTunnel returns a live owner without logging in when one matches
+// and its session is healthy, or logs in once and starts a new owner when none
+// exists. A matching owner with a different build is never taken over. If the
+// owner can no longer renew its API session, the command logs in and hands the
+// owner a fresh in-memory session before returning; the owner's SSH link and
+// forward mappings are preserved.
 func findOrStartTunnel(
 	ctx context.Context,
 	deps Deps,
@@ -158,6 +246,10 @@ func findOrStartTunnel(
 	}
 	client, err := manager.Find(ctx, query)
 	if err == nil {
+		installTunnelRenewal(client, deps, configPath, meta.Name, start.Interactive)
+		if err := renewExpiredTunnelSession(ctx, client); err != nil {
+			return nil, err
+		}
 		return client, nil
 	}
 	if !errors.Is(err, runtime.ErrNotFound) {
@@ -167,18 +259,15 @@ func findOrStartTunnel(
 		return nil, fmt.Errorf("find tunnel for %s: %w", targetSpec, err)
 	}
 
-	// No live owner: perform the normal foreground authentication. Only this
-	// creation path logs in; reused operations never call the login API.
+	// No live owner: perform the normal foreground authentication. Reused
+	// operations log in only when the owner cannot renew its API session
+	// automatically.
 	server, err := resolveServer(store, target.Server)
 	if err != nil {
 		return nil, err
 	}
 	var session jumpserver.Session
-	if start.Interactive {
-		session, err = authenticate(ctx, deps, server, newPrompter(deps))
-	} else {
-		session, err = deps.Login(ctx, server, jumpserver.LoginOptions{AuthObserver: authLog(server.Name)})
-	}
+	session, err = tunnelLogin(ctx, deps, server, start.Interactive)
 	if err != nil {
 		return nil, fmt.Errorf("authenticate to server %q: %w", server.Name, err)
 	}
@@ -211,9 +300,21 @@ func findOrStartTunnel(
 		DisableIdle:  start.DisableIdle,
 	}
 	client, err = manager.Start(ctx, req)
+	req.SessionState = jumpserver.SessionState{}
 	if err != nil {
-		return nil, fmt.Errorf("start tunnel for %s: %w", targetSpec, err)
+		if errors.Is(err, runtime.ErrAuthExpired) {
+			state, renewErr := tunnelRenewState(ctx, deps, configPath, server.Name, start.Interactive)
+			if renewErr == nil {
+				req.SessionState = state
+				client, err = manager.Start(ctx, req)
+				req.SessionState = jumpserver.SessionState{}
+			}
+		}
+		if err != nil {
+			return nil, fmt.Errorf("start tunnel for %s: %w", targetSpec, err)
+		}
 	}
+	installTunnelRenewal(client, deps, configPath, server.Name, start.Interactive)
 	return client, nil
 }
 
@@ -230,8 +331,10 @@ process and the asset helper) must be the same build. A mismatched build is
 reported and never silently reused.
 
 An owner holds one authenticated KoKo SSH connection and its JumpServer API
-session. Commands using --via tunnel borrow that connection without logging in
-again. The daemon revalidates the bound asset before each operation. The
+session. Commands using --via tunnel borrow that SSH connection. The owner
+revalidates the bound asset before each operation and renews an expired API
+session automatically when possible; otherwise the command logs in and hands
+the owner a fresh session before retrying only the pre-operation checks. The
 default idle timeout is 30m; active operations do not count as idle.`,
 	}
 	group.AddCommand(
@@ -443,7 +546,6 @@ type tunnelStatusView struct {
 	Protocol         string   `json:"protocol"`
 	State            string   `json:"state"`
 	Link             string   `json:"link"`
-	Auth             string   `json:"auth"`
 	DaemonVersion    string   `json:"daemon_version"`
 	DaemonRevision   string   `json:"daemon_revision,omitempty"`
 	HelperVersion    string   `json:"helper_version"`
@@ -473,10 +575,17 @@ type tunnelStatusView struct {
 
 func tunnelStatusFor(status runtime.Status) tunnelStatusView {
 	client := buildinfo.Current(buildVersion())
+	state := string(status.State)
+	// Old protocol-2 owners may still report the legacy auth_expired value.
+	// Tunnel status only exposes tunnel state; map that legacy value so a
+	// newer CLI never displays an authentication state as tunnel state.
+	if status.State == runtime.StateAuthExpired {
+		state = string(runtime.StateDegraded)
+	}
 	view := tunnelStatusView{
 		Asset: status.Target.AssetName, Server: status.Target.Server.Name,
 		Account: status.Target.Account, Protocol: status.Target.Protocol,
-		State: string(status.State), Link: string(status.Link), Auth: string(status.Auth),
+		State: state, Link: string(status.Link),
 		DaemonVersion: status.Daemon.Version, DaemonRevision: status.Daemon.Revision,
 		HelperVersion: status.Helper.BuildInfo.Version, HelperRevision: status.Helper.BuildInfo.Revision,
 		ClientVersion: client.Version, ClientRevision: client.Revision,
@@ -518,8 +627,8 @@ func printTunnelStatus(w io.Writer, status runtime.Status, jsonOut bool) error {
 		displayEmpty(view.HelperVersion), displayEmpty(view.HelperRevision), view.ServePID, view.Port, view.HelperProtocol, view.Link)
 	fmt.Fprintf(w, "client: version=%s revision=%s compatible=%t\n",
 		displayEmpty(view.ClientVersion), displayEmpty(view.ClientRevision), view.Compatible)
-	fmt.Fprintf(w, "auth=%s active=%d idle=%s idle_timeout=%s capabilities=%s\n",
-		view.Auth, view.ActiveOperations, view.IdleFor, view.IdleTimeout, strings.Join(view.Capabilities, ","))
+	fmt.Fprintf(w, "active=%d idle=%s idle_timeout=%s capabilities=%s\n",
+		view.ActiveOperations, view.IdleFor, view.IdleTimeout, strings.Join(view.Capabilities, ","))
 	fmt.Fprintf(w, "operations: pty(logins)=%d exec=%d sftp=%d stdio=%d\n",
 		view.PTYCount, view.ExecCount, view.SFTPCount, view.StdioCount)
 	fmt.Fprintf(w, "forwarding: listeners=%d total=%d\n", view.ForwardListeners, view.ForwardCount)
