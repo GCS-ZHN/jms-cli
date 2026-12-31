@@ -51,6 +51,11 @@ func newFakeProcess(exit error, stdout, stderr []byte) *fakeProcess {
 		// half-closed, so output arrives after stdin EOF.
 		_, _ = io.Copy(io.Discard, p.stdinR)
 		p.inputEOF.Store(true)
+		select {
+		case <-p.closed:
+			return
+		default:
+		}
 		if len(stdout) > 0 {
 			_, _ = p.stdoutW.Write(stdout)
 		}
@@ -81,9 +86,13 @@ func (p *fakeProcess) Close() error {
 	p.closeN.Add(1)
 	p.closeOnce.Do(func() {
 		close(p.closed)
-		_ = p.stdinW.Close()
+		// Close the output pipes before unblocking the stdin reader. The fake
+		// remote wakes from stdin EOF, so closing stdin first lets it write its
+		// configured output before the output pipes are closed, leaking bytes
+		// to the relay after cancellation.
 		_ = p.stdoutW.Close()
 		_ = p.stderrW.Close()
+		_ = p.stdinW.Close()
 		_ = p.stdinR.Close()
 	})
 	return nil
