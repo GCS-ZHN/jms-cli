@@ -143,6 +143,9 @@ asset helper; they have not been run on a Windows machine at this revision.
   exit; state/logs contain no payload, token or cookie; named-pipe ACL/peer
   checks and LockFileEx behavior are verified on Windows.
 
-Status: **NOT RUN** for all WIN-FWD rows. CI compiles and runs the portable
-forward tests on `windows-latest`, but those are regression evidence, not
-real-machine acceptance.
+Round-2 real-machine result at revision `0f906b48`: **all nine WIN-FWD rows
+PASS**, with scope exclusions for LAN/cross-host reachability and adversarial
+runtime probing of ACL/SID behavior (source-reviewed). Evidence:
+<https://github.com/GCS-ZHN/jms-cli/pull/12#issuecomment-8241337218>.
+CI compiles and runs the portable forward tests on `windows-latest`, but those
+are regression evidence, not acceptance.

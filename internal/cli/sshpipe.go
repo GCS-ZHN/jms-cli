@@ -392,7 +392,7 @@ func runSSHPipe(ctx context.Context, deps Deps, req sshPipeRequest) error {
 	if err != nil {
 		// The bridge has already returned code 1 with the error; report one
 		// fatal line and exit 1. Close runs via defer on the way out.
-		return sshPipeFatal(deps, err)
+		return sshPipeFatal(deps, explainStandardStreamError(err))
 	}
 	if code != 0 {
 		// Remote exit status: propagated unchanged by Run; no generic Error

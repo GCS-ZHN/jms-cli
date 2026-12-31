@@ -57,5 +57,11 @@ and a matching Linux/macOS asset helper for tunnel login:
   upstream overwrite semantics (`tsz -y`) remain documented and are not
   presented as a jms confirmation feature.
 
-Status: **NOT RUN**; CI Windows tests cover the pure filter/guard helpers but
-are not acceptance evidence for the native dialogs or real transfer path.
+Round-2 real-machine result at revision `0f906b48`: **5 PASS / 2 PARTIAL /
+1 BLOCKED**. The native folder/file dialogs opened but could not be completed
+under the delegated UI session; control keys, resize, mode/codepage
+restoration, `--download-path`, `--via tunnel`, Unicode names and `--no-trzsz`
+were exercised on a real Windows pseudoconsole (ConPTY). Evidence:
+<https://github.com/GCS-ZHN/jms-cli/pull/12#issuecomment-8241337218>. CI
+Windows tests cover the pure filter/guard helpers but are not acceptance
+evidence for the native dialogs or real transfer path.

@@ -135,16 +135,20 @@ Run every row in both Windows Terminal and a classic conhost window.
 The Windows client uses the same owner-held TCP listeners, helper RPC `tcp`
 operation, explicit TCP half-close and local control protocol as Linux/macOS.
 Use the `WIN-FWD-1` through `WIN-FWD-9` rows in
-[FORWARD_CHECKLIST.md](FORWARD_CHECKLIST.md). They are **NOT RUN** on a real
-Windows host at this revision; CI regression tests are not acceptance evidence.
+[FORWARD_CHECKLIST.md](FORWARD_CHECKLIST.md). At revision `0f906b48` all nine
+rows were **PASS** on a real Windows host, with LAN/cross-host and adversarial
+ACL-runtime scope exclusions noted in the report; see the round-2 run below.
+CI regression tests remain non-acceptance evidence.
 
 ## Interactive trzsz
 
 `login` on Windows uses the same `--trzsz` (default), `--no-trzsz` and
 `--download-path` integration as Linux/macOS, with the native Windows file
 dialog provided by trzsz-go. See `WIN-TRZ-1` through `WIN-TRZ-8` in
-[TRZSZ_CHECKLIST.md](TRZSZ_CHECKLIST.md); they are **NOT RUN** on a real
-Windows host.
+[TRZSZ_CHECKLIST.md](TRZSZ_CHECKLIST.md). At revision `0f906b48` the round-2 run recorded
+**5 PASS / 2 PARTIAL / 1 BLOCKED**: native chooser rows were blocked by the
+delegated session's UI consent, while control keys, resize and mode/codepage
+restoration were verified on a real Windows pseudoconsole (ConPTY).
 
 ## Completion
 
@@ -187,3 +191,37 @@ diagnostic; and `tunnel down` waits for the per-target lock to be released
 WIN-21/WIN-39, and WIN-42 need re-testing on the new head. WIN-11/WIN-12/
 WIN-14 remain shared transport/deployment observations tracked in the PR
 discussion.
+
+### 2026-12-31 — revision `0f906b48b16f6a9196429ac4143456ebb3241dff`
+
+Windows 10 22H2 x64 real re-acceptance, clean detached build; real JumpServer
+asset and matching Linux helper. Report:
+<https://github.com/GCS-ZHN/jms-cli/pull/12#issuecomment-8241337218> and the
+WIN-21 follow-up <https://github.com/GCS-ZHN/jms-cli/pull/12#issuecomment-8241167026>.
+
+- **WIN-42 PASS**: down returned cleanly and immediate up started a new
+  compatible owner/helper without a stale-lock error.
+- **WIN-13 PARTIAL**: the first real Ctrl+C now exits 1 with `context canceled`
+  (local signal handling works), but direct KoKo SSH exec leaves the remote
+  `sleep 60` running. `exec --via tunnel` cancels and cleans up the remote
+  process. Direct KoKo exec also still merges streams/returns 0 on this
+  deployment (WIN-11); this is shared server/transport behavior, not a Windows
+  switch.
+- **WIN-21 diagnostic still FAIL at this revision**: the x/sys preflight did
+  not fire because cwRsync's child shows valid x/sys handles while Go's
+  `os.Stdin` handles are invalid. The guard now checks the actual
+  `os.Stdin/Stdout/Stderr` handles and adds a read-error classification
+  fallback; retest is pending on the current head.
+- **WIN-FWD-1..9 PASS**: persistent listener, owner reuse, binary-safe TCP
+  half-close both directions, connection limit, rollback, foreground cleanup,
+  exposure warning and cleanup. LAN/cross-host reachability and adversarial
+  ACL/SID runtime probing remain scope exclusions.
+- **WIN-TRZ**: 5 PASS / 2 PARTIAL / 1 BLOCKED. Downloads/uploads, Unicode
+  names, `--via tunnel`, WebSocket warning and overwrite behavior passed;
+  native folder/file dialogs opened but could not be completed under the
+  delegated UI session; ConPTY verification covered Ctrl+] / Ctrl+C, resize,
+  mode/codepage restoration and `--no-trzsz`.
+- **WIN-41 PASS** with mismatched-build fixtures; **WIN-34** remains BLOCKED
+  (first signal ends the process before a second). WIN-11/WIN-12/WIN-14
+  unchanged shared/deployment observations. WIN-TRZ-3/4 and WIN-34 remain
+  open/blocked in the round-2 report.

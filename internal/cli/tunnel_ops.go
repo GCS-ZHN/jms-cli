@@ -252,7 +252,7 @@ func runSSHPipeTunnel(ctx context.Context, deps Deps, req sshPipeRequest) error 
 	}
 	code, err := relayTunnelSSHPipe(ctx, client, req.RemoteCommand, deps.Stdin, deps.Stdout, deps.Stderr)
 	if err != nil {
-		return sshPipeFatal(deps, err)
+		return sshPipeFatal(deps, explainStandardStreamError(err))
 	}
 	if code != 0 {
 		return remoteExitError{Code: code}

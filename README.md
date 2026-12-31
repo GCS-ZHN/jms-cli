@@ -875,6 +875,12 @@ preserved in both directions; removing a mapping or stopping the owner closes
 its listeners and active forwarded connections. Mapping requests are never
 silently replayed after an unknown result.
 
+`forward down --local` matches the **effective** `address:port` reported by
+`forward status` after bind normalization; for example an IPv4 wildcard
+request using port `0` can be reported as an IPv6 wildcard with an assigned
+port. Use the reported effective value for removal, not the original `-L`
+spelling.
+
 There is **no automatic reconnection or resume for an interrupted forwarded
 connection**: the existing stream closes, already-sent bytes are not replayed,
 and the client must reconnect. While the owner and mapping remain alive, a new
@@ -1129,6 +1135,12 @@ or silence them. See the package documentation
   forwarding them. The exit code is reliable, and output that does arrive is
   never mixed between streams on SSH. Add a short delay (~0.3 s) before exiting
   or redirect output (e.g. `2>&1`) if the output matters.
+- **Direct SSH exec on some KoKo deployments**: the server may merge remote
+  stdout/stderr, report status 0, and leave a remote command running when the
+  SSH channel closes or the client cancels. Where a matching helper is
+  available, `jms exec --via tunnel` preserves streams and exit status and
+  cleans up the remote process through the helper; this is a shared
+  transport/deployment behavior, not Windows-specific.
 - **rsync download**: the `ssh-pipe` bridge can hang on downloads larger than
   about 4 KB due to KoKo's half-close behavior. Only the upload direction is
   verified; use `jms sftp` for downloads.

@@ -42,6 +42,9 @@ helper 明确不支持。交互登录要求真实终端：Unix TTY 或支持 VT 
   `.goreleaser.yaml` 在真实 Windows 验收通过前仍只发 Linux/macOS。初轮真机验收
   36 PASS / 7 FAIL / 3 BLOCKED 的详情与后续修复记录在 `WINDOWS_CHECKLIST.md`；仍需真机
   复测修复项、forward Windows 行为与 Windows trzsz（`TRZSZ_CHECKLIST.md` 的 WIN-TRZ 行）。
+  0f906b48 第二轮结果：WIN-42、WIN-FWD-1..9、WIN-41 PASS，WIN-TRZ 为 5 PASS/2 PARTIAL/
+  1 BLOCKED；WIN-13 直连 SSH 远端清理与 WIN-21 诊断仍未通过（WIN-21 已改为检查
+  `os.Stdin` 实际句柄并增加错误分类，待复测）。
 - **v1.1.0** 包含 tunnel（`tunnel up|status|down`、`serve`、`--via tunnel`）、`jms stat`、
   Web 登录状态缓存与 `skills/jms` 使用 skill，并移除本地 MCP server；公开 Go 库契约未因
   tunnel/stat 变化。设计与协议见 `docs/go-tunnel.md`，真机验收见
