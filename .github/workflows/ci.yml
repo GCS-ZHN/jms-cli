@@ -69,3 +69,39 @@ jobs:
         run: |
           ./bin/jms --version
           ./bin/jms --help >/dev/null
+
+  windows:
+    name: windows build and unit tests
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      CGO_ENABLED: "0"
+      CI: "1"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Vet
+        run: go vet ./...
+
+      # CI=1 keeps real Credential Manager and other OS-keyring checks skipped.
+      # The e2e package is inert without JMS_E2E=1.
+      - name: Test
+        run: go test ./...
+
+      - name: Build
+        run: go build -o bin/jms.exe ./cmd/jms
+
+      - name: Smoke test version and help
+        run: |
+          ./bin/jms.exe --version
+          ./bin/jms.exe --help >/dev/null

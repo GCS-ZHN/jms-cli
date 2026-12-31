@@ -20,6 +20,7 @@ type ServerConfig struct {
 	Protocol          int
 	Shell             string
 	SFTPPath          string
+	StdinWindow       int
 	TerminateGrace    time.Duration
 	HandshakeTimeout  time.Duration
 	ShutdownRequested func()

@@ -342,9 +342,7 @@ func TestLiveConfigAddInteractiveKeyring(t *testing.T) {
 	if cfg.Default != alias {
 		t.Errorf("default = %q, want unique alias after --set-default", cfg.Default)
 	}
-	if got := fileMode(t, e.configPath); got != 0o600 {
-		t.Errorf("live keyring config mode = %o, want 0600", got)
-	}
+	requireFileMode(t, e.configPath, 0o600)
 
 	// Verify via CLI calls using the keyring-backed temp config (real HOME).
 	list := e.run("config", "list", "--config", e.configPath)

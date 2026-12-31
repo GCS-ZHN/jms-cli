@@ -94,9 +94,7 @@ func TestFakeConfigListFixtures(t *testing.T) {
 			if after != before {
 				t.Errorf("config list mutated the config file")
 			}
-			if got := fileMode(t, e.configPath); got != beforeMode || got != 0o600 {
-				t.Errorf("config file mode after list = %o, want 0600 (unchanged)", got)
-			}
+			requireFileModeUnchanged(t, e.configPath, beforeMode, 0o600)
 		})
 	}
 }
@@ -194,9 +192,7 @@ func TestFakeConfigSetDefaultRemove(t *testing.T) {
 	assertExit(t, res, 0, e.secrets)
 	e.assertNoSecrets("config set-default", res.stdout, res.stderr)
 	assertNoCredentialPatterns(t, "config set-default", res.combined())
-	if got := fileMode(t, e.configPath); got != 0o600 {
-		t.Errorf("config file mode after set-default = %o, want 0600", got)
-	}
+	requireFileMode(t, e.configPath, 0o600)
 	cfg := parseConfigFile(t, e.configPath)
 	if cfg.Default != "two" {
 		t.Errorf("config default = %q, want two after set-default", cfg.Default)
@@ -218,9 +214,7 @@ func TestFakeConfigSetDefaultRemove(t *testing.T) {
 	assertExit(t, res, 0, e.secrets)
 	e.assertNoSecrets("config remove", res.stdout, res.stderr)
 	assertNoCredentialPatterns(t, "config remove", res.combined())
-	if got := fileMode(t, e.configPath); got != 0o600 {
-		t.Errorf("config file mode after remove = %o, want 0600", got)
-	}
+	requireFileMode(t, e.configPath, 0o600)
 	cfg = parseConfigFile(t, e.configPath)
 	if _, ok := cfg.Servers["one"]; ok {
 		t.Errorf("server 'one' still present after remove")
@@ -285,9 +279,7 @@ func TestFakeConfigMigrateV1ToAES(t *testing.T) {
 		}
 		verifyServerSecret(t, cfg, "legacy-enc", "password", "fixture-enc-password-not-real")
 		verifyServerSecret(t, cfg, "legacy-enc", "otp", "JBSWY3DPEHPK3PXP")
-		if got := fileMode(t, e.configPath); got != 0o600 {
-			t.Errorf("config file mode after migrate = %o, want 0600", got)
-		}
+		requireFileMode(t, e.configPath, 0o600)
 
 		list := e.run("config", "list", "--config", e.configPath)
 		assertExit(t, list, 0, e.secrets)
@@ -320,9 +312,7 @@ func TestFakeConfigMigrateV1ToAES(t *testing.T) {
 			t.Errorf("migrated plaintext password is not enc:v1 encrypted")
 		}
 		verifyServerSecret(t, cfg, "legacy-plain", "password", "fixture-plain-password-not-real")
-		if got := fileMode(t, e.configPath); got != 0o600 {
-			t.Errorf("config file mode after migrate = %o, want 0600", got)
-		}
+		requireFileMode(t, e.configPath, 0o600)
 	})
 }
 
@@ -385,12 +375,8 @@ func TestFakeConfigAddInteractiveAES(t *testing.T) {
 	if srv.OTPSecret != "" {
 		t.Errorf("empty OTP prompt produced a non-empty otp_secret field")
 	}
-	if got := fileMode(t, e.configPath); got != 0o600 {
-		t.Errorf("config after add mode = %o, want 0600", got)
-	}
-	if got := fileMode(t, filepath.Dir(e.configPath)); got != 0o700 {
-		t.Errorf("config directory created by CLI mode = %o, want 0700", got)
-	}
+	requireFileMode(t, e.configPath, 0o600)
+	requireFileMode(t, filepath.Dir(e.configPath), 0o700)
 	e.secrets = append(e.secrets, srv.Password, srv.OTPSecret)
 
 	list := e.run("config", "list", "--config", e.configPath)

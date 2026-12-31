@@ -10,30 +10,12 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/term"
-
 	"github.com/GCS-ZHN/jms-cli/internal/bridge"
 	"github.com/GCS-ZHN/jms-cli/internal/console"
 	"github.com/GCS-ZHN/jms-cli/internal/terminaltransfer"
 	"github.com/GCS-ZHN/jms-cli/internal/tunnel/rpc"
 	"github.com/GCS-ZHN/jms-cli/internal/tunnel/runtime"
 )
-
-// validateVia enforces the explicit transport selection. A tunnel owns its
-// SSH transport, so combining it with an explicitly selected backend is a
-// usage error rather than a silent preference.
-func validateVia(via string, backendChanged bool) error {
-	if via == "" {
-		return nil
-	}
-	if via != viaTunnel {
-		return usagef("unsupported --via %q: only \"tunnel\" is supported", via)
-	}
-	if backendChanged {
-		return usagef("--via tunnel cannot be combined with --backend; the tunnel owns the transport")
-	}
-	return nil
-}
 
 func tunnelTargetSpec(target Target) string {
 	if target.Server == "" {
@@ -171,12 +153,11 @@ func validTermName(value string) bool {
 }
 
 func runLoginTunnel(ctx context.Context, deps Deps, configPath string, target Target, opts *loginOptions) error {
-	var fd int
-	if deps.StdinFile != nil {
-		fd = int(deps.StdinFile.Fd())
-	}
-	if deps.StdinFile == nil || !term.IsTerminal(fd) {
-		return fmt.Errorf("open tunnel terminal for %q: %w", target.Asset, console.ErrNotTerminal)
+	// Preflight the local console before creating or reusing an owner: on
+	// Windows a redirected stdout is not a console, and rejecting it here avoids
+	// starting an owner/operation that could not be attached to a terminal.
+	if err := console.CheckTerminal(deps.StdinFile, deps.Stdout); err != nil {
+		return fmt.Errorf("open tunnel terminal for %q: %w", target.Asset, err)
 	}
 	client, err := findOrStartTunnel(ctx, deps, configPath, tunnelTargetSpec(target), tunnelStart{
 		Account: opts.account, Protocol: opts.protocol,
@@ -271,7 +252,7 @@ func runSSHPipeTunnel(ctx context.Context, deps Deps, req sshPipeRequest) error 
 	}
 	code, err := relayTunnelSSHPipe(ctx, client, req.RemoteCommand, deps.Stdin, deps.Stdout, deps.Stderr)
 	if err != nil {
-		return sshPipeFatal(deps, err)
+		return sshPipeFatal(deps, explainStandardStreamError(err))
 	}
 	if code != 0 {
 		return remoteExitError{Code: code}

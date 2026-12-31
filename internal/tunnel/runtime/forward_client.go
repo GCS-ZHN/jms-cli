@@ -1,5 +1,3 @@
-//go:build linux || darwin
-
 package runtime
 
 import (
@@ -75,7 +73,7 @@ func (c *Client) ForwardRemove(ctx context.Context, ids []string, all bool) ([]F
 // ForwardAttachment represents a live foreground forward control session.
 // The owner removes its mappings when Done closes or Close is called.
 type ForwardAttachment struct {
-	conn      *net.UnixConn
+	conn      net.Conn
 	done      chan struct{}
 	closeOnce sync.Once
 }
@@ -89,7 +87,7 @@ func (a *ForwardAttachment) Close() error {
 	return nil
 }
 
-func (c *Client) forwardRequest(ctx context.Context, req forwardRequest, keep bool) ([]ForwardMapping, *net.UnixConn, error) {
+func (c *Client) forwardRequest(ctx context.Context, req forwardRequest, keep bool) ([]ForwardMapping, net.Conn, error) {
 	if c == nil {
 		return nil, nil, fmt.Errorf("%w: nil client", ErrUnavailable)
 	}

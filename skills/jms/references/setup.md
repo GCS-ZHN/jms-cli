@@ -6,15 +6,21 @@ create users, grant permissions, or manage assets on the JumpServer side.
 
 ## Supported platforms and config location
 
-- Linux and macOS (amd64/arm64). Windows is not supported.
-- `jms login` and the interactive `config add` / MFA prompts require a real TTY.
+- Linux and macOS (amd64/arm64) are released. The Windows amd64 client is
+  implemented in the mainline but is not a published release until real
+  Windows acceptance completes; Windows assets and arm64 clients are not
+  supported.
+- `jms login` and the interactive `config add` / MFA prompts require a real
+  local terminal (Unix TTY or Windows console; redirected interactive
+  stdin/stdout is rejected on Windows).
 - Config is one YAML file, selected in this order:
   1. explicit `--config PATH` (a hidden global option accepted by every
      command);
   2. otherwise `$XDG_CONFIG_HOME/jms/config.yaml` when `XDG_CONFIG_HOME` is
      set (on macOS too);
-  3. otherwise `~/Library/Application Support/jms/config.yaml` on macOS, or
-     `~/.config/jms/config.yaml` on Linux.
+  3. otherwise `~/Library/Application Support/jms/config.yaml` on macOS,
+     `~/.config/jms/config.yaml` on Linux, or `%APPDATA%\jms\config.yaml` on
+     Windows.
 - There is no auto-discovery of `./config.yaml` and no `.env` support.
 
 For any command, place global options before the command when in doubt:

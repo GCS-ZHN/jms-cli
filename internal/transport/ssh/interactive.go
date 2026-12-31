@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package ssh
 
@@ -11,12 +11,19 @@ import (
 	"sync"
 
 	xssh "golang.org/x/crypto/ssh"
-	"golang.org/x/term"
 
 	"github.com/GCS-ZHN/jms-cli/internal/console"
 	"github.com/GCS-ZHN/jms-cli/internal/terminaltransfer"
 	"github.com/GCS-ZHN/jms-cli/internal/transport"
 )
+
+// sshSession is the subset of *xssh.Session that sshRemote needs. It is an
+// interface so tests can verify the non-blocking Close behavior without a real
+// SSH connection.
+type sshSession interface {
+	WindowChange(rows, cols int) error
+	Close() error
+}
 
 // sshRemote adapts an x/crypto/ssh shell session to console.Remote.
 //
@@ -25,11 +32,11 @@ import (
 // Session.WindowChange(height, width)'s (rows, cols) order. Close closes only
 // the session channel, never the owning SSH connection.
 type sshRemote struct {
-	session   *xssh.Session
-	stdin     io.WriteCloser
-	stdout    io.Reader
+	session sshSession
+	stdin   io.WriteCloser
+	stdout  io.Reader
+
 	closeOnce sync.Once
-	closeErr  error
 }
 
 func (r *sshRemote) Read(p []byte) (int, error) {
@@ -46,32 +53,39 @@ func (r *sshRemote) Resize(cols, rows int) error {
 	return r.session.WindowChange(rows, cols)
 }
 
-// Close ends the remote shell channel. It is idempotent and does not close the
-// underlying SSH connection, which the terminal owns.
+// Close initiates ending the remote shell channel and returns without waiting.
+// It is idempotent and does not close the underlying SSH connection, which the
+// terminal owns. console.Relay calls Close before restoring the local
+// terminal, and an SSH channel-close write can block on a stalled transport,
+// so the blocking work runs in its own goroutine. The channel close unblocks
+// Read and makes subsequent Writes fail.
 func (r *sshRemote) Close() error {
 	r.closeOnce.Do(func() {
-		if r.stdin != nil {
-			_ = r.stdin.Close()
-		}
-		r.closeErr = r.session.Close()
+		go func() {
+			_ = r.session.Close()
+		}()
 	})
-	return r.closeErr
+	return nil
 }
 
 // Interactive opens an interactive shell on the asset and relays it to the
 // local terminal.
 //
-// A non-TTY stdin is rejected before any remote session channel is opened. The
-// remote side receives a PTY of type "xterm-256color" sized from
-// console.LocalSize(os.Stdin) (falling back to 80x24). Local raw mode, the
-// Ctrl+] (0x1d) disconnect key, SIGWINCH resize forwarding and terminal
-// restoration are owned by console.Relay.
+// A non-TTY stdin (or, on Windows, a non-console stdout) is rejected before any
+// remote session channel is opened. The remote side receives a PTY of type
+// "xterm-256color" sized from console.LocalSize(os.Stdin) (falling back to
+// 80x24). Local raw mode/console input, the Ctrl+] (0x1d) disconnect key,
+// resize forwarding (SIGWINCH on Unix, console window events on Windows) and
+// terminal restoration are owned by console.Relay.
 //
 // Interactive is serialized with Execute on the same terminal. It returns nil
 // when the user disconnects (Ctrl+]), local stdin reaches EOF, or the remote
 // shell closes; context cancellation, terminal Close, pty/shell setup errors
 // and relay I/O failures return an error. Terminal state is restored before
-// Interactive returns on every path that entered the relay.
+// Interactive returns on every path that entered the relay. On context
+// cancellation a watcher closes only the shell channel so a blocked relay
+// read/write/resize can unblock while the terminal's SSH connection remains
+// usable.
 func (t *terminal) Interactive(ctx context.Context) error {
 	return t.InteractiveWithOptions(ctx, transport.InteractiveOptions{})
 }
@@ -91,8 +105,11 @@ func (t *terminal) InteractiveWithOptions(ctx context.Context, opts transport.In
 	if err := ctxEndedErr(ctx); err != nil {
 		return execContextErr(err)
 	}
-	if os.Stdin == nil || !term.IsTerminal(int(os.Stdin.Fd())) {
+	if os.Stdin == nil {
 		return fmt.Errorf("ssh: interactive: %w", console.ErrNotTerminal)
+	}
+	if err := console.CheckTerminal(os.Stdin, os.Stdout); err != nil {
+		return fmt.Errorf("ssh: interactive: %w", err)
 	}
 
 	// One operation at a time: Execute and Interactive are mutually exclusive,
@@ -120,8 +137,10 @@ func (t *terminal) InteractiveWithOptions(ctx context.Context, opts transport.In
 		return fmt.Errorf("%w: open interactive session: %w", ErrExec, err)
 	}
 	// Closing the session on every path also closes the channel after relay
-	// already closed it, and on pty/pipes/shell setup failures.
-	defer func() { _ = session.Close() }()
+	// already closed it, and on pty/pipes/shell setup failures. The close is
+	// initiated asynchronously because a channel-close write can block on a
+	// stalled transport.
+	defer closeSessionAsync(session)
 
 	if err := session.RequestPty("xterm-256color", rows, cols, nil); err != nil {
 		if t.closed.Load() {
@@ -164,9 +183,26 @@ func (t *terminal) InteractiveWithOptions(ctx context.Context, opts transport.In
 			return fmt.Errorf("ssh: interactive: %w", err)
 		}
 	}
-	// console.Relay owns raw mode, Ctrl+], SIGWINCH resize and restoration,
-	// and defaults to os.Stdin/os.Stdout.
+	// Once the relay starts, cancellation must tear down the shell channel so
+	// a relay blocked in Read, Write or Resize can finish and console.Relay can
+	// restore local state. Only this session is closed, not the owning SSH
+	// connection, so the terminal remains usable after a canceled Interactive.
+	// Remote.Close is non-blocking, so the watcher is joined promptly.
+	watchStop := make(chan struct{})
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		select {
+		case <-ctx.Done():
+			_ = relayRemote.Close()
+		case <-watchStop:
+		}
+	}()
+	// console.Relay owns raw mode/console input, Ctrl+] disconnect, resize
+	// and restoration, and defaults to os.Stdin/os.Stdout.
 	relayErr := console.Relay(ctx, relayRemote, console.Options{})
+	close(watchStop)
+	<-watchDone
 
 	if t.closed.Load() {
 		return fmt.Errorf("%w: terminal closed during interactive session", ErrClosed)
@@ -178,4 +214,13 @@ func (t *terminal) InteractiveWithOptions(ctx context.Context, opts transport.In
 		return fmt.Errorf("%w: interactive relay: %w", ErrExec, relayErr)
 	}
 	return nil
+}
+
+// closeSessionAsync initiates closing session without waiting for the SSH
+// channel-close write. That write can block on a stalled transport, and
+// Interactive must return so console terminal restoration is not delayed.
+func closeSessionAsync(session *xssh.Session) {
+	go func() {
+		_ = session.Close()
+	}()
 }

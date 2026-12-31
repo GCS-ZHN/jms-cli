@@ -16,8 +16,12 @@ permission management). Tunnel support starts an on-demand, per-target owner
 process on the local machine and an ephemeral helper on the asset; neither is a
 JumpServer service or a general-purpose daemon.
 
-- Supported operating systems: **Linux and macOS** (amd64 and arm64 builds).
-  Interactive login needs a real terminal. **Windows is not supported.**
+- Released operating systems: **Linux and macOS** (amd64 and arm64 builds).
+  The **Windows amd64 client** implementation is in the tree and built in CI,
+  but it is not part of a release until the real-machine acceptance in
+  [WINDOWS_CHECKLIST.md](testdata/acceptance/WINDOWS_CHECKLIST.md) passes.
+  Windows assets, Windows arm64, and an asset-side Windows helper are out of
+  scope. Interactive login needs a real terminal (Unix TTY or Windows console).
 - `jms-cli` is the project name; `jms` is the binary, config name, and Go
   package name. The curl installer exposes both `jumpserver` and `jms`, with
   `jumpserver` as a symlink to `jms`.
@@ -146,6 +150,17 @@ downloads the matching archive, verifies it against the release's
 `checksums.txt`, installs the binary as `jms`, and creates `jumpserver` as a
 relative symlink to it.
 
+Windows amd64 is not yet a published release target. On Windows, build the
+client from source with Go 1.27.5 or newer:
+
+```powershell
+$env:CGO_ENABLED = "0"
+go build -o bin\jms.exe .\cmd\jms
+```
+
+The Windows build is a client only. A matching `jms serve` helper must run on
+a Linux/macOS asset; `jms serve` itself is unsupported on Windows.
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/GCS-ZHN/jms-cli/main/scripts/install.sh | sh
 ```
@@ -261,11 +276,13 @@ The config is a single YAML file. Its path is:
 - `$XDG_CONFIG_HOME/jms/config.yaml` when `XDG_CONFIG_HOME` is set (on macOS
   too, matching the previous platformdirs behavior);
 - otherwise `~/Library/Application Support/jms/config.yaml` on macOS, or
-  `~/.config/jms/config.yaml` on Linux.
+  `~/.config/jms/config.yaml` on Linux, or `%APPDATA%\jms\config.yaml` on
+  Windows.
 
 No `./config.yaml` auto-discovery and no `.env` support. The file is written
-atomically with mode `0600`; each command can point elsewhere with the hidden
-`--config PATH`.
+atomically; Unix mode is `0600`, while Windows uses the per-user profile/ACL
+boundary instead of POSIX mode bits. Each command can point elsewhere with
+the hidden `--config PATH`.
 
 ### Schema v2
 
@@ -376,9 +393,12 @@ the Web cache first when measuring tunnel-only platform-login behavior.
 
 State is stored separately from `config.yaml` under `$XDG_CACHE_HOME/jms/auth`,
 or the platform user cache directory followed by `jms/auth` when that variable
-is unset. It is encrypted with a random local key and accessible only to the
-current user. A caller-supplied cookie jar disables persistence. Cache
-unavailability never prevents a normal login.
+is unset (`%LOCALAPPDATA%\jms\auth` on Windows). It is encrypted with a random
+local key and accessible only to the current user. On Unix, owner-only mode
+bits protect the files; on Windows, the cache directory and files receive a
+protected DACL limited to the current user, SYSTEM, and Administrators, and
+LockFileEx provides the cross-process lock. A caller-supplied cookie jar
+disables persistence. Cache unavailability never prevents a normal login.
 
 `cache status` shows aliases, URLs, usernames and which authentication states
 exist; it never shows cookie, Bearer, CSRF, or password values. `cache clear`
@@ -497,6 +517,9 @@ ZMODEM (`rz`/`sz`) is not included. On Linux the local chooser requires
 The local directory is chosen on the machine running `jms`. This first version
 does not add a separate confirmation when the remote command requests an
 overwrite (for example `tsz -y`); avoid `--download-path` for untrusted targets.
+On Windows the same flags run through the console relay and use the native
+Windows file dialog provided by trzsz-go; the Windows-specific real-machine
+checks are tracked in [TRZSZ_CHECKLIST.md](testdata/acceptance/TRZSZ_CHECKLIST.md).
 
 A non-TTY stdin fails cleanly with exit code 1. Successful session end, remote
 shell close, and `Ctrl+]` exit are all exit code 0. Interactive mode needs a
@@ -736,10 +759,11 @@ replay an already-started command, PTY session, transfer, or rsync stream.
   the session expired. If the server rejects the session (401/expiry), the
   tunnel becomes `auth_expired`; it does not log in again, and you must
   recreate the owner.
-- The owner's control plane uses only an owner-only Unix domain socket for the
-  current OS user; the owner itself never listens on TCP. Explicit
-  `jms forward up` mappings create local TCP data listeners in the owner, as
-  described under [`jms forward`](#jms-forward).
+- The owner's control plane uses only an owner-only local endpoint for the
+  current OS user: a Unix domain socket on Linux/macOS, or a current-user-only
+  named pipe on Windows with peer process SID verification. The control plane
+  never listens on TCP; explicit `jms forward up` mappings create local TCP
+  data listeners in the owner, as described under [`jms forward`](#jms-forward).
 - Default idle timeout is **30 minutes** with no active operations. Active
   operations keep the owner alive; read-only status/list probes, failed open
   attempts and `tunnel status` do not reset the idle timer. `--idle-timeout 0`
@@ -850,6 +874,12 @@ than relying on KoKo preserving SSH channel half-close. TCP half-close is
 preserved in both directions; removing a mapping or stopping the owner closes
 its listeners and active forwarded connections. Mapping requests are never
 silently replayed after an unknown result.
+
+`forward down --local` matches the **effective** `address:port` reported by
+`forward status` after bind normalization; for example an IPv4 wildcard
+request using port `0` can be reported as an IPv6 wildcard with an assigned
+port. Use the reported effective value for removal, not the original `-L`
+spelling.
 
 There is **no automatic reconnection or resume for an interrupted forwarded
 connection**: the existing stream closes, already-sent bytes are not replayed,
@@ -1085,16 +1115,33 @@ or silence them. See the package documentation
 
 ## Known limitations
 
-- **Platform scope**: Linux and macOS only; Windows is unsupported. Interactive
-  login requires a real terminal. Real local Linux terminal/PTY behavior and
-  the Linux Secret Service keyring have not been live-tested (the existing
-  terminal acceptance host was macOS; a Linux asset helper's PTY was exercised
-  through the tunnel acceptance); their code is compiled and unit-tested.
+- **Platform scope**: Linux and macOS are released; the Windows amd64 client
+  is implemented and CI-built but has not completed real Windows acceptance,
+  so it is not yet a published target. Interactive login requires a real
+  terminal. Real local Linux terminal/PTY behavior and the Linux Secret
+  Service keyring have not been live-tested (the existing terminal acceptance
+  host was macOS; a Linux asset helper's PTY was exercised through the tunnel
+  acceptance); their code is compiled and unit-tested. Windows requires
+  Windows Terminal or a conhost console that supports virtual terminal output;
+  redirected interactive stdin/stdout is rejected rather than degraded.
+  On Windows Ctrl+C is forwarded to the remote shell and Ctrl+Break is a
+  console control event that requests local cancellation.
+- **Windows rsync `-e`**: **do not use Windows rsync** (including cwRsync/Cygwin
+  builds) as `jms ssh-pipe`'s local `-e` transport. Such builds can launch the
+  native `jms.exe` with invalid Win32 standard handles, which jms reports but
+  cannot recover. Use `jms sftp` or `--via tunnel` for file transfers on
+  Windows.
 - **Fast-exit output loss (KoKo)**: for a remote command that exits
   immediately with a non-zero status, KoKo may drop stdout and stderr before
   forwarding them. The exit code is reliable, and output that does arrive is
   never mixed between streams on SSH. Add a short delay (~0.3 s) before exiting
   or redirect output (e.g. `2>&1`) if the output matters.
+- **Direct SSH exec on some KoKo deployments**: the server may merge remote
+  stdout/stderr, report status 0, and leave a remote command running when the
+  SSH channel closes or the client cancels. Where a matching helper is
+  available, `jms exec --via tunnel` preserves streams and exit status and
+  cleans up the remote process through the helper; this is a shared
+  transport/deployment behavior, not Windows-specific.
 - **rsync download**: the `ssh-pipe` bridge can hang on downloads larger than
   about 4 KB due to KoKo's half-close behavior. Only the upload direction is
   verified; use `jms sftp` for downloads.
@@ -1171,8 +1218,8 @@ or silence them. See the package documentation
 - **Not implemented**: JumpServer management/admin APIs (asset/user/permission
   CRUD), a JumpServer server-side service or management daemon (the CLI's
   on-demand local tunnel owner and ephemeral asset helper are client-side
-  only), Windows support, and package-manager distribution (Homebrew, Scoop,
-  WinGet, PyPI, npm). Releases are GitHub Releases only.
+  only), Windows assets or arm64 clients, and package-manager distribution
+  (Homebrew, Scoop, WinGet, PyPI, npm). Releases are GitHub Releases only.
 
 ## Development
 

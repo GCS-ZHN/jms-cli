@@ -123,15 +123,30 @@ func childEnv(home string, extra ...string) []string {
 	env := []string{
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + home,
+		"USERPROFILE=" + home,
+		"APPDATA=" + filepath.Join(home, "AppData", "Roaming"),
+		"LOCALAPPDATA=" + filepath.Join(home, "AppData", "Local"),
 		"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
 		"XDG_DATA_HOME=" + filepath.Join(home, ".local", "share"),
 		"XDG_CACHE_HOME=" + filepath.Join(home, ".cache"),
 		"TMPDIR=" + os.TempDir(),
+		"TEMP=" + os.TempDir(),
+		"TMP=" + os.TempDir(),
 		"LANG=C",
 		"LC_ALL=C",
 		"TZ=UTC",
 		"TERM=dumb",
 		"NO_COLOR=1",
+	}
+	if runtime.GOOS == "windows" {
+		// Keep the minimal environment usable for Windows child processes
+		// (system DLL lookup, timezone data, shell tooling) without leaking the
+		// real user's APPDATA/LOCALAPPDATA config and auth-cache locations.
+		for _, key := range []string{"SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT", "PROGRAMDATA"} {
+			if value := os.Getenv(key); value != "" {
+				env = append(env, key+"="+value)
+			}
+		}
 	}
 	if u := os.Getenv("USER"); u != "" {
 		env = append(env, "USER="+u, "LOGNAME="+u)
@@ -347,6 +362,32 @@ func fileMode(t *testing.T, path string) os.FileMode {
 		t.Fatalf("stat %s: %v", path, err)
 	}
 	return st.Mode().Perm()
+}
+
+// requireFileMode asserts the POSIX permission bits of path. Windows does not
+// expose POSIX modes for config files (production relies on the user profile
+// and ACL boundary there), so the numeric assertion is Unix-only.
+func requireFileMode(t *testing.T, path string, want os.FileMode) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		return
+	}
+	if got := fileMode(t, path); got != want {
+		t.Errorf("mode of %s = %o, want %04o", path, got, want)
+	}
+}
+
+// requireFileModeUnchanged asserts the POSIX permission bits of path are want
+// and did not change from before. It applies the same Unix-only rule as
+// requireFileMode.
+func requireFileModeUnchanged(t *testing.T, path string, before, want os.FileMode) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		return
+	}
+	if got := fileMode(t, path); got != before || got != want {
+		t.Errorf("mode of %s = %o, want %04o unchanged (was %04o)", path, got, want, before)
+	}
 }
 
 func readFileString(t *testing.T, path string) string {

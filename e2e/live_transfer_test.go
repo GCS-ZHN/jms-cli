@@ -140,9 +140,7 @@ func assertTempConfigUnchanged(t *testing.T, e *testEnv, before string, beforeMo
 	if got := readFileString(t, e.configPath); got != before {
 		t.Errorf("live transfer command mutated the temp config")
 	}
-	if got := fileMode(t, e.configPath); got != 0o600 || got != beforeMode {
-		t.Errorf("config mode after live transfer = %o, want 0600 unchanged", got)
-	}
+	requireFileModeUnchanged(t, e.configPath, beforeMode, 0o600)
 }
 
 // TestLiveSFTPDirectRoundTrip uploads a real random local file through

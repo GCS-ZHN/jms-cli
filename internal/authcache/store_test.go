@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -49,19 +50,21 @@ func TestRoundTripAndPermissions(t *testing.T) {
 		got.Epoch != snap.Epoch {
 		t.Fatalf("loaded snapshot mismatch: %#v", got)
 	}
-	info, err := os.Stat(filepath.Join(store.dir, store.fileName(snap.Identity)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("record mode = %o, want 600", info.Mode().Perm())
-	}
-	dirInfo, err := os.Stat(store.dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if dirInfo.Mode().Perm() != 0o700 {
-		t.Fatalf("directory mode = %o, want 700", dirInfo.Mode().Perm())
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(filepath.Join(store.dir, store.fileName(snap.Identity)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("record mode = %o, want 600", info.Mode().Perm())
+		}
+		dirInfo, err := os.Stat(store.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dirInfo.Mode().Perm() != 0o700 {
+			t.Fatalf("directory mode = %o, want 700", dirInfo.Mode().Perm())
+		}
 	}
 	statuses, err := StatusList(store.dir)
 	if err != nil || len(statuses) != 1 {
@@ -175,6 +178,9 @@ func TestLockSerializesAndHonorsContext(t *testing.T) {
 func TestDefaultDirAndMissingStatus(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "cache")
 	t.Setenv("XDG_CACHE_HOME", root)
+	// Windows resolves the user cache through LOCALAPPDATA when XDG is not
+	// consulted; point both at the same isolated root.
+	t.Setenv("LOCALAPPDATA", root)
 	dir, err := DefaultDir()
 	if err != nil {
 		t.Fatal(err)

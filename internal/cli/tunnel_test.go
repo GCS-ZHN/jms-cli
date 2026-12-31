@@ -1,11 +1,14 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/GCS-ZHN/jms-cli/internal/buildinfo"
+	"github.com/GCS-ZHN/jms-cli/internal/console"
 	"github.com/GCS-ZHN/jms-cli/internal/tunnel/runtime"
 )
 
@@ -21,6 +24,38 @@ func TestValidateVia(t *testing.T) {
 	}
 	if err := validateVia("tunnel", true); err == nil {
 		t.Fatal("--via tunnel with explicit backend accepted")
+	}
+}
+
+func TestTunnelCommandRegistersAllSubcommands(t *testing.T) {
+	cmd := newTunnelCommand(Deps{}, &rootOptions{})
+	got := map[string]bool{}
+	for _, sub := range cmd.Commands() {
+		got[sub.Name()] = true
+	}
+	for _, want := range []string{"up", "status", "down"} {
+		if !got[want] {
+			t.Errorf("tunnel subcommand %q is not registered on this platform", want)
+		}
+	}
+}
+
+func TestRunLoginTunnelPreflightsTerminalBeforeTunnel(t *testing.T) {
+	err := runLoginTunnel(context.Background(), Deps{}, "unused-config", Target{Asset: "web"}, &loginOptions{})
+	if !errors.Is(err, console.ErrNotTerminal) {
+		t.Fatalf("runLoginTunnel error = %v, want console.ErrNotTerminal", err)
+	}
+}
+
+func TestRunHiddenDaemonIgnoresNormalInvocations(t *testing.T) {
+	for _, args := range [][]string{
+		nil,
+		{"tunnel"},
+		{runtime.HiddenDaemonCommand, "extra"},
+	} {
+		if handled, code := runHiddenDaemon(args, Deps{}); handled || code != ExitOK {
+			t.Errorf("runHiddenDaemon(%q) = handled=%v code=%d, want false/%d", args, handled, code, ExitOK)
+		}
 	}
 }
 

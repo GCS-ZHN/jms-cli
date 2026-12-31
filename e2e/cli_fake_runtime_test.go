@@ -50,9 +50,7 @@ func TestFakeLS(t *testing.T) {
 		if got := readFileString(t, e.configPath); got != before {
 			t.Errorf("ls mutated the config file")
 		}
-		if got := fileMode(t, e.configPath); got != 0o600 || got != beforeMode {
-			t.Errorf("config mode after ls = %o, want 0600 unchanged", got)
-		}
+		requireFileModeUnchanged(t, e.configPath, beforeMode, 0o600)
 	})
 
 	t.Run("limit", func(t *testing.T) {

@@ -161,11 +161,17 @@ context.
 - **Corrupted stdout on `ssh-pipe`**: stdout must contain only rsync protocol
   bytes. Stop logging or wrapping it; run the bridge only as rsync's `-e`
   transport with its own stdout intact.
+- **Windows rsync `-e`**: do not use Windows rsync (including cwRsync/Cygwin)
+  as `jms ssh-pipe`'s local `-e` transport. It can pass invalid Win32 standard
+  handles to native `jms.exe`, which cannot recover the pipes. Use `jms sftp`
+  or `--via tunnel` for file transfers on Windows.
 
 ## Known limits to state accurately
 
-- Linux and macOS only; Windows is unsupported. Interactive login requires a
-  real local TTY on Linux or macOS.
+- Linux and macOS are released; the Windows amd64 client implementation is in
+  mainline but not released until real Windows acceptance completes. Windows
+  assets and arm64 clients are unsupported. Interactive login requires a real
+  local terminal (Unix TTY or Windows console).
 - The v1.0.0 release artifact does **not** include `tunnel`, `serve`,
   `--via tunnel`, or `stat`; those are mainline changes after v1.0.0.
 - Tunnel mode requires both server features, a matching helper build, and

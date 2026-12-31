@@ -22,3 +22,46 @@ The chooser substitutes were executables visible only to the test process;
 they returned a fixed local path so the real `trz`/`tsz` protocol and
 JumpServer PTY path could be exercised without claiming native UI coverage.
 No credentials or session material are recorded here.
+
+## Windows client acceptance — NOT RUN
+
+The Windows amd64 client wires the same local trzsz filter into the Windows
+console relay for SSH and tunnel logins, including `--trzsz` (default),
+`--no-trzsz` and `--download-path`. The filter uses trzsz-go's native Windows
+dialog support for the local folder/file chooser. The Windows console relay
+honours `ExitByteGuard` so protocol bytes are not mistaken for `Ctrl+]` while a
+transfer is active. WebSocket remains unsupported by design.
+
+These rows require a real Windows host (Windows Terminal and classic conhost)
+and a matching Linux/macOS asset helper for tunnel login:
+
+- [ ] **WIN-TRZ-1 flags**: `login --help` shows `--trzsz`, `--no-trzsz`,
+  `--download-path`; default enables the filter, `--no-trzsz` disables it.
+- [ ] **WIN-TRZ-2 download with `--download-path`**: real remote `tsz` saves a
+  binary file (including control bytes) to the selected local directory; local
+  SHA-256 matches the source.
+- [ ] **WIN-TRZ-3 native Windows folder chooser**: remote `tsz` without
+  `--download-path` opens the Windows folder dialog and saves only after a
+  folder is chosen; cancel is handled cleanly.
+- [ ] **WIN-TRZ-4 native Windows file chooser**: remote `trz` opens the Windows
+  file picker, uploads the selected local file, and remote SHA-256 matches.
+- [ ] **WIN-TRZ-5 exit-byte guard**: while a transfer is active, byte `0x1d`
+  in protocol data does not disconnect the session; after completion `Ctrl+]`
+  exits 0 and restores console modes.
+- [ ] **WIN-TRZ-6 routes**: SSH login and `--via tunnel` login both work;
+  WebSocket login continues without trzsz and reports it.
+- [ ] **WIN-TRZ-7 terminal restore and cancellation**: `Ctrl+C` cancels an
+  active transfer without killing the local session, and console state is
+  restored after success, cancel, or remote disconnect.
+- [ ] **WIN-TRZ-8 filenames and overwrite**: Unicode/space filenames round-trip;
+  upstream overwrite semantics (`tsz -y`) remain documented and are not
+  presented as a jms confirmation feature.
+
+Round-2 real-machine result at revision `0f906b48`: **5 PASS / 2 PARTIAL /
+1 BLOCKED**. The native folder/file dialogs opened but could not be completed
+under the delegated UI session; control keys, resize, mode/codepage
+restoration, `--download-path`, `--via tunnel`, Unicode names and `--no-trzsz`
+were exercised on a real Windows pseudoconsole (ConPTY). Evidence:
+<https://github.com/GCS-ZHN/jms-cli/pull/12#issuecomment-8241337218>. CI
+Windows tests cover the pure filter/guard helpers but are not acceptance
+evidence for the native dialogs or real transfer path.

@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
+	"runtime"
 
 	"github.com/spf13/cobra"
 
@@ -32,12 +34,19 @@ and protocol before accepting a private token on stdin, and exits when the
 tunnel shell or token input closes. The client, local tunnel process and this
 helper must come from the same jms build.
 
-The stdout stream is the startup handshake and must remain free of diagnostics.`,
+The stdout stream is the startup handshake and must remain free of diagnostics.
+The asset-side helper requires Linux or macOS.`,
 		Args: noArgs("serve"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			window, err := rpc.ParseStdinWindow(stdinWindow)
 			if err != nil {
 				return fmt.Errorf("invalid --stdin-window: %w", err)
+			}
+			// The asset-side helper is genuinely Unix-only: it manages Unix
+			// process groups and PTYs on the remote asset. Local Windows clients
+			// still drive a Linux/macOS helper through the tunnel owner.
+			if runtime.GOOS == "windows" {
+				return errors.New("serve: the asset-side helper is only supported on Linux and macOS")
 			}
 			cfg := helper.Config{
 				Listen:         listen,

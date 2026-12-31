@@ -1,4 +1,4 @@
-//go:build !linux && !darwin
+//go:build !linux && !darwin && !windows
 
 package ssh
 
@@ -9,7 +9,7 @@ import (
 	"github.com/GCS-ZHN/jms-cli/internal/transport"
 )
 
-// Interactive is unavailable on platforms without the POSIX console relay.
+// Interactive is unavailable on platforms without a console relay.
 // The method still exists so the SSH terminal satisfies
 // transport.InteractiveTerminal on every platform.
 func (t *terminal) Interactive(context.Context) error {

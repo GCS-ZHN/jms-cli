@@ -34,6 +34,9 @@ func TestCacheStatusAndClearCommands(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "jms", "auth")
 	t.Setenv("XDG_CACHE_HOME", root)
+	// Windows resolves the user cache through LOCALAPPDATA when XDG is not
+	// consulted; point both at the same isolated root.
+	t.Setenv("LOCALAPPDATA", root)
 	seedCache(t, dir, "prod")
 	seedCache(t, dir, "staging")
 	h := newHarness(t)

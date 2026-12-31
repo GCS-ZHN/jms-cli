@@ -125,6 +125,13 @@ func runExec(
 	if target.Asset == "" {
 		return usagef("exec target must not be empty")
 	}
+	// A non-interactive exec has no terminal relay to own local signals. Watch
+	// termination signals here so the first signal cancels the in-flight
+	// command and lets the transport close its remote session/process instead
+	// of killing the local client and orphaning the remote command.
+	signalCtx, stopSignals := interactiveContext(ctx, deps.NotifySignals)
+	defer stopSignals()
+	ctx = signalCtx
 	if opts.via == viaTunnel {
 		return runExecTunnel(ctx, deps, configPath, target, commandArgs, opts)
 	}

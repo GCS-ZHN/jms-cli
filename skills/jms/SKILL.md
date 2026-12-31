@@ -1,11 +1,13 @@
 ---
 name: jms
 description: >-
-  Use the jms CLI (jms-cli) from Linux or macOS to access assets behind a
+  Use the jms CLI (jms-cli) from Linux or macOS, or the Windows amd64 client
+  build when available, to access assets behind a
   JumpServer v4 bastion: inspect existing server configuration, list or resolve
   authorized assets, run remote commands with jms exec, open interactive
   terminals with jms login, transfer files with jms sftp or rsync through jms
-  ssh-pipe, manage reusable tunnels, and take audit snapshots. Use
+  ssh-pipe, manage reusable tunnels and local TCP port forwarding, and take
+  audit snapshots. Use
   whenever the user mentions JumpServer, jms, jms-cli, a bastion host, internal
   assets, or asks to run commands, transfer files, or audit sessions through
   JumpServer. Also trigger for Chinese requests about 堡垒机/跳板机资产, jms
@@ -17,18 +19,22 @@ description: >-
 license: LicenseRef-MITNC-1.0
 compatibility: >-
   Requires the jms CLI on PATH, an existing user-configured JumpServer v4
-  account, and a real TTY for interactive login. Linux and macOS only. Tunnel
-  features additionally require server-side VS Code tunnels and local port
-  forwarding plus a matching jms helper on the asset.
+  account, and a real TTY or Windows console for interactive login. Linux and
+  macOS are released; the Windows amd64 client is implemented but not part of
+  a release until real Windows acceptance completes. Tunnel features
+  additionally require server-side VS Code tunnels and local port forwarding
+  plus a matching jms helper on the asset (Linux/macOS asset helper; Windows
+  assets are not supported).
 ---
 
 # jms — JumpServer v4 CLI
 
 `jms` is a client-side CLI for operating assets behind a JumpServer v4 bastion:
 server configuration, asset discovery, remote commands, interactive terminals,
-SFTP and rsync transfers, persistent SSH tunnels, and audit snapshots. It is
-**not** a JumpServer server, admin API, or management platform, and it does not
-run on Windows.
+SFTP and rsync transfers, persistent SSH tunnels, local TCP port forwarding, and
+audit snapshots. It is **not** a JumpServer server, admin API, or management
+platform. Linux/macOS are released; the Windows amd64 client implementation is
+in mainline, with real Windows acceptance still tracked separately.
 
 ## Scope & Boundaries
 
@@ -206,6 +212,10 @@ Read only the reference needed for the current task.
 - `ssh-pipe` downloads larger than about 4 KB can hang because of a KoKo
   half-close issue; use `sftp` for downloads. Only rsync uploads are supported
   through `ssh-pipe`.
+- **Do not use Windows rsync with `ssh-pipe`.** Windows rsync builds (including
+  cwRsync/Cygwin) can pass invalid handles to the native `jms.exe`, and `jms`
+  cannot recover those pipes. Use `jms sftp` or `--via tunnel` for file
+  transfers on Windows instead.
 - `jms forward` mappings are owned by the tunnel owner and survive CLI exit,
   but not owner restart/reboot. Interrupted forwarded connections are not
   automatically retried or resumed; the application must reconnect. A new

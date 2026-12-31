@@ -23,19 +23,13 @@ func notifyTerminationSignals() (<-chan os.Signal, func()) {
 	return ch, stop
 }
 
-// redeliverSignal restores the default disposition for the termination signals
-// and re-delivers sig to this process. It is separated from interactiveContext
-// so tests can observe the second-signal path without sending a real
-// terminating signal to the test process.
-var redeliverSignal = func(sig os.Signal) {
-	// Undo signal.Notify for these signals (Reset restores the default
-	// disposition) and re-send: a second termination signal must not be
-	// swallowed indefinitely while a slow cleanup runs.
-	signal.Reset(terminationSignals()...)
-	if proc, err := os.FindProcess(os.Getpid()); err == nil {
-		_ = proc.Signal(sig)
-	}
-}
+// redeliverSignal is the platform-specific second-signal strategy. It is a
+// variable so tests can observe the second-signal path without sending a real
+// terminating signal to the test process. Linux and macOS reset the signal and
+// re-deliver it with the default disposition; Windows forces an immediate exit
+// because console interrupts cannot be re-delivered through os.Process.Signal
+// there.
+var redeliverSignal = redeliverTerminationSignal
 
 // interactiveContext derives a context that is canceled by the first
 // termination signal received on the channel returned by notify. The returned

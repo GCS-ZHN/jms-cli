@@ -1,5 +1,3 @@
-//go:build linux || darwin
-
 package runtime
 
 import (
@@ -8,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,8 +14,9 @@ import (
 )
 
 // Client is a connected handle to a live, compatible tunnel owner. It is safe
-// for concurrent use: each Open, Status and Down call uses its own Unix-socket
-// connection. A Client does not hold a persistent connection to the daemon.
+// for concurrent use: each Open, Status and Down call uses its own local
+// control connection. A Client does not hold a persistent connection to the
+// daemon.
 type Client struct {
 	target          Target
 	targetKey       string
@@ -32,7 +30,8 @@ type Client struct {
 // Target returns the identity bound to the owner.
 func (c *Client) Target() Target { return c.target }
 
-// SocketPath returns the owner's Unix socket path.
+// SocketPath returns the owner's local endpoint path: a Unix socket path on
+// Linux and macOS, or the owner's endpoint descriptor file on Windows.
 func (c *Client) SocketPath() string { return c.socketPath }
 
 // DaemonInfo returns the build identity reported by the owner.
@@ -51,9 +50,9 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 }
 
 // Down asks the owner to shut down, aborting active operations. It returns
-// once the daemon has acknowledged the request; the daemon removes its socket
-// and stops in the background. Manager.Down additionally waits for the socket
-// to disappear.
+// once the daemon has acknowledged the request; the daemon removes its local
+// endpoint and stops in the background. Manager.Down additionally waits for
+// the endpoint to disappear.
 func (c *Client) Down(ctx context.Context) error {
 	conn, _, err := dialHello(ctx, c.socketPath, c.buildInfo, c.targetKey, kindDown, c.probeTimeout)
 	if err != nil {
@@ -92,7 +91,7 @@ func (c *Client) Open(ctx context.Context, spec OperationSpec) (*Operation, erro
 	if c == nil {
 		return nil, fmt.Errorf("%w: nil client", ErrUnavailable)
 	}
-	conn, err := dialUnix(ctx, c.socketPath, c.probeTimeout)
+	conn, err := dialLocalEndpoint(ctx, c.socketPath, c.probeTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -205,36 +204,8 @@ func watchContextClose(ctx context.Context, conn net.Conn) func() {
 	}
 }
 
-// dialUnix connects to the owner's Unix socket and verifies that the peer is
-// the same user. timeout, when positive, bounds only the local connect.
-func dialUnix(ctx context.Context, socketPath string, timeout time.Duration) (*net.UnixConn, error) {
-	dialer := net.Dialer{Timeout: timeout}
-	raw, err := dialer.DialContext(ctx, "unix", socketPath)
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, fmt.Errorf("%w: %w", ErrUnavailable, ctxErr)
-		}
-		return nil, fmt.Errorf("%w: connect to tunnel owner: %v", ErrUnavailable, err)
-	}
-	conn, ok := raw.(*net.UnixConn)
-	if !ok {
-		_ = raw.Close()
-		return nil, fmt.Errorf("%w: unexpected socket type %T", ErrInternal, raw)
-	}
-	uid, err := peerUID(conn)
-	if err != nil {
-		_ = conn.Close()
-		return nil, fmt.Errorf("%w: verify socket peer: %v", ErrUnavailable, err)
-	}
-	if int(uid) != os.Getuid() {
-		_ = conn.Close()
-		return nil, fmt.Errorf("%w: socket peer uid %d is not current uid %d", ErrUnavailable, uid, os.Getuid())
-	}
-	return conn, nil
-}
-
 // helloExchange sends a hello frame and reads the daemon's acknowledgement.
-func helloExchange(conn *net.UnixConn, buildInfo buildinfo.Info, targetKey, kind string) (helloOKMsg, error) {
+func helloExchange(conn net.Conn, buildInfo buildinfo.Info, targetKey, kind string) (helloOKMsg, error) {
 	if err := writeJSONFrame(conn, frameHello, helloMsg{
 		ProtocolVersion: ProtocolVersion,
 		BuildInfo:       buildInfo,
@@ -265,23 +236,23 @@ func helloExchange(conn *net.UnixConn, buildInfo buildinfo.Info, targetKey, kind
 	}
 }
 
-// dialHello connects to a socket, performs the hello exchange and returns the
-// connection ready for the kind-specific frame. timeout bounds the local
-// connect plus the whole exchange (or ctx's earlier deadline).
+// dialHello connects to a local endpoint, performs the hello exchange and
+// returns the connection ready for the kind-specific frame. timeout bounds the
+// local connect plus the whole exchange (or ctx's earlier deadline).
 func dialHello(
 	ctx context.Context,
 	socketPath string,
 	buildInfo buildinfo.Info,
 	targetKey, kind string,
 	timeout time.Duration,
-) (*net.UnixConn, helloOKMsg, error) {
+) (net.Conn, helloOKMsg, error) {
 	probeCtx := ctx
 	var cancel context.CancelFunc
 	if timeout > 0 {
 		probeCtx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	conn, err := dialUnix(probeCtx, socketPath, timeout)
+	conn, err := dialLocalEndpoint(probeCtx, socketPath, timeout)
 	if err != nil {
 		return nil, helloOKMsg{}, err
 	}
@@ -304,7 +275,7 @@ func dialHello(
 
 // readStatus reads the status frame after a status hello and validates that
 // it describes the same daemon and (when targetKey is non-empty) target.
-func readStatus(conn *net.UnixConn, hello helloOKMsg, buildInfo buildinfo.Info, protocolVersion int, targetKey string) (Status, error) {
+func readStatus(conn net.Conn, hello helloOKMsg, buildInfo buildinfo.Info, protocolVersion int, targetKey string) (Status, error) {
 	f, err := readFrame(conn)
 	if err != nil {
 		return Status{}, fmt.Errorf("%w: read status: %v", ErrUnavailable, err)
@@ -349,7 +320,7 @@ func readStatus(conn *net.UnixConn, hello helloOKMsg, buildInfo buildinfo.Info, 
 // the helper. Close abandons the operation and makes Wait return ErrClosed.
 type Operation struct {
 	spec   OperationSpec
-	conn   *net.UnixConn
+	conn   net.Conn
 	stdin  io.WriteCloser
 	stdout *io.PipeReader
 	stderr *io.PipeReader
@@ -377,7 +348,7 @@ type Operation struct {
 
 // newOperation wires the pipe streams and starts the reader loop for an
 // already acknowledged connection.
-func newOperation(conn *net.UnixConn, spec OperationSpec, stdinWindow int) *Operation {
+func newOperation(conn net.Conn, spec OperationSpec, stdinWindow int) *Operation {
 	stdoutR, stdoutW := io.Pipe()
 	stderrR, stderrW := io.Pipe()
 	op := &Operation{

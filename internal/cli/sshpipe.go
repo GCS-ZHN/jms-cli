@@ -86,7 +86,10 @@ Examples:
   rsync -avz -e 'jms ssh-pipe' ./local/ my-asset@my-server:/data/
   rsync -avz -e 'jms ssh-pipe --via tunnel' ./local/ my-asset:/data/
   rsync -avz -e 'jms ssh-pipe --via tunnel' ./local/ my-asset@my-server:/data/
-  jms ssh-pipe -l my-asset my-server rsync --server --sender -logDtpre.iLsfx .`,
+  jms ssh-pipe -l my-asset my-server rsync --server --sender -logDtpre.iLsfx .
+
+On Windows, do not use Windows rsync (including cwRsync/Cygwin) as the local -e
+transport; use "jms sftp" or --via tunnel for file transfers instead.`,
 		// Remote command arguments carry their own flags (rsync --server ...);
 		// parsing is done manually in parseSSHPipeArgs so nothing is consumed
 		// or printed by Cobra.
@@ -339,6 +342,9 @@ func runSSHPipe(ctx context.Context, deps Deps, req sshPipeRequest) error {
 	if req.Via != "" && req.Via != viaTunnel {
 		return &UsageError{Err: fmt.Errorf("ssh-pipe: unsupported --via %q: only \"tunnel\" is supported", req.Via)}
 	}
+	if err := checkStandardStreams(); err != nil {
+		return sshPipeFatal(deps, err)
+	}
 	if req.Via == viaTunnel {
 		return runSSHPipeTunnel(ctx, deps, req)
 	}
@@ -389,7 +395,7 @@ func runSSHPipe(ctx context.Context, deps Deps, req sshPipeRequest) error {
 	if err != nil {
 		// The bridge has already returned code 1 with the error; report one
 		// fatal line and exit 1. Close runs via defer on the way out.
-		return sshPipeFatal(deps, err)
+		return sshPipeFatal(deps, explainStandardStreamError(err))
 	}
 	if code != 0 {
 		// Remote exit status: propagated unchanged by Run; no generic Error

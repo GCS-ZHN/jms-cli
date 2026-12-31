@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -42,13 +43,11 @@ func fileMode(t *testing.T, path string) os.FileMode {
 
 func TestDefaultPathFor(t *testing.T) {
 	home := "/home/alice"
-	withXDG := func(key string) string {
-		if key == "XDG_CONFIG_HOME" {
-			return "/tmp/xdg"
-		}
-		return ""
+	env := func(values map[string]string) func(string) string {
+		return func(key string) string { return values[key] }
 	}
-	empty := func(string) string { return "" }
+	withXDG := env(map[string]string{"XDG_CONFIG_HOME": "/tmp/xdg"})
+	empty := env(nil)
 
 	got, err := defaultPathFor("darwin", home, withXDG)
 	if err != nil || got != "/tmp/xdg/jms/config.yaml" {
@@ -66,8 +65,93 @@ func TestDefaultPathFor(t *testing.T) {
 	if err != nil || got != "/home/alice/.config/jms/config.yaml" {
 		t.Fatalf("linux default path = %q, %v", got, err)
 	}
-	if _, err := defaultPathFor("windows", home, empty); err == nil {
-		t.Fatal("windows must be unsupported")
+
+	// Windows uses APPDATA, ignores XDG_CONFIG_HOME, and does not need the
+	// home directory argument.
+	windowsHome := `C:\Users\alice`
+	windowsEnv := env(map[string]string{
+		"APPDATA":         `C:\Users\alice\AppData\Roaming`,
+		"XDG_CONFIG_HOME": `D:\xdg`,
+	})
+	got, err = defaultPathFor("windows", windowsHome, windowsEnv)
+	if want := `C:\Users\alice\AppData\Roaming\jms\config.yaml`; err != nil || got != want {
+		t.Fatalf("windows APPDATA path = %q, %v; want %q", got, err, want)
+	}
+	// A drive-root APPDATA keeps its root separator.
+	got, err = defaultPathFor("windows", windowsHome, env(map[string]string{"APPDATA": `C:\`}))
+	if want := `C:\jms\config.yaml`; err != nil || got != want {
+		t.Fatalf("windows root APPDATA path = %q, %v; want %q", got, err, want)
+	}
+	// Mixed separators and trailing separators normalize to a native path.
+	got, err = defaultPathFor("windows", `unused`, env(map[string]string{"APPDATA": `C:/Users/alice/AppData/Roaming/`}))
+	if want := `C:\Users\alice\AppData\Roaming\jms\config.yaml`; err != nil || got != want {
+		t.Fatalf("windows normalized APPDATA path = %q, %v; want %q", got, err, want)
+	}
+	// Missing or blank APPDATA is an error even when XDG_CONFIG_HOME is set.
+	for _, appData := range []string{"", "  "} {
+		if got, err := defaultPathFor("windows", windowsHome, env(map[string]string{
+			"APPDATA":         appData,
+			"XDG_CONFIG_HOME": `D:\xdg`,
+		})); err == nil {
+			t.Fatalf("windows APPDATA %q = %q, want error", appData, got)
+		}
+	}
+	if _, err := defaultPathFor("plan9", home, empty); err == nil {
+		t.Fatal("unsupported operating system must fail")
+	}
+}
+
+func TestWriteDiskConfigAtomicReplacement(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	first := newDiskConfig()
+	first.Servers["one"] = &diskServer{
+		ID: "one-id", Host: "one.test", Username: "alice",
+		CredentialBackend: BackendAES, Password: "enc:v1:AAAA",
+	}
+	if err := writeDiskConfig(path, first); err != nil {
+		t.Fatalf("initial write: %v", err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// An invalid update is rejected before the existing file is replaced.
+	invalid := cloneDiskConfig(first)
+	invalid.Default = "missing"
+	if err := writeDiskConfig(path, invalid); err == nil {
+		t.Fatal("writeDiskConfig accepted an invalid update")
+	}
+	afterInvalid, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterInvalid) != string(before) {
+		t.Fatal("invalid update changed the existing config")
+	}
+
+	// A valid update replaces the file and leaves no temporary files behind.
+	second := cloneDiskConfig(first)
+	second.Default = "one"
+	if err := writeDiskConfig(path, second); err != nil {
+		t.Fatalf("replacement write: %v", err)
+	}
+	raw, err := readDiskConfig(path)
+	if err != nil {
+		t.Fatalf("read replacement: %v", err)
+	}
+	if raw.Default != "one" || raw.Servers["one"] == nil || raw.Servers["one"].Host != "one.test" {
+		t.Fatalf("replacement config = %+v", raw)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".config-") {
+			t.Fatalf("leftover temporary file %q", entry.Name())
+		}
 	}
 }
 
@@ -173,8 +257,10 @@ func TestKeyringPreferredAndLazyMetadata(t *testing.T) {
 	if report.Backends["prod"] != BackendKeyring || len(report.Warnings) != 0 {
 		t.Fatalf("report = %+v", report)
 	}
-	if mode := fileMode(t, path); mode != 0o600 {
-		t.Fatalf("mode = %o", mode)
+	if runtime.GOOS != "windows" {
+		if mode := fileMode(t, path); mode != 0o600 {
+			t.Fatalf("mode = %o", mode)
+		}
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -422,6 +508,9 @@ func TestRemoveDeletesKeyringAfterCommit(t *testing.T) {
 }
 
 func TestAddWriteFailureRollsBackNewKeyringEntries(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not enforce directory write denial through chmod")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory write permissions")
 	}

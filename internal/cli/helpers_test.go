@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -574,6 +575,33 @@ func (h *testHarness) configMode() os.FileMode {
 		h.t.Fatalf("stat test config: %v", err)
 	}
 	return info.Mode().Perm()
+}
+
+// requireConfigMode fails when the config file's POSIX permission bits differ
+// from want. Windows does not expose POSIX mode bits (the config lives inside
+// the user profile), so this assertion stays Unix-only instead of being
+// weakened on Linux/macOS.
+func (h *testHarness) requireConfigMode(want os.FileMode) {
+	h.t.Helper()
+	if runtime.GOOS == "windows" {
+		return
+	}
+	if got := h.configMode(); got != want {
+		h.t.Errorf("config mode = %o, want %04o", got, want)
+	}
+}
+
+// requireConfigModeUnchanged fails when the config file's POSIX permission
+// bits are not want or changed from before. It applies the same Unix-only rule
+// as requireConfigMode.
+func (h *testHarness) requireConfigModeUnchanged(before, want os.FileMode) {
+	h.t.Helper()
+	if runtime.GOOS == "windows" {
+		return
+	}
+	if got := h.configMode(); got != before || got != want {
+		h.t.Errorf("config mode = %o, want %04o unchanged (was %04o)", got, want, before)
+	}
 }
 
 // loadConfig reads the harness config through a store backed by the fake

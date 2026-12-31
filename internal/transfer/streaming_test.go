@@ -144,6 +144,7 @@ func TestExecuteBoundedReadsAndWrites(t *testing.T) {
 // file (or wrote it to a local temp file and read it back) would need at
 // least the file size in live memory.
 func TestRelayStreamsWithBoundedMemory(t *testing.T) {
+	requirePOSIXShellServer(t)
 	if testing.Short() {
 		t.Skip("skipping streaming memory check in short mode")
 	}

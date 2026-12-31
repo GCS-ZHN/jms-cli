@@ -14,8 +14,11 @@
   管理 API。Tunnel 功能仅在客户端按目标启动本地 owner 进程，并在资产侧临时启动 `jms serve`
   helper；二者都不是 JumpServer 服务端组件或通用 daemon。
 - 目标语法：`<asset>[@<server>]`，最后一个 `@` 分隔资产与服务器别名；省略时用默认服务器。
-- 支持平台：**Linux 与 macOS**（发布 amd64/arm64）。**Windows 明确不在范围内**，
-  不承诺构建/行为；交互登录只支持有真实 TTY 的 Linux/macOS 终端，非 TTY 必须干净报错。
+- 支持平台：**Linux 与 macOS**（已发布 amd64/arm64）；**Windows amd64 客户端**实现已落地
+  并通过 CI/交叉编译及初轮真机验收，但仍有未通过/未跑项（见 `WINDOWS_CHECKLIST.md`），
+  尚未进入 GoReleaser 发布目标。Windows 资产机、Windows arm64、资产侧 Windows helper 不
+  在范围内。交互登录要求真实终端：Unix TTY 或支持 VT 输出的 Windows 控制台；Windows 重定向
+  stdin/stdout 会干净报错。
 - Go 版本：`go.mod` 声明 **Go 1.27.5**；模块路径 `github.com/GCS-ZHN/jms-cli`。
 - 当前代码树是 Go 实现：P0（配置/认证/SSH exec）、P1（WS/交互终端/SFTP/ssh-pipe）、
   P2（Go 公开库/发布与文档）已完成并在授权环境验收。Python v0.2.0 已从主线移除，
@@ -96,7 +99,7 @@ graph TD
 | `internal/transport/` | `Terminal`/`InteractiveTerminal` 契约、`RegisterBackend`/`OpenBackend`/能力元数据；`auto` 序列 |
 | `internal/transport/ssh/` | KoKo SSH：exec、交互 PTY、keepalive、`Dial` 原始连接（供 SFTP/桥复用） |
 | `internal/transport/ws/` | KoKo WebSocket：握手、二进制输出帧、marker 执行、合并输出、应用层 PING、交互 |
-| `internal/console/` | 共享本地控制台：raw mode、Ctrl+]、SIGWINCH、尺寸同步、输出转发、终端恢复 |
+| `internal/console/` | 共享本地控制台：raw mode、Ctrl+]、resize、尺寸同步、输出转发、终端恢复；Unix 用 poll/SIGWINCH，Windows 用 `ReadConsoleInputW`、VT 处理标志、DECCKM/DECKPAM 跟踪与 Win32 控制台模式恢复（Go 控制台写入负责 Unicode，不改代码页） |
 | `internal/terminaltransfer/` | 交互会话内的本地终端文件传输适配：通过 trzsz-go 过滤器识别 `trz`/`tsz`，复用 SSH 或 tunnel PTY 与本机文件选择器 |
 | `internal/transfer/` | SFTP 直接传输与远程中继引擎：规划、并行 worker、分块、md5 校验/坏块重试、split-files 合并、chroot、取消收尾 |
 | `internal/bridge/` | ssh-pipe 的单通道双向 stdio 中继，字节透明，保留远端退出码 |
@@ -104,7 +107,7 @@ graph TD
 | `internal/stat/` | `jms stat` 的窗口校验、完整分页证明、字段白名单脱敏、摘要与 JSON 输出 |
 | `internal/tunnel/rpc/` | 有界版本化帧协议与 exec/pty/stdio/sftp/tcp 会话；心跳/取消/进程组清理；PTY 终端环境白名单 |
 | `internal/tunnel/helper/` | 资产侧 `jms serve`：version-first announce/token/ready 启动协议、loopback 监听、并发上限与关闭 |
-| `internal/tunnel/runtime/` | 本地 owner：按目标锁与 owner-only Unix socket、会话内存交接与 revalidation、idle/status/down、SSH/helper 连接，以及 owner 持有的本地 TCP 转发监听与 helper TCP RPC 通道 |
+| `internal/tunnel/runtime/` | 本地 owner：按目标锁与 owner-only 本地控制端点（Unix socket / Windows 命名管道）、会话内存交接与 revalidation、idle/status/down、SSH/helper 连接，以及 owner 持有的本地 TCP 转发监听与 helper TCP RPC 通道 |
 | `e2e/` | 黑盒验收 harness：构建并执行真实 CLI 进程；`JMS_E2E=1` 门控 |
 | `testdata/acceptance/` | 验收夹具、清单与真实运行记录；不存真实凭据 |
 
@@ -263,7 +266,8 @@ graph TD
   请求的 owner `BuildInfo`、helper 期望 `BuildInfo`，且 helper RPC 协议等于
   `rpc.ProtocolVersion`（2）。不匹配直接以 incompatible readiness 失败，不发起 JumpServer
   API；被替换的 daemon 二进制不能冒充父进程请求的旧构建。
-- **协议版本分层**：本地 CLI↔owner 为 Unix socket 上的 `protocol_version=2`；helper 启动
+- **协议版本分层**：本地 CLI↔owner 为本地控制端点（Unix socket 或 Windows 命名管道）上的
+  `protocol_version=2`；helper 启动
   协议为 `startup_protocol=1`；资产 RPC 为 `helper_protocol_version=3`，能力
   `exec`/`pty`/`stdio`/`sftp`/`tcp`。端口转发用本地协议 2 的管理请求和 helper RPC 的
   `tcp` 操作。
@@ -296,9 +300,11 @@ graph TD
   拒绝操作。401/会话过期才锁定 `auth_expired`，不重新登录，需重建 owner。连接建立阶段可在
   传输层有限重试（每次新一次性 token）；操作一旦开始，取消/超时/helper 死亡/down 都只清理
   并返回错误，**绝不重试或重放命令**。
-- **本地控制面**：只使用当前用户所有、owner-only 权限的 Unix domain socket（默认
+- **本地控制面**：只使用当前用户所有、owner-only 权限的本地控制端点（默认
   `$XDG_RUNTIME_DIR/jms-tunnel` 或 `<temp>/jms-tunnel-<uid>`）；控制面不创建本地 TCP，
-  只有用户显式 `forward up` 的映射才由 owner 绑定本地 TCP 数据监听。按目标锁与
+  只有用户显式 `forward up` 的映射才由 owner 绑定本地 TCP 数据监听。Windows 使用
+  `%LOCALAPPDATA%\jms\tunnel` 命名管道/端点描述文件，受保护 DACL + 对端进程 SID 校验，
+  readiness 经父进程创建的随机命名管道（环境只传非秘密名称，配置仍走 stdin）。按目标锁与
   socket 名，清理陈旧 socket 前校验 owner 与 inode；连接校验对端 uid。默认 idle 30 分钟，
   活跃操作保持存活；status/list/find、失败 open 不重置 idle。已接受、正在 setup
   （revalidation/link/process start）的 open 以 `pendingOpens` 阻止 idle 在 `opStarted`

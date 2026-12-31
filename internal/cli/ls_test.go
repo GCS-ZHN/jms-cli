@@ -56,9 +56,7 @@ func TestLSDefaultServer(t *testing.T) {
 	if got := h.readConfig(); got != before {
 		t.Error("ls mutated the config file")
 	}
-	if got := h.configMode(); got != beforeMode || got != 0o600 {
-		t.Errorf("config mode after ls = %o, want 0600 unchanged", got)
-	}
+	h.requireConfigModeUnchanged(beforeMode, 0o600)
 	if h.keyring.calls() != 0 {
 		t.Errorf("ls touched the keyring for a v1 config: %d calls", h.keyring.calls())
 	}

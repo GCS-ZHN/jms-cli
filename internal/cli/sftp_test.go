@@ -299,6 +299,28 @@ func TestSFTPValidationBeforeNetwork(t *testing.T) {
 	}
 }
 
+func TestSFTPHelpDocumentsWindowsLocalPaths(t *testing.T) {
+	h := newHarness(t)
+	code := h.run("sftp", "--help")
+	h.requireExit(code, 0)
+	for _, want := range []string{
+		"Windows",
+		`C:\data\report.pdf`,
+		`\\server\share\report.pdf`,
+		"C@server:/path",
+		"C@:/path",
+		"local sides",
+	} {
+		requireContains(t, "sftp help", h.out(), want)
+	}
+	if h.errOut() != "" {
+		t.Errorf("sftp --help wrote to stderr: %q", h.errOut())
+	}
+	if h.loginCalls != 0 {
+		t.Error("sftp --help contacted the server")
+	}
+}
+
 // newRelayHarness returns a harness with a two-server config ("one" is the
 // default, "two" is the second server) and a distinct fake session per server,
 // so relay tests can verify that each endpoint is authenticated and resolved

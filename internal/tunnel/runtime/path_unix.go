@@ -3,13 +3,16 @@
 package runtime
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // maxSocketPathLength returns the largest Unix socket path length accepted by
@@ -227,3 +230,99 @@ func listOwnedSockets(dir string) ([]string, error) {
 	}
 	return sockets, nil
 }
+
+// endpointIdentity records the device/inode identity of the socket this owner
+// created so cleanup removes only its own socket.
+type endpointIdentity = fileIdentity
+
+// bindLocalEndpoint removes only an owned stale socket, binds a fresh
+// owner-only Unix socket and records its inode identity for cleanup.
+func bindLocalEndpoint(path string) (net.Listener, endpointIdentity, error) {
+	if err := prepareStaleSocket(path); err != nil {
+		return nil, endpointIdentity{}, err
+	}
+	addr := &net.UnixAddr{Name: path, Net: "unix"}
+	listener, err := net.ListenUnix("unix", addr)
+	if err != nil {
+		return nil, endpointIdentity{}, fmt.Errorf("listen on tunnel socket: %w", err)
+	}
+	listener.SetUnlinkOnClose(false)
+	if err := os.Chmod(path, 0o600); err != nil {
+		_ = listener.Close()
+		_ = os.Remove(path)
+		return nil, endpointIdentity{}, fmt.Errorf("secure tunnel socket: %w", err)
+	}
+	info, err := ownedSocketInfo(path)
+	if err != nil {
+		_ = listener.Close()
+		return nil, endpointIdentity{}, fmt.Errorf("verify tunnel socket: %w", err)
+	}
+	id, err := identityOf(info)
+	if err != nil {
+		_ = listener.Close()
+		return nil, endpointIdentity{}, fmt.Errorf("identify tunnel socket: %w", err)
+	}
+	return listener, id, nil
+}
+
+// removeLocalEndpoint removes path only when it is still the socket this
+// owner created.
+func removeLocalEndpoint(path string, id endpointIdentity) error {
+	return removeOwnedSocket(path, id)
+}
+
+// listLocalEndpoints returns every valid owner-only socket in dir.
+func listLocalEndpoints(dir string) ([]string, error) {
+	return listOwnedSockets(dir)
+}
+
+// dialLocalEndpoint connects to an owner's Unix socket and verifies that the
+// peer is the same user. timeout, when positive, bounds only the local connect.
+func dialLocalEndpoint(ctx context.Context, socketPath string, timeout time.Duration) (net.Conn, error) {
+	dialer := net.Dialer{Timeout: timeout}
+	raw, err := dialer.DialContext(ctx, "unix", socketPath)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("%w: %w", ErrUnavailable, ctxErr)
+		}
+		return nil, fmt.Errorf("%w: connect to tunnel owner: %v", ErrUnavailable, err)
+	}
+	conn, ok := raw.(*net.UnixConn)
+	if !ok {
+		_ = raw.Close()
+		return nil, fmt.Errorf("%w: unexpected socket type %T", ErrInternal, raw)
+	}
+	uid, err := peerUID(conn)
+	if err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("%w: verify socket peer: %v", ErrUnavailable, err)
+	}
+	if int(uid) != os.Getuid() {
+		_ = conn.Close()
+		return nil, fmt.Errorf("%w: socket peer uid %d is not current uid %d", ErrUnavailable, uid, os.Getuid())
+	}
+	return conn, nil
+}
+
+// verifyListenerPeer verifies that an accepted Unix-socket connection belongs
+// to the current user before any protocol work. The socket directory and
+// permissions already enforce this; SO_PEERCRED/LOCAL_PEERCRED is defense in
+// depth.
+func verifyListenerPeer(conn net.Conn) error {
+	unixConn, ok := conn.(*net.UnixConn)
+	if !ok {
+		return fmt.Errorf("unexpected local connection type %T", conn)
+	}
+	uid, err := peerUID(unixConn)
+	if err != nil {
+		return err
+	}
+	if int(uid) != os.Getuid() {
+		return fmt.Errorf("socket peer uid %d is not current uid %d", uid, os.Getuid())
+	}
+	return nil
+}
+
+// unreachableEndpointIsStopped preserves the Unix behavior of waiting for the
+// owner to unlink its socket before Down reports the owner stopped.
+func unreachableEndpointIsStopped() bool { return false }

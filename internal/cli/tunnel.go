@@ -21,8 +21,6 @@ import (
 )
 
 const (
-	// viaTunnel is the only accepted value of --via.
-	viaTunnel = "tunnel"
 	// defaultServeCommand is the asset helper name looked up in the asset
 	// account's login PATH. Deployments with another path use
 	// `jms tunnel up --serve-command PATH`.

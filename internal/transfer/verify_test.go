@@ -605,6 +605,7 @@ func newTestSSHClient(t *testing.T, srv *testSSHServer) *xssh.Client {
 }
 
 func TestSSHCommandRunnerStreamsAndExitCodes(t *testing.T) {
+	requirePOSIXShellServer(t)
 	srv := newTestSSHServer(t)
 	client := newTestSSHClient(t, srv)
 	runner := NewSSHCommandRunner(client)
@@ -630,6 +631,7 @@ func TestSSHCommandRunnerStreamsAndExitCodes(t *testing.T) {
 }
 
 func TestSSHCommandRunnerMissingCommandExitCode(t *testing.T) {
+	requirePOSIXShellServer(t)
 	srv := newTestSSHServer(t)
 	srv.setExecPath("/nonexistent")
 	client := newTestSSHClient(t, srv)
@@ -659,6 +661,7 @@ func TestSSHCommandRunnerMissingCommandExitCode(t *testing.T) {
 }
 
 func TestSSHCommandRunnerTimeoutAndCancel(t *testing.T) {
+	requirePOSIXShellServer(t)
 	srv := newTestSSHServer(t)
 	client := newTestSSHClient(t, srv)
 	runner := NewSSHCommandRunner(client)
@@ -702,6 +705,7 @@ func TestSSHCommandRunnerTimeoutAndCancel(t *testing.T) {
 }
 
 func TestSSHCommandRunnerOutputLimit(t *testing.T) {
+	requirePOSIXShellServer(t)
 	srv := newTestSSHServer(t)
 	client := newTestSSHClient(t, srv)
 	runner := NewSSHCommandRunner(client)
@@ -716,6 +720,7 @@ func TestSSHCommandRunnerOutputLimit(t *testing.T) {
 }
 
 func TestRemoteHasherAgainstRealFiles(t *testing.T) {
+	requirePOSIXShellServer(t)
 	// Relative SFTP paths under the server's working directory with chroot "./"
 	// exercise the real md5sum/dd commands and path translation end to end.
 	root := t.TempDir()

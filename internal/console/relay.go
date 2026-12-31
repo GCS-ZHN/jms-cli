@@ -1,8 +1,5 @@
 //go:build linux || darwin
 
-// Package console relays an interactive remote terminal to the local POSIX
-// terminal. Backends adapt their protocol to the small Remote interface while
-// this package owns raw mode, Ctrl+] disconnect, resize events and restoration.
 package console
 
 import (
@@ -20,52 +17,6 @@ import (
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
-
-const (
-	// DefaultExitByte is Ctrl+], matching the Python implementation.
-	DefaultExitByte byte = 0x1d
-	// pollInterval bounds how long the relay can go without noticing a remote
-	// close when the local keyboard is idle.
-	pollInterval = 100 * time.Millisecond
-	// closeWait bounds waiting for the output copier after Remote.Close.
-	closeWait = 2 * time.Second
-)
-
-// ErrNotTerminal is returned when stdin is not a terminal.
-var ErrNotTerminal = errors.New("console: interactive mode requires a TTY on stdin")
-
-// Remote is the byte-stream view of an interactive backend terminal.
-//
-// Read must unblock with an error (normally io.EOF) when the remote closes or
-// Close is called. Write sends raw user input and must be safe to call while
-// Read is blocked. Close is idempotent and unblocks Read.
-type Remote interface {
-	io.Reader
-	io.Writer
-	// Resize reports the local terminal dimensions. Errors are logged and do
-	// not end the session.
-	Resize(cols, rows int) error
-	// Close ends the remote interactive stream/channel. The owning Terminal
-	// remains responsible for closing its underlying connection.
-	Close() error
-}
-
-// ExitByteGuard may be implemented by a Remote whose incoming data can carry
-// arbitrary bytes, such as a terminal file-transfer protocol. While
-// SuppressExitByte returns true, Relay forwards the configured exit byte as
-// ordinary input instead of treating it as a disconnect request. The guard
-// must be safe to call from the input loop while the remote is active.
-type ExitByteGuard interface {
-	SuppressExitByte() bool
-}
-
-// Options configures a relay. Zero values select os.Stdin, os.Stdout and
-// Ctrl+].
-type Options struct {
-	In       *os.File
-	Out      io.Writer
-	ExitByte byte
-}
 
 // Relay enters raw mode on the local terminal and relays between it and
 // remote. It returns nil when the user presses Ctrl+], local stdin reaches
@@ -180,8 +131,7 @@ func Relay(ctx context.Context, remote Remote, opts Options) error {
 				return nil
 			}
 			data := buf[:read]
-			guard, guarded := remote.(ExitByteGuard)
-			suppressExit := guarded && guard.SuppressExitByte()
+			suppressExit := suppressExitByte(remote)
 			if idx := bytes.IndexByte(data, opts.ExitByte); idx >= 0 && !suppressExit {
 				if idx > 0 {
 					if _, err := remote.Write(data[:idx]); err != nil {
@@ -198,6 +148,19 @@ func Relay(ctx context.Context, remote Remote, opts Options) error {
 			return errors.New("console: stdin is no longer usable")
 		}
 	}
+}
+
+// checkInteractive reports whether in/out satisfy the local console
+// requirements on Linux and macOS. Only stdin must be a terminal; stdout is
+// left to the caller's io.Writer just as before.
+func checkInteractive(in *os.File, _ io.Writer) error {
+	if in == nil {
+		return ErrNotTerminal
+	}
+	if !term.IsTerminal(int(in.Fd())) {
+		return ErrNotTerminal
+	}
+	return nil
 }
 
 // localSize returns the terminal size, falling back to 80x24 when the ioctl
