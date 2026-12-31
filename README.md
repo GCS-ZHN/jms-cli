@@ -26,16 +26,21 @@ JumpServer service or a general-purpose daemon.
   package name. The curl installer exposes both `jumpserver` and `jms`, with
   `jumpserver` as a symlink to `jms`.
 
-> **Release status.** Go **v1.1.1** is the current release. It is a bugfix
-> release for tunnel-mode `ssh-pipe`/`rsync` uploads: helper stdin now uses
-> byte-credit backpressure instead of aborting with `stdin_overflow` when a
-> slow destination lags, and owner creation accepts `--stdin-window SIZE` for
-> tuning. Go **v1.1.0** added reusable tunnels, `jms serve`, `--via tunnel`,
-> `jms stat`, the `jms` agent skill and cached Web-login reuse, and removed the
-> local MCP server. Go **v1.0.0** was the first Go release and replaced the
-> Python implementation, which is archived under the earlier `v0.1.0` and
-> `v0.2.0` tags. Releases are built from `main` by the GoReleaser workflow and
-> published on GitHub Releases. For unreleased changes, build from source.
+> **Release status.** Go **v1.2.0** is the current release. It adds
+> owner-managed local TCP port forwarding (`jms forward up|status|down`),
+> native interactive `trz`/`tsz` transfers in `jms login` (enabled by default;
+> `--no-trzsz` disables it and `--download-path DIR` skips the download
+> chooser), and Windows amd64 client support in the source tree. Windows is
+> built and tested in CI but is **not yet a release artifact**: this release
+> ships the four Linux/macOS amd64/arm64 archives. Go **v1.1.1** was a bugfix
+> release for tunnel-mode `ssh-pipe`/`rsync` uploads (byte-credit stdin
+> backpressure and `--stdin-window SIZE`). Go **v1.1.0** added reusable
+> tunnels, `jms serve`, `--via tunnel`, `jms stat`, the `jms` agent skill and
+> cached Web-login reuse, and removed the local MCP server. Go **v1.0.0** was
+> the first Go release and replaced the Python implementation, which is
+> archived under the earlier `v0.1.0` and `v0.2.0` tags. Releases are built
+> from `main` by the GoReleaser workflow and published on GitHub Releases. For
+> unreleased changes, build from source.
 
 ## Start here
 
@@ -180,7 +185,7 @@ your current `PATH`, it prints the line to add to your shell's startup file.
 Download the archive for your OS/architecture from
 [GitHub Releases](https://github.com/GCS-ZHN/jms-cli/releases):
 `jms-cli_<version>_<os>_<arch>.tar.gz` (e.g.
-`jms-cli_1.1.1_darwin_arm64.tar.gz`). Each release also publishes
+`jms-cli_1.2.0_darwin_arm64.tar.gz`). Each release also publishes
 `checksums.txt` with SHA256 sums. Verify the archive, extract `jms`, and place
 the binary on your `PATH`.
 
@@ -195,7 +200,7 @@ sudo ln -sfn jms /usr/local/bin/jumpserver
 
 ```bash
 go install github.com/GCS-ZHN/jms-cli/cmd/jms@latest
-go install github.com/GCS-ZHN/jms-cli/cmd/jms@v1.1.1   # pin the current release
+go install github.com/GCS-ZHN/jms-cli/cmd/jms@v1.2.0   # pin the current release
 ```
 
 ### Build from source
@@ -208,11 +213,11 @@ go build -o bin/jms ./cmd/jms
 ```
 
 Release builds inject the version at link time for `jms --version`. The release
-workflow injects the tag without its leading `v` (tag `v1.1.1` -> `1.1.1`):
+workflow injects the tag without its leading `v` (tag `v1.2.0` -> `1.2.0`):
 
 ```bash
-go build -ldflags "-X github.com/GCS-ZHN/jms-cli.Version=1.1.1" -o bin/jms ./cmd/jms
-./bin/jms --version       # jms version 1.1.1
+go build -ldflags "-X github.com/GCS-ZHN/jms-cli.Version=1.2.0" -o bin/jms ./cmd/jms
+./bin/jms --version       # jms version 1.2.0
 ```
 
 For `jms tunnel`, every participant must carry a verifiable version **and**

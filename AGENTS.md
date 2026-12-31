@@ -21,9 +21,17 @@ helper 明确不支持。交互登录要求真实终端：Unix TTY 或支持 VT 
 ## 当前状态
 
 - 当前代码树是 Go 实现：P0/P1/P2 已落地（配置/认证/SSH/WS/PTY/SFTP/中继/ssh-pipe/
-  公开库/发布配置与文档）。Go **v1.1.1** 是当前正式发布版本（v1.1.0 为上一发布，v1.0.0
-  是首个 Go 正式发布版本）；CI/CD 已切换为 Go 工作流，当前许可证为 MITNC-1.0。
-- 交互 SSH/tunnel `login` 已默认接入本地 trzsz（`trz`/`tsz`）：通过现有 PTY
+  公开库/发布配置与文档）。Go **v1.2.0** 是当前正式发布版本（v1.1.1 为上一发布，v1.1.0
+  更早，v1.0.0 是首个 Go 正式发布版本）；CI/CD 已切换为 Go 工作流，当前许可证为
+  MITNC-1.0。
+- **v1.2.0** 是功能版本，包含三个功能 PR：issue #14 的 `jms forward up|status|down`
+  （PR #15，owner 持有本地 TCP 监听，连接经 helper RPC 3 的 `tcp` 操作访问资产侧目标，
+  本地控制协议 2；真机验收 PARTIAL 7 PASS / 2 PARTIAL / 1 NOT RUN）、issue #13 的交互式
+  `login` 本地 trzsz（PR #16，SSH/tunnel 默认启用，`--no-trzsz`/`--download-path`，
+  WebSocket 不支持、ZMODEM 未实现）与 issue #9 的 Windows amd64 客户端实现（PR #12，
+  仅源码/CI，未进入 GoReleaser 发布目标）。发布产物仍为 Linux/macOS × amd64/arm64
+  四个归档。
+- 交互 SSH/tunnel `login` 已默认接入本地 trzsz（`trz`/`tsz`，随 v1.2.0 发布）：通过现有 PTY
   调起本机文件选择器/进度界面并传输，`--no-trzsz` 可关闭，`--download-path`
   可跳过下载选择器；WebSocket 不支持，ZMODEM 未实现。验收记录见
   `testdata/acceptance/TRZSZ_CHECKLIST.md`。
@@ -33,26 +41,28 @@ helper 明确不支持。交互登录要求真实终端：Unix TTY 或支持 VT 
   真机 TUN-15 在基线 `9fa1da1` 复现真实 KoKo tunnel + 真实 rsync 的慢消费者
   `stdin_overflow`（exit 10），在修复构建 `b3e4d79` 同场景、默认增量递归 1280 文件/160 MiB
   及 `--stdin-window 4MiB` 下均 exit 0 且哈希一致；真实 NFS/68 GB 全树/吞吐基准仍 NOT RUN。
-- Windows 客户端开发（未发布）：Windows amd64 覆盖配置/认证缓存、SSH/WS 非交互、
+- Windows 客户端（随 v1.2.0 合入 main，但未进入发布产物）：Windows amd64 覆盖配置/认证缓存、SSH/WS 非交互、
   `sftp` 的 Windows 本地盘符/UNC 路径、`exec`/`stat`/`ssh-pipe`、Windows 控制台交互
   `login`（含默认本地 trzsz 过滤、Windows 原生文件选择器和 ExitByteGuard）、
   本地 tunnel owner/client（命名管道 + 当前用户 ACL/对端 SID、LockFileEx、
   daemon 命名管道 readiness）与 `forward`（owner 持有本地 TCP 监听、helper TCP RPC 3）。
   `jms serve` 仍是 Linux/macOS 资产侧 helper。CI 增加 `windows-latest` 的 vet/test/build；
   `.goreleaser.yaml` 在真实 Windows 验收通过前仍只发 Linux/macOS。初轮真机验收
-  36 PASS / 7 FAIL / 3 BLOCKED 的详情与后续修复记录在 `WINDOWS_CHECKLIST.md`；仍需真机
-  复测修复项、forward Windows 行为与 Windows trzsz（`TRZSZ_CHECKLIST.md` 的 WIN-TRZ 行）。
+  36 PASS / 7 FAIL / 3 BLOCKED 的详情与后续修复记录在 `WINDOWS_CHECKLIST.md`；
   0f906b48 第二轮结果：WIN-42、WIN-FWD-1..9、WIN-41 PASS，WIN-TRZ 为 5 PASS/2 PARTIAL/
-  1 BLOCKED；WIN-13 直连 SSH 远端清理与 WIN-21 诊断仍未通过（WIN-21 已改为检查
-  `os.Stdin` 实际句柄并增加错误分类，待复测）。
+  1 BLOCKED；WIN-13 直连 SSH 远端清理为共享 KoKo/传输限制（`exec --via tunnel` 可清理）、
+  WIN-21 诊断已改为检查 `os.Stdin` 实际句柄并增加错误分类（待复测），WIN-34 仍 BLOCKED，
+  WIN-TRZ-3/4 原生对话框在受限 UI 会话中仍为 PARTIAL。Windows 上不要使用 Windows rsync
+  （含 cwRsync/Cygwin）作为 `jms ssh-pipe` 的 `-e`，改用 `jms sftp` 或 `--via tunnel`。
 - **v1.1.0** 包含 tunnel（`tunnel up|status|down`、`serve`、`--via tunnel`）、`jms stat`、
   Web 登录状态缓存与 `skills/jms` 使用 skill，并移除本地 MCP server；公开 Go 库契约未因
   tunnel/stat 变化。设计与协议见 `docs/go-tunnel.md`，真机验收见
   `testdata/acceptance/TUNNEL_CHECKLIST.md` 与 `AUTH_CACHE_CHECKLIST.md`。
-- 当前未发布工作树新增 issue 14 的 `jms forward up|status|down`：owner 持有本地 TCP 监听，
+- issue 14 的 `jms forward up|status|down` 已随 v1.2.0 发布：owner 持有本地 TCP 监听，
   连接经 helper RPC `tcp` 操作（RPC 协议 3）访问资产侧目标；本地控制协议升到 2。真机验收
   为 PARTIAL（7 PASS / 2 PARTIAL / 1 NOT RUN），证据与未跑项见 `FORWARD_CHECKLIST.md`。
-  Windows 客户端使用同一 owner/forward 代码，但 forward 的 Windows 真机验收尚未执行。
+  Windows 客户端使用同一 owner/forward 代码；Windows forward 行为在 0f906b48 第二轮
+  真机验收 WIN-FWD-1..9 通过（LAN/跨主机与 ACL/SID 对抗探测等范围排除）。
 - Tunnel/stat 最终审阅树为 clean commit `93a46dc`（`fb69299` + helper ready 顺序修复）；
   `fb69299` 含 daemon 自身构建校验、实时资产权限 revalidation、status protocol 字段与
   `--via` help 更新，`TUNNEL_CHECKLIST.md` TUN-12 是在 `fb69299` 上完成的最终真机复审；
