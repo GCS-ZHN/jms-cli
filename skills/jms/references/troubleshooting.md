@@ -168,10 +168,11 @@ context.
 
 ## Known limits to state accurately
 
-- Linux and macOS are released; the Windows amd64 client implementation is in
-  mainline but not released until real Windows acceptance completes. Windows
-  assets and arm64 clients are unsupported. Interactive login requires a real
-  local terminal (Unix TTY or Windows console).
+- Linux and macOS (amd64/arm64) and the Windows amd64 client are released
+  (Windows client only; Windows assets, Windows arm64 clients, and an
+  asset-side Windows helper are unsupported). Real Windows acceptance still
+  has open items in `testdata/acceptance/WINDOWS_CHECKLIST.md`. Interactive
+  login requires a real local terminal (Unix TTY or Windows console).
 - The v1.0.0 release artifact does **not** include `tunnel`, `serve`,
   `--via tunnel`, or `stat`; those are mainline changes after v1.0.0.
 - Tunnel mode requires both server features, a matching helper build, and

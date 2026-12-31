@@ -20,8 +20,10 @@ license: LicenseRef-MITNC-1.0
 compatibility: >-
   Requires the jms CLI on PATH, an existing user-configured JumpServer v4
   account, and a real TTY or Windows console for interactive login. Linux and
-  macOS are released; the Windows amd64 client is implemented but not part of
-  a release until real Windows acceptance completes. Tunnel features
+  macOS (amd64/arm64) and the Windows amd64 client are released (client only;
+  Windows assets, Windows arm64, and an asset-side Windows helper are not
+  supported). Real Windows acceptance has open items in
+  `testdata/acceptance/WINDOWS_CHECKLIST.md`. Tunnel features
   additionally require server-side VS Code tunnels and local port forwarding
   plus a matching jms helper on the asset (Linux/macOS asset helper; Windows
   assets are not supported).
@@ -33,8 +35,10 @@ compatibility: >-
 server configuration, asset discovery, remote commands, interactive terminals,
 SFTP and rsync transfers, persistent SSH tunnels, local TCP port forwarding, and
 audit snapshots. It is **not** a JumpServer server, admin API, or management
-platform. Linux/macOS are released; the Windows amd64 client implementation is
-in mainline, with real Windows acceptance still tracked separately.
+platform. Linux/macOS (amd64/arm64) and the Windows amd64 client are released
+(client only; Windows assets, Windows arm64, and an asset-side Windows helper
+are not supported). Real Windows acceptance still has open items tracked
+separately.
 
 ## Scope & Boundaries
 

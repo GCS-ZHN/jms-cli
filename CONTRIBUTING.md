@@ -8,9 +8,10 @@ tunnel/`serve`/`stat` 实现说明见 [docs/go-tunnel.md](docs/go-tunnel.md)；�
 
 ## 1. 基本原则
 
-- Go 主线（`v1.0.0` 起）的发布平台为 Linux 和 macOS（amd64/arm64）；Windows amd64
-  客户端实现已进入代码树并通过 CI/交叉编译，但在真实 Windows 验收完成前不进入发布目标
-  与发布产物。交互终端必须使用真实终端：Unix TTY 或支持 VT 输出的 Windows 控制台。
+- Go 主线（`v1.0.0` 起）的发布平台为 Linux/macOS（amd64/arm64）与 Windows amd64 客户端
+  （zip，client only）；Windows 资产机、Windows arm64 客户端与资产侧 Windows helper
+  不在范围内。真实 Windows 验收的未完成/待复测项仍需按 `testdata/acceptance/` 清单记录。
+  交互终端必须使用真实终端：Unix TTY 或支持 VT 输出的 Windows 控制台。
 - `main` 始终应可构建、可测试、可发布；不把未完成的实验性改动直接留在主线上。
 - Python v0.2.0 已归档到原有 `v0.1.0`/`v0.2.0` 标签，不再从 `main` 恢复或发布。
 - Tunnel 参与者（本地 CLI、本地 owner、资产 helper）必须为可验证的匹配构建
@@ -161,8 +162,8 @@ git push origin v1.0.1
 
 发布工作流（[.github/workflows/release.yml](.github/workflows/release.yml)）
 会验证标签格式、annotated 类型和 `main` 可达性，然后运行单测并由 GoReleaser
-构建 Linux/macOS × amd64/arm64 四个归档与 `checksums.txt`，创建 GitHub Release。
-Windows 客户端尚未进入 `.goreleaser.yaml` 发布目标，当前发布不产出 Windows 归档。
+构建 Linux/macOS × amd64/arm64 四个 tar.gz 归档、Windows amd64 zip 归档与
+`checksums.txt`，创建 GitHub Release。Windows arm64 不在发布矩阵中。
 不发布 PyPI、npm、Homebrew、Scoop 或 WinGet。
 
 发布前检查：

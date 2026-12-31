@@ -12,11 +12,12 @@
 客户端发起、使用结束即退出的组件，不是 JumpServer 服务端组件或通用 daemon。
 目标语法：`<asset>[@<server>]`，省略 `@server` 用默认服务器。
 
-支持平台：**Linux、macOS** 是已发布平台（amd64/arm64）。**Windows amd64 客户端**实现已
-落在代码树并通过 CI/交叉编译与真实 Windows 初轮验收，但仍有未通过/未跑项
-（`testdata/acceptance/WINDOWS_CHECKLIST.md`），尚未加入 GoReleaser 发布目标；不要把
-“能编译”或部分通过当作已验收。Windows 资产机、Windows arm64 客户端、Windows 资产侧
-helper 明确不支持。交互登录要求真实终端：Unix TTY 或支持 VT 输出的 Windows 控制台。
+支持平台：**Linux、macOS**（amd64/arm64）与 **Windows amd64 客户端**为已发布平台；
+Windows 客户端发布为 zip 归档。Windows 资产机、Windows arm64 客户端、Windows 资产侧
+helper 明确不支持。真实 Windows 真机验收仍有未完成/待复测项
+（`testdata/acceptance/WINDOWS_CHECKLIST.md`、`FORWARD_CHECKLIST.md`、
+`TRZSZ_CHECKLIST.md`）；不要把已发布、能编译或部分通过当作全部验收通过。
+交互登录要求真实终端：Unix TTY 或支持 VT 输出的 Windows 控制台。
 
 ## 当前状态
 
@@ -29,8 +30,8 @@ helper 明确不支持。交互登录要求真实终端：Unix TTY 或支持 VT 
   本地控制协议 2；真机验收 PARTIAL 7 PASS / 2 PARTIAL / 1 NOT RUN）、issue #13 的交互式
   `login` 本地 trzsz（PR #16，SSH/tunnel 默认启用，`--no-trzsz`/`--download-path`，
   WebSocket 不支持、ZMODEM 未实现）与 issue #9 的 Windows amd64 客户端实现（PR #12，
-  仅源码/CI，未进入 GoReleaser 发布目标）。发布产物仍为 Linux/macOS × amd64/arm64
-  四个归档。
+  发布产物包含 windows/amd64 客户端 zip；资产侧 helper 仍为 Linux/macOS）。发布产物为
+  Linux/macOS × amd64/arm64 四个 tar.gz 归档、Windows amd64 zip 与 `checksums.txt`。
 - 交互 SSH/tunnel `login` 已默认接入本地 trzsz（`trz`/`tsz`，随 v1.2.0 发布）：通过现有 PTY
   调起本机文件选择器/进度界面并传输，`--no-trzsz` 可关闭，`--download-path`
   可跳过下载选择器；WebSocket 不支持，ZMODEM 未实现。验收记录见
@@ -41,13 +42,14 @@ helper 明确不支持。交互登录要求真实终端：Unix TTY 或支持 VT 
   真机 TUN-15 在基线 `9fa1da1` 复现真实 KoKo tunnel + 真实 rsync 的慢消费者
   `stdin_overflow`（exit 10），在修复构建 `b3e4d79` 同场景、默认增量递归 1280 文件/160 MiB
   及 `--stdin-window 4MiB` 下均 exit 0 且哈希一致；真实 NFS/68 GB 全树/吞吐基准仍 NOT RUN。
-- Windows 客户端（随 v1.2.0 合入 main，但未进入发布产物）：Windows amd64 覆盖配置/认证缓存、SSH/WS 非交互、
+- Windows 客户端（随 v1.2.0 发布，Windows amd64 客户端归档已进入发布产物）：Windows amd64 覆盖配置/认证缓存、SSH/WS 非交互、
   `sftp` 的 Windows 本地盘符/UNC 路径、`exec`/`stat`/`ssh-pipe`、Windows 控制台交互
   `login`（含默认本地 trzsz 过滤、Windows 原生文件选择器和 ExitByteGuard）、
   本地 tunnel owner/client（命名管道 + 当前用户 ACL/对端 SID、LockFileEx、
   daemon 命名管道 readiness）与 `forward`（owner 持有本地 TCP 监听、helper TCP RPC 3）。
   `jms serve` 仍是 Linux/macOS 资产侧 helper。CI 增加 `windows-latest` 的 vet/test/build；
-  `.goreleaser.yaml` 在真实 Windows 验收通过前仍只发 Linux/macOS。初轮真机验收
+  `.goreleaser.yaml` 发布 windows/amd64（zip）与 Linux/macOS 归档，忽略 windows/arm64；
+  真机验收的未完成项仍需如实记录。初轮真机验收
   36 PASS / 7 FAIL / 3 BLOCKED 的详情与后续修复记录在 `WINDOWS_CHECKLIST.md`；
   0f906b48 第二轮结果：WIN-42、WIN-FWD-1..9、WIN-41 PASS，WIN-TRZ 为 5 PASS/2 PARTIAL/
   1 BLOCKED；WIN-13 直连 SSH 远端清理为共享 KoKo/传输限制（`exec --via tunnel` 可清理）、
@@ -352,8 +354,8 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   跑单测后执行 GoReleaser `release --clean`（`GITHUB_TOKEN`、`contents: write`），只发
   GitHub Releases，不接 PyPI/Homebrew 等。CI 见 `.github/workflows/ci.yml`（Ubuntu+macOS
   任务：格式、模块文件、vet、race 测试、构建与冒烟；另有 `windows-latest` 的 vet/test/
-  构建/冒烟）；不配置真实凭据。Windows 发布目标要等真实 Windows 验收通过后再加入
-  `.goreleaser.yaml`。
+  构建/冒烟）；不配置真实凭据。Windows amd64 客户端已加入 `.goreleaser.yaml` 发布目标
+  （zip；Windows arm64 忽略）；真实 Windows 未完成/待复测项仍需按验收清单记录。
 - 版本通过 `-ldflags "-X github.com/GCS-ZHN/jms-cli.Version=<v>"` 注入，`jms --version`
   使用该值；源码构建默认 `dev`。GoReleaser 配置见 `.goreleaser.yaml`；本地验证用
   `goreleaser check` 与 `goreleaser release --snapshot --clean --skip=publish`（不发布）。

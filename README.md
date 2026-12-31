@@ -16,12 +16,12 @@ permission management). Tunnel support starts an on-demand, per-target owner
 process on the local machine and an ephemeral helper on the asset; neither is a
 JumpServer service or a general-purpose daemon.
 
-- Released operating systems: **Linux and macOS** (amd64 and arm64 builds).
-  The **Windows amd64 client** implementation is in the tree and built in CI,
-  but it is not part of a release until the real-machine acceptance in
-  [WINDOWS_CHECKLIST.md](testdata/acceptance/WINDOWS_CHECKLIST.md) passes.
-  Windows assets, Windows arm64, and an asset-side Windows helper are out of
-  scope. Interactive login needs a real terminal (Unix TTY or Windows console).
+- Released operating systems: **Linux and macOS** (amd64 and arm64 builds) and
+  the **Windows amd64 client** (zip archive). Windows assets, Windows arm64,
+  and an asset-side Windows helper are out of scope. Real-machine Windows
+  acceptance results and remaining open items are tracked in
+  [WINDOWS_CHECKLIST.md](testdata/acceptance/WINDOWS_CHECKLIST.md). Interactive
+  login needs a real terminal (Unix TTY or Windows console).
 - `jms-cli` is the project name; `jms` is the binary, config name, and Go
   package name. The curl installer exposes both `jumpserver` and `jms`, with
   `jumpserver` as a symlink to `jms`.
@@ -30,10 +30,9 @@ JumpServer service or a general-purpose daemon.
 > owner-managed local TCP port forwarding (`jms forward up|status|down`),
 > native interactive `trz`/`tsz` transfers in `jms login` (enabled by default;
 > `--no-trzsz` disables it and `--download-path DIR` skips the download
-> chooser), and Windows amd64 client support in the source tree. Windows is
-> built and tested in CI but is **not yet a release artifact**: this release
-> ships the four Linux/macOS amd64/arm64 archives. Go **v1.1.1** was a bugfix
-> release for tunnel-mode `ssh-pipe`/`rsync` uploads (byte-credit stdin
+> chooser), and Windows amd64 client support, shipped as a Windows amd64 zip
+> archive alongside the four Linux/macOS amd64/arm64 tar.gz archives. Go
+> **v1.1.1** was a bugfix release for tunnel-mode `ssh-pipe`/`rsync` uploads (byte-credit stdin
 > backpressure and `--stdin-window SIZE`). Go **v1.1.0** added reusable
 > tunnels, `jms serve`, `--via tunnel`, `jms stat`, the `jms` agent skill and
 > cached Web-login reuse, and removed the local MCP server. Go **v1.0.0** was
@@ -155,17 +154,6 @@ downloads the matching archive, verifies it against the release's
 `checksums.txt`, installs the binary as `jms`, and creates `jumpserver` as a
 relative symlink to it.
 
-Windows amd64 is not yet a published release target. On Windows, build the
-client from source with Go 1.27.5 or newer:
-
-```powershell
-$env:CGO_ENABLED = "0"
-go build -o bin\jms.exe .\cmd\jms
-```
-
-The Windows build is a client only. A matching `jms serve` helper must run on
-a Linux/macOS asset; `jms serve` itself is unsupported on Windows.
-
 ```bash
 curl -fsSL https://raw.githubusercontent.com/GCS-ZHN/jms-cli/main/scripts/install.sh | sh
 ```
@@ -180,12 +168,28 @@ Otherwise it installs them into `~/.local/bin` without using `sudo`. The
 installer never edits shell configuration: if the install directory is not in
 your current `PATH`, it prints the line to add to your shell's startup file.
 
+### Windows (amd64)
+
+Download `jms-cli_<version>_windows_amd64.zip` from
+[GitHub Releases](https://github.com/GCS-ZHN/jms-cli/releases), verify it
+against the release's `checksums.txt`, extract `jms.exe`, and place it on your
+`PATH`. The Windows build is a client only: a matching `jms serve` helper must
+run on a Linux/macOS asset; `jms serve` itself is unsupported on Windows.
+
+You can also build the client from source with Go 1.27.5 or newer:
+
+```powershell
+$env:CGO_ENABLED = "0"
+go build -o bin\jms.exe .\cmd\jms
+```
+
 ### GitHub Releases
 
 Download the archive for your OS/architecture from
 [GitHub Releases](https://github.com/GCS-ZHN/jms-cli/releases):
 `jms-cli_<version>_<os>_<arch>.tar.gz` (e.g.
-`jms-cli_1.2.0_darwin_arm64.tar.gz`). Each release also publishes
+`jms-cli_1.2.0_darwin_arm64.tar.gz`) or
+`jms-cli_<version>_windows_amd64.zip` on Windows. Each release also publishes
 `checksums.txt` with SHA256 sums. Verify the archive, extract `jms`, and place
 the binary on your `PATH`.
 
@@ -1120,9 +1124,11 @@ or silence them. See the package documentation
 
 ## Known limitations
 
-- **Platform scope**: Linux and macOS are released; the Windows amd64 client
-  is implemented and CI-built but has not completed real Windows acceptance,
-  so it is not yet a published target. Interactive login requires a real
+- **Platform scope**: Linux and macOS (amd64/arm64) and the Windows amd64
+  client are released. Windows assets, Windows arm64 clients, and an
+  asset-side Windows helper are unsupported; real Windows acceptance still has
+  open/partial items recorded in
+  [WINDOWS_CHECKLIST.md](testdata/acceptance/WINDOWS_CHECKLIST.md). Interactive login requires a real
   terminal. Real local Linux terminal/PTY behavior and the Linux Secret
   Service keyring have not been live-tested (the existing terminal acceptance
   host was macOS; a Linux asset helper's PTY was exercised through the tunnel

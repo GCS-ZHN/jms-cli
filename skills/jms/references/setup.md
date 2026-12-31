@@ -6,10 +6,10 @@ create users, grant permissions, or manage assets on the JumpServer side.
 
 ## Supported platforms and config location
 
-- Linux and macOS (amd64/arm64) are released. The Windows amd64 client is
-  implemented in the mainline but is not a published release until real
-  Windows acceptance completes; Windows assets and arm64 clients are not
-  supported.
+- Linux and macOS (amd64/arm64) and the Windows amd64 client are released
+  (Windows client only; Windows assets, Windows arm64 clients, and an
+  asset-side Windows helper are not supported). Real Windows acceptance still
+  has open items in `testdata/acceptance/WINDOWS_CHECKLIST.md`.
 - `jms login` and the interactive `config add` / MFA prompts require a real
   local terminal (Unix TTY or Windows console; redirected interactive
   stdin/stdout is rejected on Windows).
