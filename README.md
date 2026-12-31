@@ -26,8 +26,14 @@ JumpServer service or a general-purpose daemon.
   package name. The curl installer exposes both `jumpserver` and `jms`, with
   `jumpserver` as a symlink to `jms`.
 
-> **Release status.** Go **v1.2.1** is the current release. It is a bugfix
-> release for tunnel Web-session expiry: the local tunnel owner now renews a
+> **Release status.** Go **v1.2.2** is the current release. It is a bugfix
+> release for tunnel helper lookup: bare helper names (the default `jms`) are
+> now resolved with an explicit common PATH prefix (`$HOME/.local/bin`,
+> `$HOME/bin`, `/usr/local/bin`, `/opt/homebrew/bin`, `/usr/bin`, `/bin`,
+> `/usr/local/sbin`, `/usr/sbin`, `/sbin`) plus the inherited PATH, so
+> `jms tunnel up` no longer depends on the asset shell profile adding
+> `$HOME/.local/bin` for non-interactive shells. Go **v1.2.1** was the previous
+> bugfix release for tunnel Web-session expiry: the local tunnel owner now renews a
 > rejected API session with the in-memory refresh credentials handed over at
 > owner creation, and if automatic renewal is impossible the next
 > `--via tunnel` command logs in, hot-swaps the fresh in-memory session
@@ -196,7 +202,7 @@ go build -o bin\jms.exe .\cmd\jms
 Download the archive for your OS/architecture from
 [GitHub Releases](https://github.com/GCS-ZHN/jms-cli/releases):
 `jms-cli_<version>_<os>_<arch>.tar.gz` (e.g.
-`jms-cli_1.2.1_darwin_arm64.tar.gz`) or
+`jms-cli_1.2.2_darwin_arm64.tar.gz`) or
 `jms-cli_<version>_windows_amd64.zip` on Windows. Each release also publishes
 `checksums.txt` with SHA256 sums. Verify the archive, extract `jms`, and place
 the binary on your `PATH`.
@@ -212,7 +218,7 @@ sudo ln -sfn jms /usr/local/bin/jumpserver
 
 ```bash
 go install github.com/GCS-ZHN/jms-cli/cmd/jms@latest
-go install github.com/GCS-ZHN/jms-cli/cmd/jms@v1.2.1   # pin the current release
+go install github.com/GCS-ZHN/jms-cli/cmd/jms@v1.2.2   # pin the current release
 ```
 
 ### Build from source
@@ -225,11 +231,11 @@ go build -o bin/jms ./cmd/jms
 ```
 
 Release builds inject the version at link time for `jms --version`. The release
-workflow injects the tag without its leading `v` (tag `v1.2.1` -> `1.2.1`):
+workflow injects the tag without its leading `v` (tag `v1.2.2` -> `1.2.2`):
 
 ```bash
-go build -ldflags "-X github.com/GCS-ZHN/jms-cli.Version=1.2.1" -o bin/jms ./cmd/jms
-./bin/jms --version       # jms version 1.2.1
+go build -ldflags "-X github.com/GCS-ZHN/jms-cli.Version=1.2.2" -o bin/jms ./cmd/jms
+./bin/jms --version       # jms version 1.2.2
 ```
 
 For `jms tunnel`, every participant must carry a verifiable version **and**

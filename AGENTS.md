@@ -22,9 +22,17 @@ helper 明确不支持。真实 Windows 真机验收仍有未完成/待复测项
 ## 当前状态
 
 - 当前代码树是 Go 实现：P0/P1/P2 已落地（配置/认证/SSH/WS/PTY/SFTP/中继/ssh-pipe/
-  公开库/发布配置与文档）。Go **v1.2.1** 是当前正式发布版本（v1.2.0 为上一发布，v1.1.1
+  公开库/发布配置与文档）。Go **v1.2.2** 是当前正式发布版本（v1.2.1 为上一发布，v1.2.0
   更早，v1.0.0 是首个 Go 正式发布版本）；CI/CD 已切换为 Go 工作流，当前许可证为
   MITNC-1.0。
+- **v1.2.2** 是 tunnel helper 查找的 bugfix release：`--serve-command` 裸命令名（默认
+  `jms`）在资产 shell 中使用显式常见 `PATH` 前缀（`$HOME/.local/bin`、`$HOME/bin`、
+  `/usr/local/bin`、`/opt/homebrew/bin`、`/usr/bin`、`/bin`、`/usr/local/sbin`、
+  `/usr/sbin`、`/sbin`）加现有 `PATH` 查找，不依赖资产 shell profile 是否设置用户目录；
+  含 `/` 的显式路径按原样执行（不展开 `~`）。真机 TUN-17 验证见
+  `TUNNEL_CHECKLIST.md`（helper 仅以裸名 `jms-pathfix` 放在 `~/.local/bin`，非交互 PATH 中
+  不存在，新 owner 成功找到并运行）。修复为共享 Go 代码，Linux/macOS 归档与 Windows amd64
+  zip 均包含（Windows 资产 helper 仍不支持）。
 - **v1.2.1** 是 tunnel Web 会话过期修复的 bugfix release：owner 用创建时经内存交接的
   refresh 凭据自动续期，自动续期失败时下一次复用命令正常 Login 并经 owner-only 本地
   控制端点 `RenewSession` 热替换会话，只重试操作前校验，不重建 owner、不丢 forward 映射、
