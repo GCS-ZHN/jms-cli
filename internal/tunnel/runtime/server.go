@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -40,8 +39,12 @@ type daemon struct {
 	targetKey string
 	buildInfo buildinfo.Info
 	session   jumpserver.Session
-	opener    Opener
-	forwards  *forwardManager
+	// sessionSlot is the same swappable session handed to the opener. It is
+	// set by runDaemon; revalidate and link setup read the current session
+	// through it after a CLI-driven renew.
+	sessionSlot *sessionSlot
+	opener      Opener
+	forwards    *forwardManager
 
 	endpointPath string
 	lockPath     string
@@ -60,8 +63,12 @@ type daemon struct {
 	idleTimeout  time.Duration
 	idleDisabled bool
 
-	mu               sync.Mutex
-	authExpired      bool
+	mu sync.Mutex
+	// authFailure is a non-blocking diagnostic bit: it records that the most
+	// recent session-backed authentication attempt failed. It never rejects
+	// operations on its own and is cleared by a successful revalidation,
+	// link setup or session renew.
+	authFailure      bool
 	shuttingDown     bool
 	activeOps        int
 	pendingOpens     int
@@ -76,6 +83,9 @@ type daemon struct {
 
 	// setupMu serializes asset link setup/verification.
 	setupMu sync.Mutex
+	// renewMu serializes CLI-driven session hot-swaps so validation and swap
+	// of one replacement cannot interleave with another.
+	renewMu sync.Mutex
 
 	activityCh      chan struct{}
 	shutdownCh      chan struct{}
@@ -311,7 +321,7 @@ func (d *daemon) buildStatus(compatible bool) Status {
 		ForwardListeners: d.forwardListeners,
 		ForwardCount:     d.forwardCount,
 	}
-	if d.authExpired {
+	if d.authFailure {
 		st.Auth = AuthExpired
 	}
 
@@ -336,8 +346,6 @@ func (d *daemon) buildStatus(compatible bool) Status {
 	switch {
 	case d.shuttingDown:
 		st.State = StateShuttingDown
-	case d.authExpired:
-		st.State = StateAuthExpired
 	case !live.Up:
 		st.State = StateDegraded
 	default:
@@ -366,19 +374,27 @@ func (d *daemon) buildStatus(compatible bool) Status {
 	return st
 }
 
-// markAuthExpired latches the expired authentication state. A restored
-// session cannot be renewed, so the state never returns to valid.
-func (d *daemon) markAuthExpired() {
+// markAuthFailure records that the most recent session-backed authentication
+// attempt failed. It is diagnostic only: operations keep trying, and a later
+// successful renewal, revalidation or CLI hot-swap clears it.
+func (d *daemon) markAuthFailure() {
 	d.mu.Lock()
-	d.authExpired = true
+	d.authFailure = true
 	d.mu.Unlock()
-	// Configured listeners must not keep an unusable owner alive forever.
-	d.signalActivity()
+}
+
+// clearAuthFailure clears the authentication diagnostic after a successful
+// session-backed operation.
+func (d *daemon) clearAuthFailure() {
+	d.mu.Lock()
+	d.authFailure = false
+	d.mu.Unlock()
 }
 
 // forwardRequestSucceeded records one completed add request. Listener
-// definitions suppress idle expiry while authentication remains usable; they
-// do not count as business operations or reset the idle clock on their own.
+// definitions suppress idle expiry regardless of the authentication
+// diagnostic; they do not count as business operations or reset the idle
+// clock on their own.
 func (d *daemon) forwardRequestSucceeded(added int) {
 	d.mu.Lock()
 	d.forwardListeners += added
@@ -401,11 +417,12 @@ func (d *daemon) forwardMappingsRemoved(removed int) {
 	d.signalActivity()
 }
 
-// authExpiredNow reports whether authentication has expired.
-func (d *daemon) authExpiredNow() bool {
+// authFailureNow reports whether the last session-backed authentication
+// attempt failed. It is a diagnostic and never blocks operations.
+func (d *daemon) authFailureNow() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.authExpired
+	return d.authFailure
 }
 
 // isShuttingDown reports whether shutdown has been requested.
@@ -537,7 +554,7 @@ func (d *daemon) idleLoop() {
 	for {
 		d.mu.Lock()
 		active := d.activeOps + d.pendingOpens
-		held := d.forwardListeners > 0 && !d.authExpired
+		held := d.forwardListeners > 0
 		shutting := d.shuttingDown
 		disabled := d.idleDisabled
 		last := d.lastActivity
@@ -571,80 +588,94 @@ func (d *daemon) idleLoop() {
 	}
 }
 
-// isAuthError reports whether err is a JumpServer authentication rejection.
+// isAuthError reports whether err is a JumpServer authentication rejection
+// that the restored session may be able to renew. It covers 401 responses,
+// explicit 403 authentication rejections and sessions that cannot renew
+// themselves.
 func isAuthError(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, jumpserver.ErrAuth) {
-		return true
-	}
-	var authErr *jumpserver.AuthError
-	if errors.As(err, &authErr) {
-		return true
-	}
-	var apiErr *jumpserver.APIError
-	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnauthorized {
-		return true
-	}
-	return false
+	return jumpserver.IsAuthenticationRejection(err)
 }
 
-// revalidate resolves the bound asset through the restored session and
-// checks that its identity still matches. It never logs in. Authentication
-// rejection latches the expired state; changed identity is reported without
-// changing the latch.
-func (d *daemon) revalidate(ctx context.Context) (jumpserver.Asset, error) {
-	if d.authExpiredNow() {
-		return jumpserver.Asset{}, fmt.Errorf("%w: restored session can no longer be used", ErrAuthExpired)
-	}
+// revalidateAssetWithSession resolves the bound asset through session and
+// checks that its identity still matches target. It only issues authenticated
+// GET requests; the session may renew a rejected Bearer once using its own
+// in-memory credentials. Errors are secret-free and classified.
+func revalidateAssetWithSession(ctx context.Context, session jumpserver.Session, target Target) (jumpserver.Asset, error) {
 	// Revalidation must not simply echo the bound overrides: ResolveAsset
 	// copies non-empty account/protocol overrides into its result, which
 	// cannot prove that the current permissions still grant them. The
 	// concrete session's RevalidateAsset checks the current asset detail
 	// against the bound choices using GET requests only.
-	checker, ok := d.session.(interface {
+	checker, ok := session.(interface {
 		RevalidateAsset(context.Context, string, string, string) (jumpserver.Asset, error)
 	})
 	if !ok {
 		return jumpserver.Asset{}, fmt.Errorf("%w: restored session cannot revalidate account and protocol permissions", ErrUnavailable)
 	}
-	asset, err := checker.RevalidateAsset(ctx, d.target.AssetName, d.target.Account, d.target.Protocol)
+	asset, err := checker.RevalidateAsset(ctx, target.AssetName, target.Account, target.Protocol)
 	if err != nil {
-		if errors.Is(err, jumpserver.ErrAssetPermission) {
+		switch {
+		case errors.Is(err, jumpserver.ErrAssetPermission):
 			return jumpserver.Asset{}, fmt.Errorf("%w: %w", ErrIdentityChanged, err)
-		}
-		if isAuthError(err) {
-			d.markAuthExpired()
+		case isAuthError(err):
 			return jumpserver.Asset{}, fmt.Errorf("%w: %w", ErrAuthExpired, err)
-		}
-		if errors.Is(err, jumpserver.ErrAssetNotFound) {
+		case errors.Is(err, jumpserver.ErrAssetNotFound):
 			return jumpserver.Asset{}, fmt.Errorf("%w: %w", ErrAssetNotFound, err)
+		default:
+			return jumpserver.Asset{}, fmt.Errorf("%w: revalidate asset: %w", ErrUnavailable, err)
 		}
-		return jumpserver.Asset{}, fmt.Errorf("%w: revalidate asset: %w", ErrUnavailable, err)
 	}
-	if err := d.matchAsset(asset); err != nil {
+	if err := matchAssetIdentity(session, target, asset); err != nil {
 		return jumpserver.Asset{}, err
 	}
+	return asset, nil
+}
+
+// matchAssetIdentity compares a freshly resolved asset and the session's
+// server URL with the identity bound at startup.
+func matchAssetIdentity(session jumpserver.Session, target Target, asset jumpserver.Asset) error {
+	if normalizeBaseURL(session.BaseURL()) != normalizeBaseURL(target.Server.BaseURL) {
+		return fmt.Errorf("%w: server URL changed", ErrIdentityChanged)
+	}
+	if asset.ID != target.AssetID {
+		return fmt.Errorf("%w: asset id changed from %q to %q", ErrIdentityChanged, target.AssetID, asset.ID)
+	}
+	if asset.Account != target.Account {
+		return fmt.Errorf("%w: asset account changed from %q to %q", ErrIdentityChanged, target.Account, asset.Account)
+	}
+	if asset.Protocol != target.Protocol {
+		return fmt.Errorf("%w: asset protocol changed from %q to %q", ErrIdentityChanged, target.Protocol, asset.Protocol)
+	}
+	return nil
+}
+
+// revalidate resolves the bound asset through the restored session and
+// checks that its identity still matches. The session may renew its Bearer
+// from in-memory credentials first; an authentication rejection that remains
+// after that bounded renewal is recorded as a non-blocking diagnostic and
+// reported as ErrAuthExpired. A successful session-authenticated
+// revalidation clears the diagnostic.
+func (d *daemon) revalidate(ctx context.Context) (jumpserver.Asset, error) {
+	asset, err := revalidateAssetWithSession(ctx, d.session, d.target)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrAuthExpired):
+			d.markAuthFailure()
+		case errors.Is(err, ErrIdentityChanged), errors.Is(err, ErrAssetNotFound):
+			// The authenticated API calls succeeded; only the bound identity
+			// or permission set changed.
+			d.clearAuthFailure()
+		}
+		return jumpserver.Asset{}, err
+	}
+	d.clearAuthFailure()
 	return asset, nil
 }
 
 // matchAsset compares a freshly resolved asset and the restored session's
 // server URL with the identity bound at startup.
 func (d *daemon) matchAsset(asset jumpserver.Asset) error {
-	if normalizeBaseURL(d.session.BaseURL()) != d.target.Server.BaseURL {
-		return fmt.Errorf("%w: server URL changed", ErrIdentityChanged)
-	}
-	if asset.ID != d.target.AssetID {
-		return fmt.Errorf("%w: asset id changed from %q to %q", ErrIdentityChanged, d.target.AssetID, asset.ID)
-	}
-	if asset.Account != d.target.Account {
-		return fmt.Errorf("%w: asset account changed from %q to %q", ErrIdentityChanged, d.target.Account, asset.Account)
-	}
-	if asset.Protocol != d.target.Protocol {
-		return fmt.Errorf("%w: asset protocol changed from %q to %q", ErrIdentityChanged, d.target.Protocol, asset.Protocol)
-	}
-	return nil
+	return matchAssetIdentity(d.session, d.target, asset)
 }
 
 // verifyLink checks helper identity, RPC protocol and required capabilities
@@ -670,19 +701,20 @@ func (d *daemon) verifyLink(info LinkInfo) error {
 	return nil
 }
 
-// classifyLinkError maps an Ensure failure to a classified error and latches
-// authentication expiry when the session was rejected.
+// classifyLinkError maps an Ensure failure to a classified error and records
+// an authentication diagnostic when the session was rejected. The diagnostic
+// does not latch: later operations retry authentication.
 func (d *daemon) classifyLinkError(err error) error {
 	if err == nil {
 		return nil
 	}
-	if isAuthError(err) {
-		d.markAuthExpired()
-		return fmt.Errorf("%w: %w", ErrAuthExpired, err)
-	}
 	if errors.Is(err, ErrAuthExpired) {
-		d.markAuthExpired()
+		d.markAuthFailure()
 		return err
+	}
+	if isAuthError(err) {
+		d.markAuthFailure()
+		return fmt.Errorf("%w: %w", ErrAuthExpired, err)
 	}
 	if errors.Is(err, ErrHelper) || errors.Is(err, ErrIncompatible) || errors.Is(err, ErrUnsupported) ||
 		errors.Is(err, ErrUnavailable) {
@@ -696,16 +728,10 @@ func (d *daemon) classifyLinkError(err error) error {
 // operation and are not retried here beyond the transport's own fresh-token
 // retry; the operation itself is never retried.
 func (d *daemon) ensureLink(ctx context.Context, asset jumpserver.Asset) (LinkInfo, error) {
-	if d.authExpiredNow() {
-		return LinkInfo{}, fmt.Errorf("%w: restored session can no longer be used", ErrAuthExpired)
-	}
 	d.setupMu.Lock()
 	defer d.setupMu.Unlock()
 	if d.isShuttingDown() {
 		return LinkInfo{}, fmt.Errorf("%w: tunnel owner is shutting down", ErrUnavailable)
-	}
-	if d.authExpiredNow() {
-		return LinkInfo{}, fmt.Errorf("%w: restored session can no longer be used", ErrAuthExpired)
 	}
 	setupCtx, cancel := context.WithTimeout(ctx, linkSetupTimeout)
 	defer cancel()
@@ -713,6 +739,10 @@ func (d *daemon) ensureLink(ctx context.Context, asset jumpserver.Asset) (LinkIn
 	if err != nil {
 		return LinkInfo{}, d.classifyLinkError(err)
 	}
+	// Establishing or verifying the link used the current session (including
+	// creating a fresh one-use token), so any previous authentication failure
+	// diagnostic is stale.
+	d.clearAuthFailure()
 	if err := d.verifyLink(info); err != nil {
 		return LinkInfo{}, err
 	}
@@ -806,7 +836,7 @@ func (d *daemon) serveConn(conn net.Conn) {
 	}
 	switch hello.Kind {
 	case kindStatus, kindDown:
-	case kindOpen, kindForward:
+	case kindOpen, kindForward, kindRenew:
 		if hello.TargetKey == "" {
 			_ = sc.writeError(fmt.Errorf("%w: request requires a target key", ErrIncompatible))
 			return
@@ -816,7 +846,7 @@ func (d *daemon) serveConn(conn net.Conn) {
 		return
 	}
 	compatible := hello.BuildInfo.Equal(d.buildInfo)
-	if (hello.Kind == kindOpen || hello.Kind == kindForward) && !compatible {
+	if (hello.Kind == kindOpen || hello.Kind == kindForward || hello.Kind == kindRenew) && !compatible {
 		_ = sc.writeError(fmt.Errorf("%w: daemon build %s, client build %s", ErrIncompatible, d.buildInfo, hello.BuildInfo))
 		return
 	}
@@ -840,6 +870,8 @@ func (d *daemon) serveConn(conn net.Conn) {
 		d.handleOpen(sc)
 	case kindForward:
 		d.handleForward(sc)
+	case kindRenew:
+		d.handleRenew(sc)
 	}
 }
 

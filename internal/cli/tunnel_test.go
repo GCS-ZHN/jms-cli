@@ -2,13 +2,16 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/GCS-ZHN/jms-cli/internal/buildinfo"
+	"github.com/GCS-ZHN/jms-cli/internal/config"
 	"github.com/GCS-ZHN/jms-cli/internal/console"
+	"github.com/GCS-ZHN/jms-cli/internal/jumpserver"
 	"github.com/GCS-ZHN/jms-cli/internal/tunnel/runtime"
 )
 
@@ -44,6 +47,35 @@ func TestRunLoginTunnelPreflightsTerminalBeforeTunnel(t *testing.T) {
 	err := runLoginTunnel(context.Background(), Deps{}, "unused-config", Target{Asset: "web"}, &loginOptions{})
 	if !errors.Is(err, console.ErrNotTerminal) {
 		t.Fatalf("runLoginTunnel error = %v, want console.ErrNotTerminal", err)
+	}
+}
+
+func TestTunnelLoginInteractiveMFAOnly(t *testing.T) {
+	server := config.Server{Name: "fake", Host: "fake.invalid", Username: "alice", Password: "pw"}
+
+	h := newHarness(t)
+	h.requireMFA = true
+	h.input = strings.NewReader("123456\n")
+	if _, err := tunnelLogin(context.Background(), h.deps(), server, true); err != nil {
+		t.Fatalf("interactive tunnelLogin: %v", err)
+	}
+	if h.mfaCalls != 1 || h.mfaCodeSeen != "123456" {
+		t.Fatalf("interactive MFA calls=%d code=%q, want 1/123456", h.mfaCalls, h.mfaCodeSeen)
+	}
+
+	h2 := newHarness(t)
+	h2.requireMFA = true
+	input := strings.NewReader("rsync-protocol-bytes")
+	h2.input = input
+	_, err := tunnelLogin(context.Background(), h2.deps(), server, false)
+	if !errors.Is(err, jumpserver.ErrMFARequired) {
+		t.Fatalf("non-interactive tunnelLogin error = %v, want ErrMFARequired", err)
+	}
+	if h2.lastLoginOpts.MFA != nil {
+		t.Fatal("non-interactive tunnelLogin injected an MFA provider")
+	}
+	if input.Len() != len("rsync-protocol-bytes") {
+		t.Fatalf("non-interactive tunnelLogin consumed %d stdin bytes", len("rsync-protocol-bytes")-input.Len())
 	}
 }
 
@@ -106,7 +138,7 @@ func TestTunnelStatusViewReportsRequiredFields(t *testing.T) {
 			Account: "@USER", Protocol: "ssh",
 		},
 		PID: 1234, Uptime: 2*time.Hour + 3*time.Minute + 4*time.Second,
-		State: runtime.StateReady, Link: runtime.LinkUp, Auth: runtime.AuthValid,
+		State: runtime.StateReady, Link: runtime.LinkUp, Auth: runtime.AuthExpired,
 		Helper: runtime.HelperStatus{
 			BuildInfo: buildinfo.Info{Version: "1.1.0", Revision: "abc"},
 			Protocol:  2, ServePID: 5678, ServePort: 40139,
@@ -147,6 +179,25 @@ func TestTunnelStatusViewReportsRequiredFields(t *testing.T) {
 	}
 	if !strings.Contains(human.String(), "forwarding: listeners=2 total=4") {
 		t.Fatalf("human status missing forwarding line:\n%s", human.String())
+	}
+	if strings.Contains(human.String(), "auth=") || strings.Contains(human.String(), "auth_expired") {
+		t.Fatalf("tunnel status human output exposed authentication state:\n%s", human.String())
+	}
+	encoded, err := json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(encoded, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := fields["auth"]; exists {
+		t.Fatalf("tunnel status JSON exposed auth field: %s", encoded)
+	}
+	legacy := status
+	legacy.State = runtime.StateAuthExpired
+	if got := tunnelStatusFor(legacy).State; got != string(runtime.StateDegraded) {
+		t.Fatalf("legacy auth_expired state projected as %q, want degraded", got)
 	}
 }
 

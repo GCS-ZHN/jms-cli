@@ -24,6 +24,12 @@ const (
 	// and daemon may only exchange messages when both agree on it. The
 	// transport is a Unix socket on Linux/macOS and a named pipe on Windows;
 	// the frames are identical on both.
+	//
+	// The version intentionally stays 2. The renew request kind and
+	// frameRenew/frameRenewOK frames are appended to protocol 2 as an additive
+	// extension served only to same-build owners, so a newer CLI can still
+	// query status and explicit down on older v1.1/v1.2 protocol-2 owners.
+	// The asset-side helper RPC protocol is independent and remains 3.
 	ProtocolVersion = 2
 
 	// ReadinessFD is the inherited descriptor (ExtraFiles[0] in the child)
@@ -192,8 +198,10 @@ const (
 	// StateDegraded means the asset link is down (helper or transport lost)
 	// and a new operation will try to re-establish it once.
 	StateDegraded State = "degraded"
-	// StateAuthExpired means the restored session was rejected; no further
-	// operations are accepted.
+	// StateAuthExpired is the legacy authentication state. Owners never report
+	// it anymore: a rejected session is an internal diagnostic (see Auth on
+	// Status) and does not block the tunnel, so State is always ready, degraded
+	// or shutting_down. The constant is retained for source compatibility.
 	StateAuthExpired State = "auth_expired"
 	// StateShuttingDown means the owner is stopping.
 	StateShuttingDown State = "shutting_down"
@@ -209,14 +217,19 @@ const (
 	LinkDown LinkState = "down"
 )
 
-// AuthState is the daemon's view of its restored session.
+// AuthState is the daemon's internal authentication diagnostic. It is not a
+// tunnel state and does not block the asset link or existing streams; the CLI
+// may use it to decide whether to renew the session proactively.
 type AuthState string
 
 const (
-	// AuthValid means the restored session has not been rejected.
+	// AuthValid means the most recent session-authenticated request succeeded
+	// (or no rejection was observed since the owner started).
 	AuthValid AuthState = "valid"
-	// AuthExpired means the restored session was rejected and cannot be
-	// renewed.
+	// AuthExpired means the most recent automatic Bearer renewal or asset
+	// revalidation failed. The owner can still serve operations that do not
+	// need the API, retries authentication on the next operation, and returns
+	// to AuthValid after a successful renewal, revalidation or CLI hot-swap.
 	AuthExpired AuthState = "expired"
 )
 
@@ -238,13 +251,17 @@ type Status struct {
 	Daemon          buildinfo.Info `json:"daemon"`
 	// Compatible is computed against the querying client's build identity. It
 	// is true only when both builds validate and are equal.
-	Compatible   bool           `json:"compatible"`
-	Target       Target         `json:"target"`
-	PID          int            `json:"pid"`
-	StartedAt    time.Time      `json:"started_at"`
-	Uptime       time.Duration  `json:"uptime"`
-	State        State          `json:"state"`
-	Link         LinkState      `json:"link_state"`
+	Compatible bool          `json:"compatible"`
+	Target     Target        `json:"target"`
+	PID        int           `json:"pid"`
+	StartedAt  time.Time     `json:"started_at"`
+	Uptime     time.Duration `json:"uptime"`
+	State      State         `json:"state"`
+	Link       LinkState     `json:"link_state"`
+	// Auth is an internal diagnostic for the CLI's renewal decision. It is
+	// not a tunnel state, is not a user-facing status field and is not shown
+	// by the CLI; State remains ready while the link is usable even when Auth
+	// is expired.
 	Auth         AuthState      `json:"auth"`
 	Helper       HelperStatus   `json:"helper"`
 	Capabilities []string       `json:"capabilities,omitempty"`
@@ -262,8 +279,8 @@ type Status struct {
 	// no operation is active; it is zero while operations are active.
 	IdleFor time.Duration `json:"idle_for"`
 	// ForwardListeners is the number of persistent and foreground port
-	// mappings currently owned by this daemon. While this is nonzero and
-	// authentication remains valid, the owner is not idle-expired.
+	// mappings currently owned by this daemon. While this is nonzero the owner
+	// is not idle-expired, even if the last API authentication attempt failed.
 	ForwardListeners int `json:"forward_listeners"`
 	// ForwardCount counts successful add requests (one per CLI `forward up`)
 	// for this owner's lifetime.

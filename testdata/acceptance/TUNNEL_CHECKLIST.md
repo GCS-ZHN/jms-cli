@@ -39,6 +39,44 @@ permission-list revalidation, separate status protocol fields and the `--via`
 help updates. `93a46dc` only changes helper ready-state publication order
 (stress/race tested; no live rerun needed). See "Notes and interpretation".
 
+**Current session-recovery contract (TUN-16 real run PASS for the core paths; remaining sub-items NOT RUN):**
+creating an owner still performs one foreground login and hands `SessionState`
+plus in-memory refresh credentials over inherited stdin. A later 401 or
+explicit authentication 403 from `RevalidateAsset` or
+`CreateConnectionToken` is renewed inside the owner with those credentials and
+the original REST request is retried once; if renewal fails, the next
+owner-reusing command recovers in one of two ways. Open-based commands
+(`exec`/`login`/`sftp`/`ssh-pipe` via `--via tunnel`) get the authentication
+failure from the pre-start Open, run a normal Login (interactive commands may
+prompt MFA on a TTY; `ssh-pipe` stays non-interactive and never reads stdin),
+verify the fresh session with one lightweight authenticated
+`ListAssets(limit=1)` GET, send `RenewSession` over the owner-only local
+control endpoint, and retry only the pre-start Open once. `forward up` and
+`tunnel up` do not call Open: when reusing an owner they check its internal
+pending-refresh diagnostic (not shown in tunnel status) and, if present, do
+the same normal Login, `ListAssets(limit=1)` verification, and `RenewSession`
+before adding mappings or returning status, with no Open retry. Neither path
+recreates the owner, loses forward mappings, or replays started operations.
+`tunnel status`/`tunnel up --json` expose only tunnel-owned state (`state` =
+`ready`/`degraded`/`shutting_down`; link, daemon/helper/client, counts, idle,
+capabilities, forwarding) and no longer have an `auth` field; human output has
+no `auth=...`. For compatibility, a legacy internal `state=auth_expired` from
+an older protocol-2 owner is normalized to `state=degraded` in the display
+projection and never displayed as tunnel state. Automatic renewal or fallback
+re-login adds a platform login to audit records. Live TUN-16 evidence on
+`1.2.0-dev-authfix` + revision `242fef808ac412688911e56267226f91cccbab19`
+covers the real 401 owner automatic renewal, CLI Login + `RenewSession`
+hot-swap, unchanged owner/helper PIDs, preserved forward mapping, status
+without an `auth` field, and legacy protocol-2 owner visibility/normalization.
+It did not wait for natural 24-hour TTL expiry, require interactive MFA
+without an OTP secret, run `ssh-pipe --via tunnel` against a real 401,
+exercise `forward up`/`tunnel up` proactive refresh or forward data-plane
+per-connection 401 auto-renewal (FWD-9 remains NOT RUN), or verify active
+streams surviving expiry. Earlier observations above and in the TUN rows below
+(including status `auth: "valid"` from older builds) retain their historical
+values; those are not the current status schema and are not evidence for
+TUN-16's new session-recovery checks.
+
 ## Purpose and evidence rules
 
 - **Acceptance must use REAL resources**: the real authorized JumpServer/KoKo
@@ -57,7 +95,7 @@ help updates. `93a46dc` only changes helper ready-state publication order
   host; this record transcribes the lead's real runs and saved artifacts.
 - The current e2e harness has **no** `TestLiveTunnel*` or `TestLiveStat*`
   tests. Package-level tests are regression coverage; see
-  `docs/go-tunnel.md` §7 for their scope.
+  `docs/go-tunnel.md` §8 for their scope.
 
 ## Build and environment
 
@@ -71,10 +109,14 @@ help updates. `93a46dc` only changes helper ready-state publication order
 | Issue #10 baseline build | `9fa1da1d8e1c548781afc5826f947afe4f615f07` (clean v1.1.0 source; runs TUN-15 baseline; local CLI and temporary asset helper both `1.1.0-dev` + this revision) |
 | Issue #10 fixed/tunable build | `b3e4d795469bd6a192924acc0c7cd64fb75b216c` (clean commits `9aeb794` + `b3e4d79`; runs TUN-15 fixed; local CLI and temporary asset helper both `1.1.0-dev` + this revision) |
 | v1.1.1 release build | `93e5b1de51f8f76040f4b04b59d2670c878ddf5c` (annotated tag `v1.1.1`, PR #11 merge containing `9aeb794`/`b3e4d79` + release-status docs; built by Release workflow `52544212870`) |
+| Session-recovery acceptance build (TUN-16) | `1.2.0-dev-authfix` + revision `242fef808ac412688911e56267226f91cccbab19` (`vcs.modified=true`, built from the uncommitted worktree; local CLI, owner daemon and asset helper all reported this identity) |
+| TUN-16 helper identity / installs | Asset helper SHA256 `23685676531c9bd18f0b0689feb79c3333060f7e510faa427ed668fedaf1e0c2`; installed on the asset at `/usr/local/bin/jms` and the asset user's `~/.local/bin/jms`; local `~/.local/bin/jms` updated to the same build (manual-test installs, not a published release artifact) |
 | Local CLI | macOS arm64, built at `27f72d4`, `fb69299`, and installed at `2f03fb3` as `jms-go` for manual testing |
 | Asset helper | Linux x86-64, built from the same revision as the local CLI for each live run; `dev` for the first runs, installed at `2f03fb3` as `/usr/local/bin/jms` for manual testing |
 | Protocol layers | local CLI/daemon `protocol_version=1`; helper RPC `helper_protocol_version=2`; helper startup protocol `1` |
 | Capabilities | `exec`, `pty`, `stdio`, `sftp` |
+| Protocol layers (current contract; not observed in the TUN-1..TUN-15 rows) | local CLI/daemon `protocol_version=2` (including the backwards-compatible `RenewSession` request, same-build owner only); helper RPC `helper_protocol_version=3`; helper startup protocol `1` |
+| Capabilities (current contract; `tcp` added for forward in v1.2.0) | `exec`, `pty`, `stdio`, `sftp`, `tcp` |
 | KoKo prerequisites | `ENABLE_VSCODE_SUPPORT` and `ENABLE_LOCAL_PORT_FORWARD` enabled on the authorized server (no server-side changes were made by `jms`) |
 | Test target | `home_server@home` (redacted host/account), with real credentials from the user's installed config |
 
@@ -174,8 +216,10 @@ installed locally and on the asset as `1.1.0-dev` for manual testing.
 
 ### Temporary test artifacts (not product paths)
 
-All of the following were **temporary test artifacts**, not distributed or
-installed product paths, and are being removed after verification by the lead:
+All of the following were **temporary test artifacts or manual-test installs**,
+not distributed or installed product paths. Temporary artifacts are removed
+after verification by the lead; the TUN-16 worktree binaries may remain as
+manual-test installs for the user:
 
 - `/tmp/jms-tunnel-e2e-2359` — temporary Linux helper launcher on the asset
   used through `tunnel up --serve-command`; not on `PATH` and not a server
@@ -200,6 +244,13 @@ installed product paths, and are being removed after verification by the lead:
   `/var/tmp/jms-issue10-*`; local `/tmp/jms-issue10/` source tree, binaries,
   logs and temporary baseline clone. All are test artifacts (not product
   paths) and were removed after verification.
+- TUN-16 temporary artifacts: the in-process real harness used to invalidate
+  the owner's in-memory Bearer and cookie and drive the real CLI against the
+  real JumpServer/OTP/KoKo/helper was deleted and is not in the repository; the
+  temporary empty `XDG_CACHE_HOME` used to verify the Login/no-Login paths was
+  removed. The `1.2.0-dev-authfix` binaries installed at the asset and local
+  `~/.local/bin/jms` are manual-test installs of the worktree build, not
+  release artifacts.
 
 No automatic helper upload or server configuration change is implemented or
 claimed.
@@ -230,6 +281,7 @@ reviewed `fb69299`.
 | TUN-13 | Cumulative status usage counters (build `2f03fb3`, `1.1.0-dev`) | **PASS (lead real run, 2026-12-28)** | Local `jms-go` and asset `/usr/local/bin/jms` were both built from `2f03fb3...` with `Version=1.1.0-dev` and `compatible: true`. After starting a 10-minute-idle tunnel, status human/JSON showed all four counters at **0**. Two independent `exec --via tunnel` commands then showed `exec=2`. One real local-PTY `login --via tunnel` ended via Ctrl+] with exit 0 and showed `pty(logins)=1`. One 4096-byte `sftp --via tunnel` upload completed with verification and showed `sftp=1` while `exec` stayed **2**, proving internal SFTP sessions and verification execs were not counted; a subsequent deliberate tunnel-exec cleanup changed `exec` to **3**. One `rsync -e 'jms-go ssh-pipe --via tunnel'` upload showed `stdio=1`. Final JSON: `pty_count: 1`, `exec_count: 3`, `sftp_count: 1`, `stdio_count: 1`, `active_operations: 0`; human line: `operations: pty(logins)=1 exec=3 sftp=1 stdio=1`. The generated remote rsync file was removed by exact path, the tunnel was stopped, and the local/remote matching builds remain installed for manual testing. |
 | TUN-14 | `ssh-pipe` host-only target uses default JumpServer alias (build `818e1a6`, `1.1.0-dev`) | **PASS (lead real run, 2026-12-28)** | Local CLI and asset helper were installed from `818e1a6...`; all unit tests/vet passed. Direct openrsync invocation `rsync -avz -e 'jms-go ssh-pipe' <local> <authorized-asset-address>:/tmp/<generated>` (host-only target, no `@server`) uploaded successfully using default alias `home`; JumpServer resolved the address to the authorized asset. For tunnel mode, a new owner was started for `home_server@home` without touching a pre-existing user session on another target; `rsync -avz -e 'jms-go ssh-pipe --via tunnel' <local> home_server:/tmp/<generated>` (host-only target) uploaded successfully and that owner's status showed `stdio=1`. Generated remote files were removed by exact path and the new test owner was stopped with `tunnel down home_server@home`. This validates both direct and tunnel paths defaulting to the configured alias. |
 | TUN-15 | Issue #10 tunnel stdin backpressure and `--stdin-window` (baseline `9fa1da1`, fixed/tunable `b3e4d79`) | **PASS (lead real run, 2026-12-29; local ext4 + throttled consumer; NFS NOT RUN)** | Real KoKo tunnel to `home_server@home`, matching local CLI and temporary asset helper for each pair, `compatible: true` and `helper_protocol_version: 2`. **Baseline `9fa1da1`**: fast local-ext4 tree of 1280 files / 160 MiB with default incremental recursion succeeded (7 s), confirming the asset's fast ext4 alone does not always trigger the old queue overflow. Slow-consumer scenario: real rsync over the real tunnel with `--rsync-path='python3 <temp slow forwarder>'` limiting remote stdin consumption to ~320 KiB/s, 128 files / 4 MiB; baseline failed in ~1 s with exit 10, `jms ssh-pipe: fatal: ... rpc: helper error (stdin_overflow): stdin queue is full`, rsync broken pipe, 0 files landed. **Fixed `b3e4d79`** with default helper window (`--stdin-window 1048576` observed in helper argv): same slow scenario exit 0 in ~13 s, 128 files landed, per-file sorted sha256 aggregate `20b692b5200a376bbd59de25ac3a631eab50953d0c0266e8785442694d95796e` matched local. Same fixed owner: fast 1280 files / 160 MiB default incremental recursion exit 0 in ~8 s, aggregate sha256 `9c230e72c46c46ce542fb472bf784dfc8f505c4d68efba6814b5341e848be6e3` matched local. **Tunable flag**: owner recreated with `tunnel up ... --stdin-window 4MiB`; asset helper argv showed `--stdin-window 4194304`; slow rsync scenario exit 0 in ~14 s with 128 files and matching hash. Invalid `--stdin-window 65MiB` exited 2 before owner creation with range error `stdin window must be between 32768 and 67108864 bytes`. Owners were stopped with `tunnel down --all`; generated destinations and temp helpers/scripts were removed by exact path. **NOT RUN**: real NFS destination, 68 GiB / 152k-file full tree, and live high-BDP throughput/benchmark (asset had only local ext4). |
+| TUN-16 | Session-expiry recovery: real 401 owner automatic renewal, CLI Login + `RenewSession` hot-swap, legacy owner compatibility | **PASS (lead real run; core scope below; remaining sub-items NOT RUN)** | Build: local CLI, owner daemon and asset helper `1.2.0-dev-authfix` + revision `242fef808ac412688911e56267226f91cccbab19` (`vcs.modified=true`, uncommitted worktree); helper SHA256 `23685676531c9bd18f0b0689feb79c3333060f7e510faa427ed668fedaf1e0c2` installed on asset `/usr/local/bin/jms` and asset `~/.local/bin/jms`; local `~/.local/bin/jms` same build. Target real server alias `home`, asset `home_server` (x86_64 Linux, SSH). **Legacy owner compatibility**: old owner `1.2.0-dev@94cf0bd` (protocol 2) was visible in new CLI `tunnel status`; legacy `state=auth_expired` was normalized to `state=degraded` in display, JSON/human output had no `auth` field, and new CLI `tunnel down` stopped the old owner successfully (protocol 2 compatible). **New owner baseline**: daemon/helper/client matched, `protocol_version=2`, `helper_protocol_version=3`, `compatible=true`, `state=ready`, `link=up`; JSON had no `auth` field and human output no `auth=`. Real `exec --via tunnel` succeeded; real `sftp --via tunnel` upload + download md5 verification round trip succeeded; `forward up -L 127.0.0.1:3080:127.0.0.1:3080 home_server@home` succeeded. **Real 401 in-process harness (deleted, not in repo)**: connected real JumpServer/OTP/KoKo/helper; invalidated both Bearer and cookie in the real owner's memory, first confirming the real server returned 401 (`ErrAuth`); this was not a wait for natural expiry. Scenario A (real username/password/OTP secret retained): real CLI `exec --via tunnel` succeeded without CLI Login (temporary empty `XDG_CACHE_HOME`; stderr had no `Authenticating`/`Reauthenticating`), owner PID and helper ServePID unchanged, CLI status `state=ready` and no `auth` field. Scenario B (refresh credentials removed): real CLI `exec --via tunnel` (empty auth cache) performed real Login (stderr showed `Authenticating to JumpServer`) + `RenewSession` hot-swap and then succeeded; owner/helper PIDs unchanged, forward mapping `f1` (port 3080) preserved, subsequent exec succeeded; CLI `tunnel down` stopped the in-process owner cleanly. **Audit**: the audit window showed 7 login-log records including Web/platform logins; no precise per-event attribution was performed, so do not claim a specific automatic renewal produced exactly one log. **NOT RUN**: natural 24-hour TTL expiry; interactive MFA prompt path without an OTP secret; `ssh-pipe --via tunnel` real 401/non-interactive fallback; `forward up`/`tunnel up` proactive refresh live path; forward data-plane per-connection 401 auto-renewal (FWD-9 remains NOT RUN); existing active stream continuing across expiry. Local runtime/CLI regression covers the code paths; no other live PASS is claimed. |
 
 ## Notes and interpretation
 
@@ -255,7 +307,14 @@ reviewed `fb69299`.
   reuse can never fail; see the NOT RUN items below. Creating a tunnel owner
   itself creates one platform login and one asset shell session. That
   platform-login statement applies to the builds listed above, before the Web
-  authentication cache was introduced.
+  authentication cache was introduced. Automatic renewal or the CLI fallback
+  session handoff after an authentication rejection adds one platform login
+  to the audit window; the zero-login windows above were measured without
+  session expiry/recovery and remain valid for that condition. TUN-16
+  observed 7 login-log records in its audit window including Web/platform
+  logins, but did not attribute a specific single renewal to exactly one
+  record; treat that as an audit-window observation, not precise per-event
+  proof.
 - **PTY environment:** `TERM=xterm-256color` and `COLORTERM=truecolor` reflect
   the real local terminal that was forwarded through the allowlist; a `dumb`
   or missing local TERM falls back to `xterm-256color` and strips color
@@ -275,7 +334,12 @@ reviewed `fb69299`.
   prints `protocol=2` (daemon line `protocol=1`). The earlier saved idle=0
   JSON was captured before the separate `helper_protocol_version` display
   field was added. PIDs/ports in the saved artifacts are observations, not
-  stable identifiers.
+  stable identifiers. These protocol values are historical TUN-12 observations;
+  the current contract is local protocol `2` and helper RPC `3`, and current
+  status no longer includes an `auth` field (the `auth: "valid"` values in
+  earlier rows are historical observations). TUN-16 observed the current
+  contract live: local `protocol_version=2`, helper RPC `3`, and no `auth`
+  field in tunnel status JSON/human output.
 - **Self-build and live permission checks:** TUN-12 exercised the new
   permission-list revalidation on every reused operation against the real
   JumpServer (current permission lists granted the bound account/protocol).
@@ -295,9 +359,17 @@ not be claimed as live-accepted:
 - Linux **local CLI** and real desktop GUI terminal behavior; the live runs
   used macOS arm64 local CLI. The asset was Linux and its helper PTY was
   exercised through TUN-4.
-- `auth_expired` after a real 401/session expiry and whether operations are
-  rejected with the documented restart-required state; covered by local
-  runtime tests only.
+- TUN-16 core session-expiry recovery passed on a real 401 (owner automatic
+  renewal and CLI Login + `RenewSession` hot-swap with unchanged owner/helper
+  PIDs, preserved forward mapping, status without `auth`, and legacy owner
+  normalization), but these specific sub-items remain **NOT RUN**: natural
+  24-hour TTL expiry; interactive MFA prompt path without an OTP secret;
+  `ssh-pipe --via tunnel` real 401/non-interactive fallback; `forward up`/
+  `tunnel up` proactive refresh live path; forward data-plane per-connection
+  401 auto-renewal (FWD-9 remains NOT RUN); existing active stream continuing
+  across expiry. Precise single-login attribution of the TUN-16 audit window
+  was also not performed (only observation of 7 login-log records including
+  Web/platform logins).
 - **Live revoked asset permission** (account/protocol removed from
   `permed_accounts`/`permed_protocols` after owner creation -> `ErrIdentityChanged`,
   not auth expiry); TUN-12 verified live permission lists while valid, and

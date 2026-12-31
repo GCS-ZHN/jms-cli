@@ -21,7 +21,24 @@ type SessionState struct {
 	CSRFToken   string
 	SessionID   string
 	Cookies     []http.Cookie
+	// Refresh credentials are the in-memory credentials of the authenticated
+	// session. They are optional and never persisted by this package. When
+	// present, RestoreSession enables bounded Bearer renewal on an explicit
+	// authentication rejection without reading configuration, keyrings or the
+	// Web authentication cache.
+	Username  string
+	Password  string
+	OTPSecret string
 }
+
+// String returns a redacted description; session credentials are never
+// included.
+func (s SessionState) String() string {
+	return "jumpserver.SessionState{<redacted>}"
+}
+
+// GoString returns a redacted description for %#v.
+func (s SessionState) GoString() string { return s.String() }
 
 // ErrSessionState reports that a session cannot provide or restore the state
 // required for handoff. Messages never contain authentication values.
@@ -57,6 +74,9 @@ func ExportSession(s Session) (SessionState, error) {
 		CSRFToken:   auth.csrf,
 		SessionID:   auth.sessionID,
 		Cookies:     copied,
+		Username:    concrete.credentials.Username,
+		Password:    concrete.credentials.Password,
+		OTPSecret:   concrete.credentials.OTPSecret,
 	}, nil
 }
 
@@ -64,9 +84,14 @@ func ExportSession(s Session) (SessionState, error) {
 // contacting the JumpServer login endpoint. It performs no login, token
 // creation or network request. Errors never include tokens or cookies.
 //
-// The restored session can resolve assets and make read-only API calls until
-// the server rejects its credentials. It cannot renew credentials because no
-// password or OTP secret is retained.
+// The restored session can resolve assets and make API calls until the server
+// rejects its credentials. When state carries refresh credentials, the
+// restored session can renew a rejected Bearer token once per API call with
+// an in-memory API login (including an automatic TOTP when an OTP secret is
+// present). It never reads configuration, keyrings or the persistent Web
+// authentication cache, and it never performs a form login to refresh the Web
+// cookie. Without refresh credentials it cannot renew and returns the
+// authentication rejection to the caller.
 func RestoreSession(state SessionState) (Session, error) {
 	if state.BaseURL == "" || state.BearerToken == "" || state.SessionID == "" {
 		return nil, fmt.Errorf("%w: incomplete state", ErrSessionState)
@@ -77,7 +102,16 @@ func RestoreSession(state SessionState) (Session, error) {
 	}
 	// Build a session with the same retry/timeout/cookie-jar behavior as
 	// Login, then replace its authentication fields without any login calls.
-	s, err := newSession(config.Server{Host: state.BaseURL}, LoginOptions{}, loginDeps{
+	// Supplying the refresh credentials here populates credentials and the
+	// redactor; cache remains nil so no persistent authentication state is
+	// read or written by the restored session.
+	server := config.Server{
+		Host:      state.BaseURL,
+		Username:  state.Username,
+		Password:  state.Password,
+		OTPSecret: state.OTPSecret,
+	}
+	s, err := newSession(server, LoginOptions{}, loginDeps{
 		sleep: sleepContext,
 		now:   time.Now,
 	})
@@ -94,6 +128,10 @@ func RestoreSession(state SessionState) (Session, error) {
 	s.bearerToken = state.BearerToken
 	s.csrfToken = state.CSRFToken
 	s.sessionID = state.SessionID
-	s.redactor = newRedactor(state.BearerToken, state.CSRFToken, state.SessionID)
+	s.autoRefresh = state.Username != "" && state.Password != ""
+	s.redactor = newRedactor(
+		state.BearerToken, state.CSRFToken, state.SessionID,
+		state.Password, state.OTPSecret,
+	)
 	return s, nil
 }

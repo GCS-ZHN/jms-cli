@@ -182,9 +182,6 @@ func (m *forwardManager) add(specs []ForwardSpec, foreground bool, owner *server
 	// persistent listener count before this setup guard is released.
 	m.d.openPendingStarted()
 	defer m.d.openPendingFinished()
-	if m.d.authExpiredNow() {
-		return nil, fmt.Errorf("%w: restored session can no longer be used", ErrAuthExpired)
-	}
 	if m.d.isShuttingDown() {
 		return nil, fmt.Errorf("%w: tunnel owner is shutting down", ErrUnavailable)
 	}

@@ -24,8 +24,12 @@
 // or create one with [Manager.Start] after the CLI has logged in and resolved
 // the asset in the foreground. The daemon revalidates the bound asset with
 // its restored session before every operation and rejects changed asset
-// identity, changed account/protocol or expired authentication. It never logs
-// in again and never persists credentials.
+// identity or changed account/protocol. The restored session may hold optional
+// in-memory refresh credentials and renew a rejected Bearer once per API call;
+// it never persists credentials, reads configuration or writes the Web
+// authentication cache. An unrecoverable authentication rejection is reported
+// to that operation and recorded only as a non-blocking internal diagnostic:
+// it is not a tunnel state and does not enter user-facing status output.
 //
 // # Hidden daemon command contract
 //
@@ -64,6 +68,43 @@
 // the RPC protocol are verified against [HelperConfig] during startup through
 // the helper announcement, before the RPC token is sent.
 //
+// The local wire protocol intentionally remains version 2. The renew request
+// kind and the frameRenew/frameRenewOK frames are appended to protocol 2 as an
+// additive, optional extension served only to same-build owners, so a newer
+// CLI can still inspect or stop protocol-2 owners from earlier tool builds.
+// The helper RPC protocol is independent and remains version 3.
+//
+// # Session renewal and hot-swap
+//
+// The startup [StartupConfig] may carry in-memory refresh credentials for the
+// bound server. The restored session uses them only for a bounded API login
+// after an explicit authentication rejection while revalidating the asset or
+// creating a one-use connection token; it never performs a Web form login or
+// reads keyrings, configuration or the Web authentication cache. A successful
+// refresh retries that REST request once and continues the operation. Once an
+// operation has started it is never replayed.
+//
+// When automatic renewal fails, the owner records an internal "pending CLI
+// refresh" diagnostic, returns ErrAuthExpired for that operation and keeps its
+// SSH link, active streams and forward mappings untouched. [Status].Auth
+// reports AuthExpired only as that internal diagnostic; [Status].State remains
+// ready, degraded or shutting_down and never becomes auth_expired. The
+// diagnostic is cleared by a successful asset revalidation, link setup or
+// session renewal.
+//
+// A compatible CLI may obtain a fresh authenticated [jumpserver.SessionState]
+// and call [Client.RenewSession] after an ErrAuthExpired result that happened
+// before an operation started (or proactively for a pending refresh reported
+// by the internal diagnostic). The owner validates the server URL, restores
+// the state without logging in and revalidates the bound asset once with the
+// replacement session before atomically swapping it into the slot shared with
+// the asset opener. From then on revalidation and any reconnect use the new
+// session. A failed validation leaves the current session unchanged. Session
+// state and credentials travel only over the owner-only local endpoint, are
+// never logged, returned in errors or stored in status. [Client.Open] performs
+// this hot-swap at most once through the optional RenewSessionState callback
+// and only when no frameOpenOK was received.
+//
 // # Asset link
 //
 // The default [Opener] uses transportssh.Dial for one KoKo SSH transport and
@@ -87,7 +128,8 @@
 // mapping belongs to a live control connection and is removed when that
 // connection ends. Mapping definitions are in memory only. While a usable
 // mapping exists the owner is held out of idle expiry; explicit down still
-// wins. TCP EOF is propagated independently in each direction.
+// wins. A pending authentication refresh does not remove mappings or release
+// that hold. TCP EOF is propagated independently in each direction.
 //
 // # Idle timeout and explicit stop
 //
@@ -96,7 +138,9 @@
 // StartRequest.DisableIdle (with a zero timeout) disables expiry entirely.
 // Active operations keep the owner alive. Read-only status/list/find probes
 // and failed open attempts neither count as operations nor reset the idle
-// clock. Down waits until the owner acknowledged shutdown and its endpoint is
+// clock. Forward listener mappings hold the owner out of idle expiry even
+// while the internal authentication diagnostic is expired. Down waits until
+// the owner acknowledged shutdown and its endpoint is
 // gone; a manager can also stop a same-protocol owner with a different build
 // explicitly, but never takes one over automatically.
 //

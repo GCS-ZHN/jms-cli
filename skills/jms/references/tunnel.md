@@ -87,7 +87,24 @@ Establishes a new owner or reuses an existing compatible owner for one SSH
 asset. Creating an owner performs a normal foreground login/MFA flow (which
 may reuse the Web authentication cache); it always establishes one asset shell
 session and produces a platform login only when `Login` actually authenticates.
-Reuse adds neither.
+Reuse normally adds neither. If the owner's session is rejected and automatic
+renewal fails, recovery has two paths. `exec`, `login`, `sftp` and `ssh-pipe`
+via `--via tunnel` call `Open`: after the pre-start Open fails with an
+authentication error, the CLI runs a normal `Login` (interactive MFA allowed
+for `exec`/`login`/`sftp`; `ssh-pipe` never reads stdin), hands the fresh
+session and refresh credentials to the same owner through the owner-only
+local control endpoint (`RenewSession`), and retries only the pre-start check
+once. `forward up` and `tunnel up` do not call `Open`; when reusing an owner
+they check its internal pending-refresh diagnostic, and if present run the
+same normal `Login` (interactive MFA allowed) and session handoff before
+adding mappings or returning status, with no Open retry (if absent they
+continue without logging in). The CLI `tunnelRenewState` helper first verifies
+the fresh login session with one lightweight authenticated GET
+(`ListAssets(limit=1)`) so a warm-cache Bearer rejected by the server triggers
+normal bounded recovery (including MFA for interactive commands) before the
+`SessionState` is handed over. The owner and forward mappings are preserved
+and started operations are not replayed; automatic renewal or re-login adds a
+platform login to JumpServer audit records.
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -169,6 +186,11 @@ jms forward down --all
   alive, a new local connection starts a new permission revalidation and helper
   TCP operation (and may re-establish a down asset link before it starts).
   Existing interrupted connections are not restored.
+- An authentication failure does not stop the owner or remove listeners and
+  mappings while a listener exists: the owner stays alive under its normal
+  idle policy (its pending-refresh state is internal, not a status field), and
+  a later operation can renew automatically or hand over a fresh session.
+  `forward status`/`down` never trigger renewal and never recreate the owner.
 - If the owner exits, crashes, is stopped with `tunnel down`, or the machine
   restarts, all in-memory mappings/listeners disappear. Nothing auto-restarts
   the owner, auto-logs in, or restores mappings. Check `forward status` and
@@ -178,18 +200,47 @@ jms forward down --all
 
 ## Owner lifecycle and security
 
-- Authenticated API session state is handed from the creating CLI to the
-  local tunnel owner over a private inherited stdin pipe. Passwords, tokens, and
-  cookies are not persisted, placed in argv/environment, or logged.
+- Authenticated API session state and the current server's in-memory refresh
+  credentials (username, password, optional OTP secret) are handed from the
+  creating CLI to the local tunnel owner over a private inherited stdin pipe.
+  They stay in memory only: credentials are not persisted, placed in
+  argv/environment/status, or logged. The owner may use those credentials for
+  a bounded API login to refresh the Bearer token (automatic TOTP when
+  configured; no form login/cookie), but never reads config/keyring or reads
+  or writes the Web authentication cache.
 - The owner checks its own compiled build identity before restoring the
   session, binding its socket, or starting the link. It refuses a mismatched
   owner/helper build or RPC protocol.
 - Before each operation, the owner revalidates that the bound account and
   protocol still appear in the asset's current permissions. Revoked
   account/protocol permission is an **identity change**, not authentication
-  expiry. A server 401/session rejection marks `auth_expired`; the owner does
-  not log in again, and subsequent operations fail until the owner is
-  recreated.
+  expiry. On a 401 or explicit authentication 403 from revalidation or
+  connection-token creation, the owner uses its in-memory credentials for a
+  bounded API login and retries the original REST request once. The SSH link
+  and existing streams are unaffected, and started operations are never
+  replayed. If automatic renewal fails (for example interactive MFA is
+  required without an OTP secret, the password changed, or no credentials
+  were handed over), the owner records a recoverable pending-refresh
+  diagnostic internally and returns an authentication error for that
+  operation. This is not tunnel expiry, does not block the SSH link or
+  existing streams, and is never exposed as a status field or `auth=...`
+  output.
+- After automatic renewal fails, Open-based commands (`exec`/`login`/`sftp`/
+  `ssh-pipe --via tunnel`) see the authentication error before the operation
+  starts, run a normal `Login` (`exec`/`login`/`sftp` may prompt for MFA on a
+  TTY; `ssh-pipe` uses only non-interactive OTP/cache and never reads stdin),
+  hand the new session to the same owner via `RenewSession`, and retry only
+  the pre-start Open validation once. `forward up` and `tunnel up` do not
+  call `Open`: they check the owner's internal pending-refresh diagnostic when
+  reusing it and, if present, run normal `Login` (interactive MFA allowed) and
+  `RenewSession` before continuing; no Open retry occurs. The CLI login is
+  verified by `tunnelRenewState` with one lightweight authenticated
+  `ListAssets(limit=1)` GET before handoff. The owner validates the same-build
+  request and atomically replaces its in-memory session slot. The owner is not
+  recreated, forward mappings are not lost, and started commands or transfers
+  are never replayed. The local protocol stays `2` (`RenewSession` is a
+  backwards-compatible request used only with a same-build owner), and helper
+  RPC stays `3`.
 - Local control uses only an owner-only local endpoint: a Unix domain socket on
   Linux/macOS or a current-user-only named pipe on Windows (with peer process
   SID checks). No local TCP listener is created. The Windows client still uses
@@ -199,7 +250,10 @@ jms forward down --all
   probes, and failed open attempts do not reset idle. An accepted operation in
   setup blocks idle shutdown until setup completes without counting as active;
   failed setup does not reset the idle timer. `--idle-timeout 0` disables
-  expiry (`idle_disabled: true`, `idle_timeout: "never"`).
+  expiry (`idle_disabled: true`, `idle_timeout: "never"`). An existing forward
+  listener keeps the owner alive even while authentication is temporarily
+  failed (the owner internally awaits CLI refresh), preserving its mappings
+  for a later session handoff.
 - A live owner with a mismatched build is reported as incompatible and is
   **never taken over**. Stop it explicitly with a build that speaks the same
   local wire protocol (for example the matching build) via `tunnel down`, or
@@ -208,10 +262,18 @@ jms forward down --all
 - `tunnel status` and `tunnel down` never require authentication to
   JumpServer; they read local owner state only.
 
-`jms tunnel up` reuses an existing owner even if it has `auth_expired`; it
-does not silently recreate it. To recover from `auth_expired`, first stop the
-owner with `jms tunnel down <target>`, then create a new one with
-`jms tunnel up <target>` (which may require a foreground MFA prompt).
+`jms tunnel up` reuses an existing owner even when its session needs a CLI
+refresh; it does not silently recreate it. Recovery is in place: `tunnel up`
+and `forward up` check the owner's internal pending-refresh diagnostic when
+reusing it and, if present, perform a normal login and hand the refreshed
+session to the same owner before continuing (they do not call Open).
+Open-based `exec`/`login`/`sftp` may prompt for MFA on a TTY before retrying
+Open once; `ssh-pipe` uses only non-interactive OTP/cache. Do not stop and
+recreate the owner just because an operation
+reports an authentication error or the owner awaits a refresh; that also
+drops forward mappings. `tunnel status`/`down` and `forward status`/`down` do
+not trigger renewal, and tunnel status does not display an authentication
+field.
 
 ## Using `--via tunnel`
 
@@ -232,10 +294,13 @@ clearest).
 `tunnel up` requires all helper capabilities. If no owner exists, the first
 `--via tunnel` command creates one: `exec`, `login`, and `sftp` log in in the
 foreground and may prompt for MFA; `ssh-pipe` never reads stdin for MFA and
-requires a non-interactive login path (OTP configured or usable Web cache) or
-a pre-created owner. A non-interactive agent with no pre-existing owner and
-interactive MFA should ask the user to run `jms tunnel up` in a TTY or to
-configure OTP first, not attempt to feed the prompt.
+requires a non-interactive login path (OTP configured or usable Web cache) to
+create an owner, or a pre-created owner whose session is valid or can renew
+automatically. If automatic renewal on an existing owner fails, the CLI
+fallback Login is also non-interactive and may fail cleanly. A non-interactive
+agent with no pre-existing owner and interactive MFA should ask the user to
+run `jms tunnel up` in a TTY or to configure OTP first, not attempt to feed the
+prompt.
 
 ### `exec --via tunnel`
 
@@ -266,8 +331,9 @@ MD5 verification, and retry behavior stay the same as direct `sftp`.
 `--via tunnel` must appear before the target, e.g.
 `rsync -avz -e 'jms ssh-pipe --via tunnel' ./dir/ asset@server:/data/`.
 stdout is exclusively the rsync protocol stream. The bridge never prompts for
-MFA, including when it would create a new owner. Direct fallback can succeed
-only with a non-interactive login path (OTP configured or usable Web cache).
+MFA, including when it would create a new owner or perform a fallback session
+refresh on an existing owner. Direct fallback can succeed only with a
+non-interactive login path (OTP configured or usable Web cache).
 See [transfers](transfers.md) for the download limitation and argument forms.
 
 ### Tuning tunnel stdin backpressure
@@ -293,19 +359,26 @@ interim workaround; do not require it on fixed builds.
 
 ## Status JSON for agents
 
-`tunnel up --json` and `tunnel status --json` share this object schema. Check
-`compatible`, `auth`, `state`, and `link`. An incompatible or `auth_expired`
-owner cannot be used; if `link` is `down` (degraded state), a new operation may
-re-establish the link before starting, but never replay an already-started
-operation. Validate programmatic JSON with a parser such as `jq empty`; do not
-parse the human output.
+`tunnel up --json` and `tunnel status --json` share this object schema and
+expose only tunnel-owned state. Check `compatible`, `state`, and `link`; there
+is **no `auth` field** and no `auth=...` in human output. An incompatible
+owner cannot be used. `state` is `ready`, `degraded`, or `shutting_down`. A
+failed automatic renewal is an operation error and an internal owner
+diagnostic, not tunnel expiry; it does not block the SSH link or existing
+streams. A later owner-reusing command can log in and hand over a fresh
+session without recreating the owner. For compatibility, a legacy internal
+`state=auth_expired` reported by an older protocol-2 owner is normalized to
+`state=degraded` in the display projection; authentication state is never
+displayed as tunnel state, and JSON still has no `auth` field. If `link` is
+`down` (degraded state), a new operation may re-establish the link before
+starting, but never replay an already-started operation. Validate programmatic
+JSON with a parser such as `jq empty`; do not parse the human output.
 
 | Field | Meaning |
 |---|---|
 | `asset`, `server`, `account`, `protocol` | Bound target and protocol (`ssh`) |
-| `state` | `ready`, `degraded`, `auth_expired`, or `shutting_down` |
+| `state` | `ready`, `degraded`, or `shutting_down` |
 | `link` | Asset SSH/helper link: `up` or `down` |
-| `auth` | Restored API session: `valid` or `expired` |
 | `daemon_version`, `daemon_revision` | Local owner build identity |
 | `helper_version`, `helper_revision` | Verified helper build identity |
 | `client_version`, `client_revision` | Querying CLI build identity |
@@ -324,7 +397,9 @@ parse the human output.
 Status never exposes tokens or cookies. The operation counters are local
 diagnostics; internal SFTP verification execs do not increment `exec_count`,
 and one SFTP transfer counts once. Counters reset when the owner restarts and
-are not a substitute for `jms stat`.
+are not a substitute for `jms stat`. `protocol_version` remains `2` and
+`helper_protocol_version` remains `3`; `RenewSession` is a backwards-compatible
+request on local protocol `2` used only with a same-build owner.
 
 ## Tunnel failure handling
 
@@ -335,9 +410,9 @@ are not a substitute for `jms stat`.
 | Asset-side helper not found | Install matching `jms` on the asset login `PATH`, or have the user pre-create an owner with `--serve-command PATH`; otherwise use direct mode. `jms` never uploads helpers. |
 | rsync upload fails with `stdin_overflow` (queue full) | Old/mismatched build or legacy peer: upgrade CLI, owner and helper to matching builds. On a fixed build, slow targets use backpressure; if needed stop and recreate the owner with a larger `--stdin-window` (e.g. `4MiB`). On an old build only, `rsync --no-inc-recursive` is an interim workaround. |
 | Build/revision/protocol mismatch or `compatible: false` | Tunnel participants are incompatible. Tunnel mode is unavailable for that owner/helper; use direct mode or matching builds. Do not take over, kill, or delete an incompatible owner unless it is yours and you use a compatible build with `tunnel down`. |
-| MFA prompt when creating an owner, or authentication needs interactive input | Agents without a TTY cannot complete it. Ask the user to run `jms tunnel up` in a TTY or configure OTP first. `ssh-pipe --via tunnel` never prompts, so it needs a non-interactive login path (OTP or usable cache) or an existing owner. |
-| `auth_expired` in status or 401/auth error from a reused owner | Stop that owner (`jms tunnel down <target>`) and recreate it (`jms tunnel up <target>`), which may need a TTY/MFA. Do not assume a new command will silently refresh the session. |
-| Permission/identity changed error | Account or protocol permission was revoked or the asset identity changed. Do not loop or treat it as auth expiry; tell the user to review JumpServer permissions, then recreate the owner if appropriate. |
+| MFA prompt when creating an owner or refreshing an expired session, or authentication needs interactive input | Agents without a TTY cannot complete it. Ask the user to run `jms tunnel up` (or the interactive command) in a TTY or configure OTP first. `ssh-pipe --via tunnel` never prompts, so it needs a non-interactive login path (OTP or usable cache). |
+| 401/auth error from a reused owner or failed automatic renewal | Tunnel status shows no auth field; the owner's automatic renewal failed or was not possible (for example interactive MFA without an OTP secret, or a changed password). This is recoverable and not tunnel expiry. Open-based commands log in normally after the pre-start Open failure and retry Open once; `forward up`/`tunnel up` proactively check the internal pending-refresh diagnostic, log in and hand over a fresh session via `RenewSession`, then continue without an Open retry. `ssh-pipe` stays non-interactive. Forward mappings are preserved. Do not recreate the owner just for this authentication error; `status`/`down` do not trigger renewal. |
+| Permission/identity changed error | Account or protocol permission was revoked or the asset identity changed. Do not loop or treat it as auth expiry; tell the user to review JumpServer permissions. A changed binding needs a new owner only after permissions are fixed; an authentication renewal failure alone does not require recreation. |
 | Operation failed after starting / timed out / disconnected | Do not replay. Report captured output and exit status; the remote effect is unknown. Create a new operation only if the user asks. |
 | `tunnel down` says the target matches multiple owners | Add `--account` and/or `--protocol`; do not use `--all` to guess. |
 

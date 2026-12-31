@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/GCS-ZHN/jms-cli/internal/buildinfo"
+	"github.com/GCS-ZHN/jms-cli/internal/jumpserver"
 )
 
 // Client is a connected handle to a live, compatible tunnel owner. It is safe
@@ -25,6 +26,18 @@ type Client struct {
 	protocolVersion int
 	daemon          buildinfo.Info
 	probeTimeout    time.Duration
+	// renewMu serializes CLI-driven session renewal attempts so concurrent
+	// pre-operation failures do not prompt for MFA or hot-swap multiple times.
+	renewMu         sync.Mutex
+	renewGeneration atomic.Uint64
+
+	// RenewSessionState, when set, supplies a freshly authenticated
+	// in-memory session state (including optional refresh credentials) after
+	// the owner reports that its session authentication expired before an
+	// operation started. Open uses it at most once to hot-swap the owner's
+	// session through RenewSession and then retries the open once. The
+	// returned state is secret and must never be logged or persisted.
+	RenewSessionState func(context.Context) (jumpserver.SessionState, error)
 }
 
 // Target returns the identity bound to the owner.
@@ -77,11 +90,89 @@ func (c *Client) Down(ctx context.Context) error {
 	}
 }
 
+// RenewSession hands the owner a freshly authenticated in-memory session
+// state (including optional refresh credentials). The owner restores and
+// revalidates the replacement before atomically swapping it in; the existing
+// SSH link, active operations and port-forward mappings are preserved. A
+// failed validation leaves the current session untouched.
+//
+// The state is secret: it is only written to the owner-only local endpoint
+// and is never logged or included in errors.
+func (c *Client) RenewSession(ctx context.Context, state jumpserver.SessionState) error {
+	if c == nil {
+		return fmt.Errorf("%w: nil client", ErrUnavailable)
+	}
+	conn, hello, err := dialHello(ctx, c.socketPath, c.buildInfo, c.targetKey, kindRenew, c.probeTimeout)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if hello.ProtocolVersion != c.protocolVersion {
+		return fmt.Errorf("%w: daemon protocol version %d, client %d", ErrIncompatible, hello.ProtocolVersion, c.protocolVersion)
+	}
+	if !hello.BuildInfo.Equal(c.buildInfo) {
+		return fmt.Errorf("%w: daemon build %s, client build %s", ErrIncompatible, hello.BuildInfo, c.buildInfo)
+	}
+	if hello.TargetKey != c.targetKey || hello.Target.key() != c.targetKey {
+		return fmt.Errorf("%w: daemon target does not match the requested target", ErrIncompatible)
+	}
+	payload, err := encodeJSONFrame(state)
+	if err != nil {
+		return fmt.Errorf("%w: encode renew request", ErrProtocol)
+	}
+	stopWatch := watchContextClose(ctx, conn)
+	err = writeFrame(conn, frameRenew, payload)
+	for i := range payload {
+		payload[i] = 0
+	}
+	if err == nil {
+		var f frame
+		f, err = readFrame(conn)
+		if err == nil {
+			switch f.typ {
+			case frameRenewOK:
+				stopWatch()
+				return nil
+			case frameError:
+				var msg errorMsg
+				if derr := decodeJSONFrame(f, &msg); derr != nil {
+					err = derr
+				} else {
+					err = errForCode(msg.Code, msg.Message)
+				}
+			default:
+				err = fmt.Errorf("%w: unexpected frame type %d for renew", ErrProtocol, f.typ)
+			}
+		}
+	}
+	stopWatch()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("%w: %w", ErrCancelled, ctxErr)
+	}
+	if err != nil {
+		if errors.Is(err, ErrProtocol) || errors.Is(err, ErrIncompatible) || errors.Is(err, ErrUnavailable) ||
+			errors.Is(err, ErrAuthExpired) || errors.Is(err, ErrIdentityChanged) || errors.Is(err, ErrAssetNotFound) ||
+			errors.Is(err, ErrCancelled) || errors.Is(err, ErrHelper) || errors.Is(err, ErrUnsupported) ||
+			errors.Is(err, ErrClosed) || errors.Is(err, ErrInternal) || errors.Is(err, ErrForward) {
+			return err
+		}
+		return fmt.Errorf("%w: renew session: %v", ErrUnavailable, err)
+	}
+	return fmt.Errorf("%w: renew session failed", ErrUnavailable)
+}
+
 // Open starts one operation on the owner. Open blocks until the daemon has
 // revalidated the asset identity and started the asset-side operation, or
 // until it returns an error. Cancelling ctx while waiting closes the request
 // before the operation starts; after Open returns an Operation, use Cancel or
 // Close on it.
+//
+// If the daemon reports ErrAuthExpired before acknowledging the operation
+// (nothing has started), RenewSessionState is set and ctx is still live, Open
+// obtains a fresh session state, asks the owner to hot-swap it through
+// RenewSession and retries the pre-operation checks and open request once.
+// A failed renewal keeps the ErrAuthExpired classification. An operation that
+// was already acknowledged is never retried or replayed.
 //
 // The caller must drain both Stdout and Stderr (see Operation).
 func (c *Client) Open(ctx context.Context, spec OperationSpec) (*Operation, error) {
@@ -91,6 +182,53 @@ func (c *Client) Open(ctx context.Context, spec OperationSpec) (*Operation, erro
 	if c == nil {
 		return nil, fmt.Errorf("%w: nil client", ErrUnavailable)
 	}
+	generation := c.renewGeneration.Load()
+	op, err := c.openOnce(ctx, spec)
+	if err == nil || !errors.Is(err, ErrAuthExpired) || c.RenewSessionState == nil || ctx.Err() != nil {
+		return op, err
+	}
+	return c.openAfterRenewal(ctx, spec, generation)
+}
+
+// openAfterRenewal serializes recovery across concurrent Open calls. A caller
+// that waited for another renewal retries the pre-operation open once before
+// prompting login itself, so healthy replacements are reused without a second
+// MFA prompt.
+func (c *Client) openAfterRenewal(ctx context.Context, spec OperationSpec, generation uint64) (*Operation, error) {
+	c.renewMu.Lock()
+	defer c.renewMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrCancelled, err)
+	}
+	if c.renewGeneration.Load() != generation {
+		if op, err := c.openOnce(ctx, spec); err == nil || !errors.Is(err, ErrAuthExpired) {
+			return op, err
+		}
+	}
+	state, err := c.RenewSessionState(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: renew session state: %w", ErrAuthExpired, err)
+	}
+	if err := c.RenewSession(ctx, state); err != nil {
+		// Keep the authentication classification for callers while also
+		// retaining the classified renewal failure (for example an identity
+		// mismatch). Neither error includes the session state.
+		state = jumpserver.SessionState{}
+		return nil, fmt.Errorf("%w: renew session: %w", ErrAuthExpired, err)
+	}
+	c.renewGeneration.Add(1)
+	// Drop the local reference to the secret-bearing state before retrying.
+	state = jumpserver.SessionState{}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrCancelled, err)
+	}
+	return c.openOnce(ctx, spec)
+}
+
+// openOnce performs one complete open request on a fresh local connection.
+// It returns only after the daemon acknowledged the operation or rejected it
+// before any operation started.
+func (c *Client) openOnce(ctx context.Context, spec OperationSpec) (*Operation, error) {
 	conn, err := dialLocalEndpoint(ctx, c.socketPath, c.probeTimeout)
 	if err != nil {
 		return nil, err

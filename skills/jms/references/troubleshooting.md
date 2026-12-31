@@ -86,13 +86,23 @@ context.
   run the command in a terminal or configure an OTP secret via the interactive
   config flow.
 - **Auth failure / 401 / expired session**: stop and report; do not retry
-  credentials in a loop or try other accounts. For a tunnel owner, stop and
-  recreate it only after the user addresses authentication.
+  credentials in a loop or try other accounts. A tunnel owner first renews
+  automatically with its in-memory credentials; tunnel status does not show
+  an auth field. If renewal fails, the owner keeps its SSH link, existing
+  streams and forward mappings. After the user addresses authentication,
+  Open-based commands run a normal Login (interactive commands may prompt MFA;
+  `ssh-pipe` never prompts), hand the fresh session to the same owner via
+  `RenewSession` and retry Open once; `forward up`/`tunnel up` check the
+  internal pending-refresh diagnostic on reuse and refresh in place before
+  continuing without an Open retry. The CLI verifies the fresh Login session
+  with a lightweight authenticated `ListAssets(limit=1)` GET before
+  `RenewSession`. Do not rebuild the owner just for an authentication failure.
 - **MFA on `ssh-pipe`**: this path never prompts. It fails cleanly if MFA is
   interactive-only. For direct `ssh-pipe`, a configured OTP secret or usable
   Web authentication cache is required; for `ssh-pipe --via tunnel`, a
-  pre-created owner also avoids prompting. Use a user TTY for interactive
-  setup.
+  pre-created owner also avoids prompting, but if its session needs refresh
+  the CLI fallback Login stays non-interactive (OTP or cache) and can fail
+  cleanly. Use a user TTY for interactive setup.
 - **Stale cached authentication / unexpected MFA prompt**: inspect
   `jms cache status [server]`. If the user wants a fresh login or the auth
   state is stale, run `jms cache clear [server]` (or an unfiltered clear);
@@ -111,8 +121,10 @@ context.
   unauthorized combinations. Direct mode does not grant extra permission.
 - **Identity/permission changed on a tunnel**: the owner refuses the operation
   rather than silently rebinding. Tell the user to review JumpServer
-  permissions; for a changed binding or `auth_expired`, stop the owner with
-  `jms tunnel down <target>` and recreate it only when appropriate.
+  permissions. A changed binding needs a new owner only after permissions are
+  fixed; an authentication renewal failure alone is recovered by the next
+  operation's in-place session handoff and does not require recreating the
+  owner.
 
 ### Tunnel setup
 
@@ -131,7 +143,8 @@ context.
   not use `--all` as a guess.
 - **MFA prompt during owner creation**: ask the user to create the owner in a
   TTY or configure OTP. Do not feed stdin. `ssh-pipe --via tunnel` needs a
-  non-interactive login path (OTP or usable cache) or a pre-created owner.
+  non-interactive login path (OTP or usable cache) or a pre-created owner
+  whose session does not need an interactive refresh.
 
 ### Execution and transfer
 
@@ -191,7 +204,10 @@ context.
   incomplete-pagination errors were not separately live-tested (covered by
   local tests). Creating an owner always adds one asset shell session and adds
   a platform login only when authentication is actually required (a warm Web
-  cache may avoid it); reused operations should add neither.
+  cache may avoid it). When no session expiry/recovery occurs, reused
+  operations add neither asset sessions nor platform logins; automatic renewal
+  or the fallback session handoff adds one platform login but neither
+  recreates the owner nor adds an asset session.
 - `ws` output is merged/cleaned and is not byte-equivalent to SSH; fast-exit
   output loss is a KoKo behavior.
 - Unreleased tree acceptance records are in the repository; do not present

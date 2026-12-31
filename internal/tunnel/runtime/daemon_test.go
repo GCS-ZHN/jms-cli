@@ -438,9 +438,11 @@ func TestRevalidationAuthExpiryAndIdentityChange(t *testing.T) {
 	ctx := context.Background()
 	dir := shortRuntimeDir(t)
 
-	// Auth expiry: 401 latches auth_expired; no new HTTP requests after that;
-	// no login is ever attempted.
-	t.Run("auth expired", func(t *testing.T) {
+	// Auth expiry is no longer latched. The owner first renews the Bearer once
+	// through its in-memory refresh credentials; when that fails it reports
+	// ErrAuthExpired for the operation only, keeps state=ready and keeps
+	// accepting forward mappings. A later CLI hot-swap restores the session.
+	t.Run("auth expired and recovered", func(t *testing.T) {
 		js := newFakeJS(t)
 		mgr := newTestManager(t, dir, testBuildA)
 		req := startRequest(js, "")
@@ -449,6 +451,7 @@ func TestRevalidationAuthExpiryAndIdentityChange(t *testing.T) {
 			t.Fatalf("Start: %v", err)
 		}
 		t.Cleanup(func() { _ = mgr.Down(context.Background(), queryFor(req, testBuildA)) })
+		countPath := filepath.Join(t.TempDir(), "exec-count")
 		op, err := client.Open(ctx, OperationSpec{Kind: OpExec, Command: "out=ok"})
 		if err != nil {
 			t.Fatalf("open: %v", err)
@@ -456,28 +459,129 @@ func TestRevalidationAuthExpiryAndIdentityChange(t *testing.T) {
 		if out, _, _, werr := collectOp(t, op); werr != nil || out != "ok" {
 			t.Fatalf("exec = %q, %v", out, werr)
 		}
-		js.set(func(f *fakeJS) { f.authExpired = true })
-		if _, err := client.Open(ctx, OperationSpec{Kind: OpExec, Command: "out=x"}); !errors.Is(err, ErrAuthExpired) {
-			t.Fatalf("open after auth expiry error = %v, want ErrAuthExpired", err)
+
+		// Bearer expiry triggers one bounded API refresh and one REST retry.
+		js.expireBearer()
+		assetReqs, tokenReqs, loginReqs := js.counts()
+		apiLogins, formLogins := js.loginCounts()
+		attempts := js.assetAttemptsCount()
+		op, err = client.Open(ctx, OperationSpec{Kind: OpExec, Command: "count=" + countPath + ";out=recovered"})
+		if err != nil {
+			t.Fatalf("open after bearer expiry: %v", err)
 		}
-		assetReqs, _, _ := js.counts()
+		if out, _, _, werr := collectOp(t, op); werr != nil || out != "recovered" {
+			t.Fatalf("exec after auto renewal = %q, %v", out, werr)
+		}
+		if data, err := os.ReadFile(countPath); err != nil || string(data) != "x\n" {
+			t.Fatalf("command executions after auto renewal = %q, %v; want exactly one", data, err)
+		}
+		if got := js.assetAttemptsCount(); got != attempts+3 {
+			t.Fatalf("asset attempts = %d, want %d (401 + retried search + detail)", got, attempts+3)
+		}
+		assetReqs2, tokenReqs2, loginReqs2 := js.counts()
+		if assetReqs2 != assetReqs+2 || tokenReqs2 != tokenReqs || loginReqs2 != loginReqs+1 {
+			t.Fatalf("request counts asset=%d token=%d login=%d, want asset=%d token=%d login=%d",
+				assetReqs2, tokenReqs2, loginReqs2, assetReqs+2, tokenReqs, loginReqs+1)
+		}
+		if api, form := js.loginCounts(); api != apiLogins+1 || form != formLogins || form != 0 {
+			t.Fatalf("login counts api=%d form=%d, want api=%d form=0", api, form, apiLogins+1)
+		}
 		status, err := client.Status(ctx)
 		if err != nil {
-			t.Fatalf("Status: %v", err)
+			t.Fatalf("Status after auto renewal: %v", err)
 		}
-		if status.Auth != AuthExpired || status.State != StateAuthExpired {
-			t.Fatalf("auth status = %s/%s, want expired/auth_expired", status.Auth, status.State)
+		if status.Auth != AuthValid || status.State != StateReady || status.Link != LinkUp {
+			t.Fatalf("status after auto renewal = %s/%s/%s, want ready/up/valid", status.State, status.Link, status.Auth)
 		}
-		// Second attempt is rejected locally without another API call.
+
+		// A second expiry recovers again: nothing was latched.
+		js.expireBearer()
+		apiLogins, _ = js.loginCounts()
+		op, err = client.Open(ctx, OperationSpec{Kind: OpExec, Command: "out=again"})
+		if err != nil {
+			t.Fatalf("open after second expiry: %v", err)
+		}
+		if out, _, _, werr := collectOp(t, op); werr != nil || out != "again" {
+			t.Fatalf("exec after second auto renewal = %q, %v", out, werr)
+		}
+		if api, form := js.loginCounts(); api != apiLogins+1 || form != 0 {
+			t.Fatalf("second renewal login counts api=%d form=%d, want api=%d form=0", api, form, apiLogins+1)
+		}
+
+		// Failed renewal leaves the link ready and records only a diagnostic.
+		// Forward management is not rejected and the next operation still
+		// attempts the JumpServer API instead of short-circuiting locally.
+		js.expireBearer()
+		js.set(func(f *fakeJS) { f.signInReject = true })
+		beforeAttempts := js.assetAttemptsCount()
+		beforeReqs, _, _ := js.counts()
+		beforeAPI, _ := js.loginCounts()
 		if _, err := client.Open(ctx, OperationSpec{Kind: OpExec, Command: "out=x"}); !errors.Is(err, ErrAuthExpired) {
-			t.Fatalf("second open error = %v, want ErrAuthExpired", err)
+			t.Fatalf("open with rejected renewal error = %v, want ErrAuthExpired", err)
 		}
-		if after, _, _ := js.counts(); after != assetReqs {
-			t.Fatalf("auth expiry was not latched: asset requests %d -> %d", assetReqs, after)
+		if got := js.assetAttemptsCount(); got != beforeAttempts+1 {
+			t.Fatalf("asset attempts after rejected renewal = %d, want %d", got, beforeAttempts+1)
 		}
-		_, _, loginReqs := js.counts()
-		if loginReqs != 0 {
-			t.Fatalf("login requests = %d, want 0", loginReqs)
+		if got, _, _ := js.counts(); got != beforeReqs {
+			t.Fatalf("successful asset requests after rejected renewal = %d, want %d", got, beforeReqs)
+		}
+		if api, form := js.loginCounts(); api != beforeAPI+1 || form != 0 {
+			t.Fatalf("rejected renewal login counts api=%d form=%d, want api=%d form=0", api, form, beforeAPI+1)
+		}
+		status, err = client.Status(ctx)
+		if err != nil {
+			t.Fatalf("Status after failed renewal: %v", err)
+		}
+		if status.Auth != AuthExpired || status.State != StateReady || status.Link != LinkUp {
+			t.Fatalf("status after failed renewal = state %s link %s auth %s, want ready/up/expired", status.State, status.Link, status.Auth)
+		}
+		mappings, err := client.ForwardAdd(ctx, []ForwardSpec{{LocalPort: 0, TargetHost: "127.0.0.1", TargetPort: 9}})
+		if err != nil || len(mappings) != 1 {
+			t.Fatalf("ForwardAdd while auth failed = %+v, %v", mappings, err)
+		}
+		if _, err := client.ForwardRemove(ctx, []string{mappings[0].ID}, false); err != nil {
+			t.Fatalf("ForwardRemove: %v", err)
+		}
+		attempts = js.assetAttemptsCount()
+		if _, err := client.Open(ctx, OperationSpec{Kind: OpExec, Command: "out=x"}); !errors.Is(err, ErrAuthExpired) {
+			t.Fatalf("second open after failed renewal error = %v, want ErrAuthExpired", err)
+		}
+		if got := js.assetAttemptsCount(); got != attempts+1 {
+			t.Fatalf("second open asset attempts = %d, want %d", got, attempts+1)
+		}
+		status, err = client.Status(ctx)
+		if err != nil {
+			t.Fatalf("Status after second failure: %v", err)
+		}
+		if status.Auth != AuthExpired || status.State != StateReady {
+			t.Fatalf("status after second failure = %s/%s, want ready/expired", status.State, status.Auth)
+		}
+
+		// A CLI hot-swap restores the session even while API login is
+		// rejected (for example while an interactive MFA prompt is needed).
+		if err := client.RenewSession(ctx, js.freshState()); err != nil {
+			t.Fatalf("RenewSession: %v", err)
+		}
+		status, err = client.Status(ctx)
+		if err != nil {
+			t.Fatalf("Status after renew: %v", err)
+		}
+		if status.Auth != AuthValid || status.State != StateReady || status.Link != LinkUp {
+			t.Fatalf("status after renew = %s/%s/%s, want ready/up/valid", status.State, status.Link, status.Auth)
+		}
+		op, err = client.Open(ctx, OperationSpec{Kind: OpExec, Command: "out=swapped"})
+		if err != nil {
+			t.Fatalf("open after RenewSession: %v", err)
+		}
+		if out, _, _, werr := collectOp(t, op); werr != nil || out != "swapped" {
+			t.Fatalf("exec after RenewSession = %q, %v", out, werr)
+		}
+		status, err = client.Status(ctx)
+		if err != nil {
+			t.Fatalf("Status after swapped open: %v", err)
+		}
+		if status.Auth != AuthValid || status.State != StateReady {
+			t.Fatalf("status after swapped open = %s/%s, want ready/valid", status.State, status.Auth)
 		}
 	})
 
@@ -1033,18 +1137,50 @@ func TestStartupFailuresLeaveNoOwner(t *testing.T) {
 		_ = client
 	})
 
-	t.Run("auth expired at startup", func(t *testing.T) {
+	t.Run("auth expired at startup without refresh credentials", func(t *testing.T) {
 		js := newFakeJS(t)
-		js.set(func(f *fakeJS) { f.authExpired = true })
+		js.expireBearer()
 		dir := shortRuntimeDir(t)
 		mgr := newTestManager(t, dir, testBuildA)
 		req := startRequest(js, "")
+		req.SessionState.Username = ""
+		req.SessionState.Password = ""
 		if _, err := mgr.Start(ctx, req); !errors.Is(err, ErrAuthExpired) {
 			t.Fatalf("Start with expired auth error = %v, want ErrAuthExpired", err)
 		}
 		if _, err := mgr.Find(ctx, queryFor(req, testBuildA)); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("failed startup left an owner: %v", err)
 		}
+		if api, form := js.loginCounts(); api != 0 || form != 0 {
+			t.Fatalf("startup without refresh credentials attempted logins api=%d form=%d, want 0/0", api, form)
+		}
+	})
+
+	t.Run("auth expired at startup with interactive MFA required", func(t *testing.T) {
+		js := newFakeJS(t)
+		js.expireBearer()
+		js.set(func(f *fakeJS) { f.mfaRequired = true })
+		dir := shortRuntimeDir(t)
+		mgr := newTestManager(t, dir, testBuildA)
+		req := startRequest(js, "")
+		if _, err := mgr.Start(ctx, req); !errors.Is(err, ErrAuthExpired) {
+			t.Fatalf("Start with MFA-required renewal error = %v, want ErrAuthExpired", err)
+		}
+		if _, err := mgr.Find(ctx, queryFor(req, testBuildA)); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("failed startup left an owner: %v", err)
+		}
+		if api, form := js.loginCounts(); api != 1 || form != 0 {
+			t.Fatalf("startup with MFA required logins api=%d form=%d, want 1/0", api, form)
+		}
+		// Allowing MFA-free login lets a fresh owner start afterwards: the
+		// startup failure was not latched in any runtime state.
+		js.set(func(f *fakeJS) { f.mfaRequired = false })
+		client, err := mgr.Start(ctx, req)
+		if err != nil {
+			t.Fatalf("Start after allowing renewal: %v", err)
+		}
+		_ = mgr.Down(ctx, queryFor(req, testBuildA))
+		_ = client
 	})
 
 	t.Run("ensure failure", func(t *testing.T) {

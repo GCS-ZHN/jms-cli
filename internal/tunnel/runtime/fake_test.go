@@ -95,25 +95,49 @@ type fakeJS struct {
 	t   *testing.T
 	srv *httptest.Server
 
-	mu            sync.Mutex
-	assetID       string
-	account       string
-	protocol      string
-	authExpired   bool
-	notFound      bool
+	mu       sync.Mutex
+	assetID  string
+	account  string
+	protocol string
+	notFound bool
+	// signInReject makes the API login endpoint reject otherwise valid
+	// credentials; mfaRequired makes it demand MFA, which a restored session
+	// without an OTP secret and without an interactive provider cannot pass.
+	signInReject bool
+	mfaRequired  bool
+	// forbiddenAuth makes rejected API requests answer 403 with a recognized
+	// authentication code instead of 401.
+	forbiddenAuth bool
+	// validBearer is the only bearer token accepted by authenticated API
+	// endpoints. It is empty after expireBearer until a login or a fresh
+	// session state issues a new one.
+	validBearer   string
+	bearerSeq     int
+	assetAttempts int
 	assetRequests int
 	tokenRequests int
 	loginRequests int
+	apiLogins     int
+	formLogins    int
 }
+
+// Test-only refresh credentials carried in fakeJS.sessionState. They are
+// placeholders, not real credentials.
+const (
+	fakeJSUser     = "tester"
+	fakeJSPassword = "test-password"
+	fakeJSBearer   = "test-bearer-token"
+)
 
 func newFakeJS(t *testing.T) *fakeJS {
 	t.Helper()
 	f := &fakeJS{
-		t:        t,
-		assetID:  "asset-1",
-		account:  "@USER",
-		protocol: "ssh",
-		srv:      nil,
+		t:           t,
+		assetID:     "asset-1",
+		account:     "@USER",
+		protocol:    "ssh",
+		validBearer: fakeJSBearer,
+		srv:         nil,
 	}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.handle))
 	t.Cleanup(f.srv.Close)
@@ -132,35 +156,126 @@ func (f *fakeJS) counts() (assetReqs, tokenReqs, loginReqs int) {
 	return f.assetRequests, f.tokenRequests, f.loginRequests
 }
 
+// loginCounts returns successful-or-attempted API login calls and Web form
+// login calls separately. Runtime sessions must never perform form logins.
+func (f *fakeJS) loginCounts() (apiLogins, formLogins int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.apiLogins, f.formLogins
+}
+
+// assetAttemptsCount returns every asset API request, including rejected 401
+// attempts, so tests can distinguish a renewed retry from a fresh call.
+func (f *fakeJS) assetAttemptsCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.assetAttempts
+}
+
+// expireBearer invalidates the bearer currently accepted by authenticated API
+// endpoints. The next request receives HTTP 401 until the session renews it.
+func (f *fakeJS) expireBearer() {
+	f.set(func(f *fakeJS) { f.validBearer = "" })
+}
+
+// freshState issues a new bearer token and returns a matching session state
+// with the test refresh credentials. It simulates a CLI-side re-login that
+// hands a new in-memory session to an existing owner.
+func (f *fakeJS) freshState() jumpserver.SessionState {
+	f.mu.Lock()
+	f.bearerSeq++
+	token := fmt.Sprintf("fresh-bearer-%d", f.bearerSeq)
+	f.validBearer = token
+	f.mu.Unlock()
+	state := f.sessionState()
+	state.BearerToken = token
+	return state
+}
+
+// currentBearer returns the bearer accepted by API endpoints.
+func (f *fakeJS) currentBearer() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.validBearer
+}
+
 func (f *fakeJS) sessionState() jumpserver.SessionState {
 	base := f.srv.URL
 	return jumpserver.SessionState{
 		BaseURL:     base,
-		BearerToken: "test-bearer-token",
+		BearerToken: fakeJSBearer,
 		CSRFToken:   "test-csrf-token",
 		SessionID:   "test-session-id",
 		Cookies: []http.Cookie{
 			{Name: "jms_sessionid", Value: "test-session-id", Path: "/"},
 		},
+		Username: fakeJSUser,
+		Password: fakeJSPassword,
 	}
+}
+
+// authorizedLocked reports whether r carries the currently accepted bearer.
+// The caller holds f.mu.
+func (f *fakeJS) authorizedLocked(r *http.Request) bool {
+	return f.validBearer != "" && r.Header.Get("Authorization") == "Bearer "+f.validBearer
+}
+
+// writeAuthRejectedLocked writes the configured explicit authentication
+// rejection. The caller holds f.mu.
+func (f *fakeJS) writeAuthRejectedLocked(w http.ResponseWriter) {
+	if f.forbiddenAuth {
+		writeTestJSON(w, http.StatusForbidden, map[string]any{"code": "token_expired"})
+		return
+	}
+	writeTestJSON(w, http.StatusUnauthorized, map[string]any{"detail": "unauthorized"})
 }
 
 func (f *fakeJS) handle(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch {
+	case r.URL.Path == "/api/v1/authentication/auth/":
+		if r.Method != http.MethodPost {
+			writeTestJSON(w, http.StatusMethodNotAllowed, map[string]any{"detail": "method not allowed"})
+			return
+		}
+		f.apiLogins++
+		f.loginRequests++
+		var creds struct {
+			Username string `json:"username"`
+			Password string `json:"password"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&creds); err != nil {
+			writeTestJSON(w, http.StatusBadRequest, map[string]any{"detail": "invalid request"})
+			return
+		}
+		if f.mfaRequired {
+			writeTestJSON(w, http.StatusOK, map[string]any{"code": "mfa_required"})
+			return
+		}
+		if f.signInReject || creds.Username != fakeJSUser || creds.Password != fakeJSPassword {
+			writeTestJSON(w, http.StatusUnauthorized, map[string]any{"detail": "invalid credentials"})
+			return
+		}
+		f.bearerSeq++
+		token := fmt.Sprintf("auto-bearer-%d", f.bearerSeq)
+		f.validBearer = token
+		writeTestJSON(w, http.StatusOK, map[string]any{"token": token})
+		return
+	case strings.HasPrefix(r.URL.Path, "/core/auth/login/"):
+		// Runtime sessions may renew their API bearer from in-memory
+		// credentials but must never perform a Web form login.
+		f.formLogins++
+		f.loginRequests++
+		http.NotFound(w, r)
+		return
 	case strings.HasPrefix(r.URL.Path, "/api/v1/authentication/connection-token/"):
 		f.tokenRequests++
-		if f.authExpired {
-			writeTestJSON(w, http.StatusUnauthorized, map[string]any{"detail": "unauthorized"})
+		if !f.authorizedLocked(r) {
+			f.writeAuthRejectedLocked(w)
 			return
 		}
 		writeTestJSON(w, http.StatusOK, map[string]any{"id": "tok-1", "value": "tok-value"})
-		return
-	case r.URL.Path == "/api/v1/authentication/auth/" || strings.HasPrefix(r.URL.Path, "/core/auth/login/"):
-		// Runtime tests must never log in; tracked so tests can assert it.
-		f.loginRequests++
-		http.NotFound(w, r)
 		return
 	}
 	const assetsBase = "/api/v1/perms/users/self/assets/"
@@ -168,8 +283,9 @@ func (f *fakeJS) handle(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if f.authExpired {
-		writeTestJSON(w, http.StatusUnauthorized, map[string]any{"detail": "unauthorized"})
+	f.assetAttempts++
+	if !f.authorizedLocked(r) {
+		f.writeAuthRejectedLocked(w)
 		return
 	}
 	f.assetRequests++
@@ -330,6 +446,7 @@ func (f *fakeOpener) generationNow() int {
 //	die          mark the fake link dead and fail with ErrHelper
 //	mark=<path>  write <path>.started, then .stopped on cancellation or
 //	             .exited on a normal finish
+//	count=<path> append one line when the operation starts
 type fakeOp struct {
 	opener *fakeOpener
 	spec   OperationSpec
@@ -391,6 +508,12 @@ func parseDirectives(command string) map[string]string {
 
 func (o *fakeOp) run(ctx context.Context) {
 	dirs := parseDirectives(o.spec.Command)
+	if countPath := dirs["count"]; countPath != "" {
+		if file, err := os.OpenFile(countPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+			_, _ = file.WriteString("x\n")
+			_ = file.Close()
+		}
+	}
 	mark := dirs["mark"]
 	if mark != "" {
 		_ = os.WriteFile(mark+".started", []byte("1"), 0o600)
