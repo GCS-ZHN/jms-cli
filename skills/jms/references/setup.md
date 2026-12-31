@@ -10,6 +10,9 @@ create users, grant permissions, or manage assets on the JumpServer side.
   (Windows client only; Windows assets, Windows arm64 clients, and an
   asset-side Windows helper are not supported). Real Windows acceptance still
   has open items in `testdata/acceptance/WINDOWS_CHECKLIST.md`.
+- Windows amd64 is distributed as a GitHub Releases zip archive
+  (`jms-cli_<version>_windows_amd64.zip`) and through the WinGet community
+  package `GCS-ZHN.jms-cli` (package availability may lag releases).
 - `jms login` and the interactive `config add` / MFA prompts require a real
   local terminal (Unix TTY or Windows console; redirected interactive
   stdin/stdout is rejected on Windows).

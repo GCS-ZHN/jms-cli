@@ -183,6 +183,19 @@ $env:CGO_ENABLED = "0"
 go build -o bin\jms.exe .\cmd\jms
 ```
 
+### WinGet (Windows)
+
+The Windows amd64 client is available from the WinGet community repository
+after the package manifest is accepted:
+
+```powershell
+winget install --id GCS-ZHN.jms-cli --exact
+```
+
+WinGet package availability may lag behind GitHub Releases; until the package
+is available, use the zip archive above. The manifest submission is
+[winget-pkgs PR #522730](https://github.com/microsoft/winget-pkgs/pull/522730).
+
 ### GitHub Releases
 
 Download the archive for your OS/architecture from
@@ -1230,7 +1243,8 @@ or silence them. See the package documentation
   CRUD), a JumpServer server-side service or management daemon (the CLI's
   on-demand local tunnel owner and ephemeral asset helper are client-side
   only), Windows assets or arm64 clients, and package-manager distribution
-  (Homebrew, Scoop, WinGet, PyPI, npm). Releases are GitHub Releases only.
+  other than WinGet (Homebrew, Scoop, PyPI, npm). Releases are GitHub Releases
+  only; the Windows amd64 client also has a WinGet community manifest.
 
 ## Development
 

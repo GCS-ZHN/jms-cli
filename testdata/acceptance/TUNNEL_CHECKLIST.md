@@ -133,22 +133,26 @@ with the default `jms` helper auto-start reported daemon/helper/client `1.1.1`
 `installed-v1.1.1-ok`; the owner was stopped with `tunnel down --all`. This
 release verification is not a substitute for live slow-consumer/NFS acceptance.
 
-### v1.2.0 release verification (2026-12-31)
+### v1.2.0 release verification (2026-12-31, re-published with Windows archive)
 
-The v1.2.0 GitHub Release was built by Release workflow run `52894744189` from
-annotated tag `v1.2.0` on clean `main` commit
-`9f72600d845278346a0911cb75a056322a64c8bc` (PR #15 forward, PR #16 trzsz, and
-PR #12 Windows client already merged; the tag also contains test-only bridge
-close-ordering fix `e80cde0` and release-status docs `9f72600`). All four
-archives and `checksums.txt` were downloaded: local SHA256 values matched
-`checksums.txt` and the GitHub asset digests, each archive contains `jms`,
-`LICENSE`, and `README.md`, and all four binaries embed Go 1.27.5, module
-`v1.2.0`, revision `9f72600d...`, and `vcs.modified=false`. The darwin_arm64
-and darwin_amd64 binaries print `jms version 1.2.0`; `--help` lists `forward`,
-and `login --help` lists `--trzsz`/`--no-trzsz`/`--download-path`. This release
-publishes Linux/macOS amd64/arm64 only and does not include a Windows archive.
-No new live tunnel or forward run was performed with the final release
-artifact; FORWARD_CHECKLIST.md PARTIAL/NOT RUN rows and the Windows
+The v1.2.0 GitHub Release was re-published by Release workflow run `52898580439`
+from annotated tag `v1.2.0` on clean `main` commit
+`b4ca054a4b8ef69677dc76a7e0165aba4cf373f1` (PR #15 forward, PR #16 trzsz, and
+PR #12 Windows client already merged, test-only bridge close-ordering fix
+`e80cde0`, release-status docs `9f72600`, Windows release configuration
+`6fa4e3e`, and Windows install docs `b4ca054`; the original v1.2.0 tag on
+`9f72600` was replaced per maintainer request to add the Windows archive). The
+release has five archives plus `checksums.txt`; all five archive SHA256 values
+match `checksums.txt` and the GitHub asset digests. The Windows zip
+(`jms-cli_1.2.0_windows_amd64.zip`) was downloaded: it contains `jms.exe`,
+`LICENSE`, and `README.md`; `jms.exe` is a PE32+ x86-64 console executable
+embedding Go 1.27.5, module `v1.2.0`, `GOOS=windows`, `GOARCH=amd64`, revision
+`b4ca054a...`, and `vcs.modified=false`. The four Linux/macOS tar.gz archives
+use the same GoReleaser archive configuration verified for the first v1.2.0
+publication (`jms`, `LICENSE`, `README.md`). The WinGet manifest is submitted
+as microsoft/winget-pkgs PR #522730 (pending CLA/upstream review). No new live
+tunnel or forward run was performed with the final release artifact;
+FORWARD_CHECKLIST.md PARTIAL/NOT RUN rows and the Windows
 WINDOWS_CHECKLIST.md/FORWARD_CHECKLIST.md/TRZSZ_CHECKLIST.md results remain as
 recorded. This release verification is not a substitute for live acceptance.
 

@@ -164,7 +164,8 @@ git push origin v1.0.1
 会验证标签格式、annotated 类型和 `main` 可达性，然后运行单测并由 GoReleaser
 构建 Linux/macOS × amd64/arm64 四个 tar.gz 归档、Windows amd64 zip 归档与
 `checksums.txt`，创建 GitHub Release。Windows arm64 不在发布矩阵中。
-不发布 PyPI、npm、Homebrew、Scoop 或 WinGet。
+Windows 客户端另提供 WinGet 社区清单（microsoft/winget-pkgs）；不发布 PyPI、npm、
+Homebrew 或 Scoop。
 
 发布前检查：
 
