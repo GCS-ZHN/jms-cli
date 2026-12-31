@@ -22,9 +22,17 @@ helper 明确不支持。真实 Windows 真机验收仍有未完成/待复测项
 ## 当前状态
 
 - 当前代码树是 Go 实现：P0/P1/P2 已落地（配置/认证/SSH/WS/PTY/SFTP/中继/ssh-pipe/
-  公开库/发布配置与文档）。Go **v1.2.0** 是当前正式发布版本（v1.1.1 为上一发布，v1.1.0
+  公开库/发布配置与文档）。Go **v1.2.1** 是当前正式发布版本（v1.2.0 为上一发布，v1.1.1
   更早，v1.0.0 是首个 Go 正式发布版本）；CI/CD 已切换为 Go 工作流，当前许可证为
   MITNC-1.0。
+- **v1.2.1** 是 tunnel Web 会话过期修复的 bugfix release：owner 用创建时经内存交接的
+  refresh 凭据自动续期，自动续期失败时下一次复用命令正常 Login 并经 owner-only 本地
+  控制端点 `RenewSession` 热替换会话，只重试操作前校验，不重建 owner、不丢 forward 映射、
+  不重放已开始操作；`tunnel status` 只展示隧道本身状态（不含 `auth` 字段）。真机验证
+  记录见 `TUNNEL_CHECKLIST.md` TUN-16（真实 401 自动续期 + CLI 重登/热替换 + forward 映射
+  保留；自然 24h TTL、无 OTP 交互 MFA、`ssh-pipe`/`forward up`/`tunnel up` 主动刷新、
+  forward 数据面 401 等子项仍 NOT RUN）。修复位于共享 Go 代码，Linux/macOS 归档与
+  Windows amd64 zip 均包含；无 Windows 专属文件改动，Windows 真机会话过期恢复未单独验收。
 - **v1.2.0** 是功能版本，包含三个功能 PR：issue #14 的 `jms forward up|status|down`
   （PR #15，owner 持有本地 TCP 监听，连接经 helper RPC 3 的 `tcp` 操作访问资产侧目标，
   本地控制协议 2；真机验收 PARTIAL 7 PASS / 2 PARTIAL / 1 NOT RUN）、issue #13 的交互式
@@ -117,7 +125,8 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   Windows 使用 `%APPDATA%` 与当前用户 profile/ACL）。
 - `internal/authcache/`：Web 登录状态缓存、随机本地密钥加密、跨进程锁与清理代次。
 - `internal/jumpserver/`：双重登录、MFA、资产、连接 token、HTTP 重试、脱敏；`handoff.go`
-  负责内存 API 会话交接，`audit.go` 提供用户范围只读审计分页，`assets.go` 的
+  负责内存 API 会话与内存续期凭据交接（脱敏、不读写 Web 缓存），`audit.go` 提供用户范围
+  只读审计分页，`assets.go` 的
   `RevalidateAsset` 用已认证 GET 校验实时 `permed_accounts`/`permed_protocols`，权限缺失为
   `ErrAssetPermission`。
 - `internal/transport/`：`Terminal`/`InteractiveTerminal` 契约、后端注册表、`auto` 序列；
@@ -138,8 +147,9 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   `internal/tunnel/runtime/`：本地 owner、平台本地控制端点（Linux/macOS 是 owner-only
   Unix socket；Windows 是当前用户 ACL 的命名管道并对端校验进程 SID）、目标锁
   （flock / LockFileEx）、idle/pending open、daemon 自身编译构建校验（`RunDaemon(version)`）、
-  实时权限 revalidation、SSH/helper 链路与 direct-tcpip 操作；`forward` 的本地 TCP 监听、
-  映射生命周期与 helper TCP RPC 通道也在 runtime。Unix readiness 走继承 fd 3，Windows 走
+  实时权限 revalidation、内存凭据有界续期与 `RenewSession` 热替换、SSH/helper 链路与
+  direct-tcpip 操作；`forward` 的本地 TCP 监听、映射生命周期与 helper TCP RPC 通道也在
+  runtime。Unix readiness 走继承 fd 3，Windows 走
   父进程创建的随机命名管道，名称经非秘密环境变量传递，配置/session 仍只走 stdin。
 - `internal/stat/`：`jms stat` 的窗口校验、完整分页证明、字段白名单脱敏、摘要/JSON。
 - `e2e/`：黑盒测试真实 CLI 进程，`JMS_E2E=1` 门控；当前**没有** tunnel/stat live 测试；
@@ -187,7 +197,11 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   `pty_count`/`exec_count`/`sftp_count`/`stdio_count`（当前 owner 自启动以来已开始的高层
   CLI 操作累计数；一次 sftp 传输多通道只计一次，内部 SFTP 验证 exec 不计数，失败取消不回滚）。
   人类输出 daemon 行 protocol=2、helper 行 protocol=3；状态/`down` 不登录、不建资产会话、
-  不重置 idle；不暴露 token/cookie。人类另有
+  不重置 idle；不暴露 token/cookie。状态只展示隧道自身信息，**不包含 `auth` 字段**，人类输出
+  也没有 `auth=...`；`state` 仅 `ready`/`degraded`/`shutting_down`。认证续期失败仅是 owner
+  内部“待 CLI 刷新”诊断与操作错误原因（可恢复、不是 tunnel 过期，不阻塞 SSH link/已有流），
+  不进入状态展示；旧 protocol-2 owner 上报的遗留内部 `state=auth_expired` 在 CLI 展示层被
+  归一化为 `state=degraded`，不把认证状态显示为隧道状态。人类另有
   `operations: pty(logins)=N exec=N sftp=N stdio=N` 行。
 - `forward`：`up -L [bind:]lport:host:rport TARGET`（默认绑定 127.0.0.1、本地端口可为 0、
   `--foreground` 随控制会话撤销、`--max-connections` 默认 64）、`status [TARGET] [--json]`、
@@ -197,6 +211,8 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   帧完成双向半关闭。`forward down` 移除映射并关闭其连接但不停止 owner；`tunnel down` 一并停止。
   非回环监听必须显式并显示为暴露。状态新增 `forward_listeners`、`forward_count`，转发
   连接以 `forward` active kind 计数。helper RPC 升至 3，新增 `tcp` 操作和输出 EOF 帧。
+  认证暂时失败（owner 内部待刷新）不会清除映射或监听，也不因 idle 停止持有 listener 的
+  owner；下次复用操作刷新会话后映射继续可用。
 - `serve`：资产侧 helper（`--listen` 默认 `127.0.0.1:0`、`--protocol` 默认 3、
   `--sftp-server`、`--stdin-window` 默认 1MiB、`--max-connections` 默认 16；tunnel 启动时传 64）。只接受 loopback；
   stdout 只走 announcement→token prompt→ready 启动协议，先宣告 build/protocol/能力、校验
@@ -235,7 +251,9 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
    （`order=-<字段>`）、limit/offset 分页；页重叠、`count` 漂移、`next`、页预算都要验证，
    不完整即报错。审计会话不等同底层 SSH 认证次数；创建 tunnel owner 始终产生一条资产
    shell 会话，`Login` 实际认证时还会产生平台登录。Web 缓存在暖状态时可能省去后者，
-   因此零平台登录不单独证明 tunnel 复用；复用操作仍不应增加资产会话或平台登录。
+   因此零平台登录不单独证明 tunnel 复用；未发生会话过期/恢复时，复用操作不应增加资产会话
+   或平台登录。自动续期或 CLI 刷新会话会新增一条平台登录日志，但不应重建 owner 或新增资产
+   会话。
 8. **Tunnel 协议与前置**：KoKo 需 `ENABLE_VSCODE_SUPPORT` 与 `ENABLE_LOCAL_PORT_FORWARD`；
    owner 复用一条 KoKo SSH 连接（一个一次性 token）、在无 PTY 登录 shell 中运行 `jms serve`，
    每操作开一条 `direct-tcpip` 到资产 loopback helper。helper 先 announce（build/startup
@@ -250,8 +268,33 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
    已认证 GET（资产搜索 + 详情），要求绑定账号仍在 `permed_accounts`（alias 或 username）
    且协议仍在 `permed_protocols`（大小写不敏感）；空列表保留 `@INPUT`/`ssh` 回退。
    `ResolveAsset` 的非空 override 只是回填，不能证明权限。权限撤销返回 `ErrAssetPermission`，
-   owner 映射 `ErrIdentityChanged`，**不**锁存 `auth_expired`；401/认证过期才置
-   `auth_expired`。
+   owner 映射 `ErrIdentityChanged`；401/明确认证 403 进入下面的会话续期/CLI 刷新路径，不再
+   永久锁存为不可恢复状态并拒绝后续操作。
+10. **Tunnel 会话续期与热替换**：创建 owner 时前台 `Login` 一次；`SessionState` 额外携带当前
+    服务器的内存续期凭据（username/password/OTP secret），只经继承 stdin 私有管道、仅存内存，
+    不落盘、不进 argv/env/status/日志；owner 不读配置/钥匙串，也不读写 Web 认证缓存。每次操作前
+    `RevalidateAsset` 与建链/重建 `CreateConnectionToken` 遇 401 或明确认证 403 时，owner 复用
+    `autoRefresh` 用内存凭据做有界 API 登录（有 OTP secret 自动 TOTP；不重做表单登录/cookie）
+    并重试原 REST 请求一次；成功则继续。SSH 链路和已开始操作不受影响，绝不重放已开始命令。
+    自动续期失败时 owner 只在内部记录“待 CLI 刷新”的可恢复诊断，并把认证错误返回给本次
+    操作；该诊断不进入 `tunnel status`/`tunnel up --json` 或人类输出，不表示隧道失效，也不
+    阻塞 SSH link/已有流。恢复分两条路径：Open 型命令（`exec`/`login`/`sftp` 的
+    `--via tunnel`、`ssh-pipe --via tunnel`）在操作开始前 Open 返回认证失败后执行正常
+    `Login`（`exec`/`login`/`sftp` 可交互 MFA；`ssh-pipe` 仅非交互 OTP/cache，不读 stdin），
+    经 owner-only 本地控制端点以 `RenewSession`（本地协议 2 下向后兼容的新增请求，仅对同构建
+    owner 使用）热替换会话，再仅重试操作开始前的 Open 校验一次；`forward up`/`tunnel up` 不
+    调用 Open，复用 owner 时检查其内部待刷新诊断，若存在则先执行正常 `Login`（可交互 MFA）
+    → `RenewSession` 热替换，再继续添加映射/返回状态，若不存在则直接继续。两条路径都不重建
+    owner、不丢 forward 映射、不重放已开始命令。CLI 的 `tunnelRenewState` 在 `Login` 后先做
+    一次轻量已认证 GET（`ListAssets`，`limit=1`）验证，确保暖缓存中“尚未本地过期但已被服务端
+    拒绝”的 Bearer 触发正常有界恢复（交互命令此时会提示 MFA），再把新 `SessionState` 交给
+    owner。复用 owner 时若待刷新诊断已存在，CLI 也可能在 Open 前主动刷新；Open 阶段才暴露
+    的拒绝走 Open 失败重试路径。成功恢复后清除内部待刷新诊断。`state` 仅
+    `ready`/`degraded`/`shutting_down`；状态只展示隧道自身信息，不包含 `auth` 字段，人类输出
+    没有 `auth=...`。存在 forward listener 时即使认证暂时失败也继续持有 owner、不因 idle
+    退出。`tunnel status`/`down`、`forward status`/`down` 仍只读/不登录、不触发刷新。本地
+    `protocol_version` 仍为 2（含向后兼容的 `RenewSession`，仅同构建 owner 使用），helper RPC
+    协议仍为 3。
 
 ## 凭据与安全红线
 
@@ -279,13 +322,18 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
 - **真实钥匙串红线**：绝不在临时 `HOME` 下调用真实系统钥匙串（macOS 会弹钥匙串对话框）；
   真实测试保留真实 HOME、用临时 `--config` + 唯一测试服务/alias，只清理自己记录过的精确账户；
   CI/无桌面会话时 Skip 且在接触钥匙串前跳过；fake keyring 只测错误分支，不作验收。
-- **Tunnel 凭据/会话红线**：只有创建 owner 时前台 `Login` 可能认证/MFA（可能命中独立的
-  Web 认证缓存）；恢复的 API 会话只在内存经继承 stdin 私有管道交接，不落盘、不进
-  argv/env/日志，owner 不重新登录、不持久化密码/token，也不读写 Web 缓存；
+- **Tunnel 凭据/会话红线**：创建 owner 时前台 `Login` 可能认证/MFA（可能命中独立的 Web
+  认证缓存）；交接的 API 会话与当前服务器内存续期凭据（username/password/OTP secret）只经
+  继承 stdin 私有管道、仅存内存，不落盘、不进 argv/env/status/日志；owner 可持有内存凭据并
+  自动进行有界 API 登录刷新 bearer（配置 OTP secret 时自动 TOTP；不重做表单登录/cookie），
+  但仍不持久化密码/token、不读配置/钥匙串、不读写 Web 缓存。自动续期失败后，CLI 重新
+  `Login` 得到的新 `SessionState` 与凭据只经 owner-only 本地控制端点热替换给 owner；
+  不重建 owner、不丢 forward 映射、不重放已开始命令。
   daemon 以自身编译构建核对请求的 owner/helper 构建与 RPC 协议，不信任父进程提供的身份；
   每次操作前按实时权限列表校验绑定账号/协议，权限撤销按 `ErrIdentityChanged` 处理而非
-  `auth_expired`；401/过期→`auth_expired`，需重建 owner。helper token 只走 helper shell
-  stdin 与 RPC `HELLO`；
+  当作认证过期；401/明确认证 403 走自动续期/CLI 会话刷新路径，不再永久锁存为不可恢复状态
+  （续期失败只作 owner 内部待刷新诊断与操作错误原因，不进入 status）。helper token 只走
+  helper shell stdin 与 RPC `HELLO`；
   本地控制只用 owner-only 本地端点（Unix socket；Windows 为当前用户 ACL 的命名管道并校验
   对端 SID，均不建本地 TCP 控制面）；只有用户显式 `forward up` 的映射才由 owner 绑定本地
   TCP 数据监听，默认回环、非回环显式告警，helper 只绑定 loopback；Windows readiness 管道
@@ -321,7 +369,15 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   重点回归：`internal/jumpserver/revalidate_test.go`（实时权限通过/撤销/空列表回退，
   ResolveAsset override 非证明）、`internal/tunnel/runtime/daemon_identity_test.go`（daemon
   自身构建/协议不匹配时无 API/socket）、`runtime_unit_test.go`（权限撤销映射
-  `ErrIdentityChanged` 且不锁存 auth expiry）；端口转发回归覆盖映射绑定/回滚、持久与前台
+  `ErrIdentityChanged` 且不锁存 auth expiry）；还应覆盖 401/明确认证 403 自动续期成功、
+  自动续期失败返回认证错误并记录内部待刷新诊断（不进入 status）但 link/已有流不受影响、
+  下一次复用操作经 `RenewSession` 热替换会话后继续且不重建 owner/不丢 forward 映射、
+  `ssh-pipe` 不交互、不重放已开始操作、`status`/`down` 不触发刷新。真实会话过期恢复项见
+  `TUNNEL_CHECKLIST.md` TUN-16（**PASS**：真实 401 owner 自动续期、CLI 重新 Login +
+  `RenewSession` 热替换、owner/helper PID 与 forward mapping 保留、status 无 `auth`、旧
+  protocol-2 owner 归一化；自然 24h TTL、无 OTP 交互 MFA、`ssh-pipe` 真机 401、`forward up`/
+  `tunnel up` 主动刷新、forward 数据面 401、活跃 stream 跨过期仍 NOT RUN）。
+  端口转发回归覆盖映射绑定/回滚、持久与前台
   生命周期、独立 TCP 半关闭、owner 退出清理，以及 fake KoKo 下的 helper TCP RPC 通道（不是验收）。
   真机端口转发验收按 `FORWARD_CHECKLIST.md` 记录，未执行项保持 NOT RUN。
   测试记录：`fb69299` 上完整 `go test ./...`
