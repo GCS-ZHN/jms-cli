@@ -86,7 +86,10 @@ Examples:
   rsync -avz -e 'jms ssh-pipe' ./local/ my-asset@my-server:/data/
   rsync -avz -e 'jms ssh-pipe --via tunnel' ./local/ my-asset:/data/
   rsync -avz -e 'jms ssh-pipe --via tunnel' ./local/ my-asset@my-server:/data/
-  jms ssh-pipe -l my-asset my-server rsync --server --sender -logDtpre.iLsfx .`,
+  jms ssh-pipe -l my-asset my-server rsync --server --sender -logDtpre.iLsfx .
+
+On Windows, do not use Windows rsync (including cwRsync/Cygwin) as the local -e
+transport; use "jms sftp" or --via tunnel for file transfers instead.`,
 		// Remote command arguments carry their own flags (rsync --server ...);
 		// parsing is done manually in parseSSHPipeArgs so nothing is consumed
 		// or printed by Cobra.

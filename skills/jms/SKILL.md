@@ -212,6 +212,10 @@ Read only the reference needed for the current task.
 - `ssh-pipe` downloads larger than about 4 KB can hang because of a KoKo
   half-close issue; use `sftp` for downloads. Only rsync uploads are supported
   through `ssh-pipe`.
+- **Do not use Windows rsync with `ssh-pipe`.** Windows rsync builds (including
+  cwRsync/Cygwin) can pass invalid handles to the native `jms.exe`, and `jms`
+  cannot recover those pipes. Use `jms sftp` or `--via tunnel` for file
+  transfers on Windows instead.
 - `jms forward` mappings are owned by the tunnel owner and survive CLI exit,
   but not owner restart/reboot. Interrupted forwarded connections are not
   automatically retried or resumed; the application must reconnect. A new

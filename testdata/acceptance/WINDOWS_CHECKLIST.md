@@ -85,9 +85,10 @@ or copied configuration files may appear in this record.
 
 Environment note from the first Windows run: a cwRsync/Cygwin `rsync -e`
 launched a native `jms.exe` with invalid Win32 stdin/stdout/stderr handles, so
-no jms-side bridge can recover the pipe. Use a native-Windows rsync or a
-Cygwin-aware wrapper; jms reports a clear diagnostic. This is an external
-rsync/launch limitation, not a reason to mark the row PASS with cwRsync.
+no jms-side bridge can recover the pipe. **Do not use Windows rsync with
+`ssh-pipe`**; use `jms sftp` or `--via tunnel` for transfers instead. jms
+reports a clear diagnostic. This is an external rsync/launch limitation, not a
+reason to mark the row PASS with Windows rsync.
 
 | ID | Check | Expected | Status |
 |---|---|---|---|

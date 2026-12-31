@@ -1126,10 +1126,11 @@ or silence them. See the package documentation
   redirected interactive stdin/stdout is rejected rather than degraded.
   On Windows Ctrl+C is forwarded to the remote shell and Ctrl+Break is a
   console control event that requests local cancellation.
-- **Windows rsync `-e`**: some Cygwin builds (for example cwRsync) launch a
-  native `-e` executable such as `jms.exe` with invalid Win32 standard handles.
-  `jms ssh-pipe` reports that limitation explicitly; use a native-Windows rsync
-  or a Cygwin-aware wrapper, or use `jms sftp` / `--via tunnel`.
+- **Windows rsync `-e`**: **do not use Windows rsync** (including cwRsync/Cygwin
+  builds) as `jms ssh-pipe`'s local `-e` transport. Such builds can launch the
+  native `jms.exe` with invalid Win32 standard handles, which jms reports but
+  cannot recover. Use `jms sftp` or `--via tunnel` for file transfers on
+  Windows.
 - **Fast-exit output loss (KoKo)**: for a remote command that exits
   immediately with a non-zero status, KoKo may drop stdout and stderr before
   forwarding them. The exit code is reliable, and output that does arrive is

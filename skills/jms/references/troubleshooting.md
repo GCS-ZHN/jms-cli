@@ -161,10 +161,10 @@ context.
 - **Corrupted stdout on `ssh-pipe`**: stdout must contain only rsync protocol
   bytes. Stop logging or wrapping it; run the bridge only as rsync's `-e`
   transport with its own stdout intact.
-- **Windows rsync `-e`**: some Cygwin rsync builds (such as cwRsync) pass
-  invalid Win32 standard handles to a native `jms.exe`, so no input can be
-  recovered. jms reports this explicitly. Use a native-Windows rsync or a
-  Cygwin-aware wrapper, or use `jms sftp` / `--via tunnel`.
+- **Windows rsync `-e`**: do not use Windows rsync (including cwRsync/Cygwin)
+  as `jms ssh-pipe`'s local `-e` transport. It can pass invalid Win32 standard
+  handles to native `jms.exe`, which cannot recover the pipes. Use `jms sftp`
+  or `--via tunnel` for file transfers on Windows.
 
 ## Known limits to state accurately
 

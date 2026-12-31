@@ -151,6 +151,11 @@ files larger than about 4 KB because of a KoKo half-close issue (stdin EOF
 tears down the channel). Only rsync uploads are supported/verified. Use
 `jms sftp` for downloads, including through a tunnel.
 
+**Windows client:** do **not** use Windows rsync (`rsync.exe`, including
+cwRsync/Cygwin) as `jms ssh-pipe`'s local `-e` transport. It may pass invalid
+Win32 handles to native `jms.exe`; jms reports the limitation but cannot
+recover the pipes. Use `jms sftp` or `--via tunnel` for transfers instead.
+
 **Slow destinations (tunnel upload):** current builds negotiate byte-credit
 stdin backpressure between owner and helper, so a slow destination (NFS, many
 small files, default incremental recursion) backpressures rsync instead of

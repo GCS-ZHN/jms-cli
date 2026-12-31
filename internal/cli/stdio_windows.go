@@ -41,7 +41,7 @@ func checkStandardStreams() error {
 }
 
 func stdStreamError(name string) error {
-	return fmt.Errorf("standard %s is not a valid Windows handle; a Cygwin/cwRsync rsync -e cannot pass pipes to a native jms.exe (use a native-Windows rsync, a Cygwin-aware wrapper, or jms sftp/--via tunnel)", name)
+	return fmt.Errorf("standard %s is not a valid Windows handle; Windows rsync (including cwRsync/Cygwin) must not be used as ssh-pipe's -e transport (use jms sftp or --via tunnel)", name)
 }
 
 // explainStandardStreamError adds the same actionable hint when a read fails
@@ -53,7 +53,7 @@ func explainStandardStreamError(err error) error {
 		return nil
 	}
 	if errors.Is(err, windows.ERROR_INVALID_PARAMETER) || errors.Is(err, windows.ERROR_INVALID_HANDLE) {
-		return fmt.Errorf("%w; standard input/output is not a usable Windows handle (a Cygwin/cwRsync rsync -e cannot pass pipes to a native jms.exe; use a native-Windows rsync, a Cygwin-aware wrapper, or jms sftp/--via tunnel)", err)
+		return fmt.Errorf("%w; standard input/output is not a usable Windows handle (do not use Windows rsync, including cwRsync/Cygwin, as ssh-pipe's -e transport; use jms sftp or --via tunnel)", err)
 	}
 	return err
 }
