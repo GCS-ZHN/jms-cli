@@ -500,8 +500,7 @@ CI（GitHub Actions）不配置任何服务器凭据，`CI=1` 让真实钥匙串
   `linux`/`darwin` × `amd64`/`arm64` 与 `windows/amd64`（忽略 `windows/arm64`）；
   ldflags `-s -w -X github.com/GCS-ZHN/jms-cli.Version={{ .Version }}`；Linux/macOS 用
   tar.gz、Windows 用 zip，归档名 `jms-cli_<version>_<os>_<arch>`（含 `LICENSE`、`README.md`）；
-  `checksums.txt` 为 SHA256；发布到 GitHub Releases 与 WinGet 社区清单
-  （microsoft/winget-pkgs），**不接** Homebrew/Scoop/PyPI/npm。`dist/`、`bin/`
+  `checksums.txt` 为 SHA256；仅 GitHub Releases，**不接** Homebrew/Scoop/WinGet/PyPI/npm。`dist/`、`bin/`
   已忽略。
 - CI：`.github/workflows/ci.yml`（名称 `CI`）在 `main` push、Pull Request 和
   `workflow_dispatch` 上运行，矩阵为 `ubuntu-latest` + `macos-15-intel`（Intel macOS

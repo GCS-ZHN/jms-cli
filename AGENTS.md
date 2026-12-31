@@ -395,9 +395,9 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   `vcs.modified=false`、`GOOS=windows`、`GOARCH=amd64`、Go 1.27.5）；四个 Linux/macOS 归档
   沿用首次发布已验证的 GoReleaser 归档配置。发布前 main CI `52898376054`
   （Ubuntu/macOS/windows-latest）与 PR #12 最终 head `63c32b1` CI `52892997526` 全绿；
-  英文发布说明已写入 GitHub Release（列出 forward、trzsz、Windows 归档/WinGet、tunnel
-  协议 1→2 / helper RPC 2→3 升级要求与限制）。WinGet 清单提交 microsoft/winget-pkgs
-  PR #522730（待 CLA/上游审核）。未新增真机验收，各清单 PARTIAL/NOT RUN/BLOCKED 记录不变。
+  英文发布说明已写入 GitHub Release（列出 forward、trzsz、Windows 归档、tunnel
+  协议 1→2 / helper RPC 2→3 升级要求与限制）。WinGet 清单 PR 已撤回，不发布 WinGet。
+  未新增真机验收，各清单 PARTIAL/NOT RUN/BLOCKED 记录不变。
 - 许可证为位于根目录的 MITNC-1.0（`LicenseRef-MITNC-1.0`）；源码分发和发布归档必须保留
   `LICENSE`，不得删除或改写许可条件。
 - Python 时代的 `scripts/pre-commit`、`scripts/pre-push`、`.flake8`、旧域 `skills/` 和

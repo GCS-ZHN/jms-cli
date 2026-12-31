@@ -150,8 +150,9 @@ embedding Go 1.27.5, module `v1.2.0`, `GOOS=windows`, `GOARCH=amd64`, revision
 `b4ca054a...`, and `vcs.modified=false`. The four Linux/macOS tar.gz archives
 use the same GoReleaser archive configuration verified for the first v1.2.0
 publication (`jms`, `LICENSE`, `README.md`). The WinGet manifest is submitted
-as microsoft/winget-pkgs PR #522730 (pending CLA/upstream review). No new live
-tunnel or forward run was performed with the final release artifact;
+as microsoft/winget-pkgs PR #522730; that PR has been withdrawn, so no WinGet
+distribution is provided. No new live tunnel or forward run was performed with
+the final release artifact;
 FORWARD_CHECKLIST.md PARTIAL/NOT RUN rows and the Windows
 WINDOWS_CHECKLIST.md/FORWARD_CHECKLIST.md/TRZSZ_CHECKLIST.md results remain as
 recorded. This release verification is not a substitute for live acceptance.
