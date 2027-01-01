@@ -63,7 +63,7 @@ local ports and remove the test mappings and owner afterwards.
 
 - Local: macOS arm64, `jms` `1.2.0-dev2`, revision
   `94cf0bd75307d1a537a648ffabbc75e221b529a7`, `vcs.modified=true`.
-- Asset `home_server`: Linux x86_64, authorized existing account. The same
+- Asset `<asset>`: Linux x86_64, authorized existing account. The same
   version/revision was built as Linux amd64 and temporarily uploaded as the
   helper; the three participants reported `compatible: true`.
 - Wire versions observed: local CLI/owner protocol `2`, helper RPC `3`,
