@@ -21,12 +21,12 @@
    连接 token。只有资产链路未建立或已断开需要重建时，才重新校验绑定资产并创建一次性 token。
    链路 down 时并发请求共享同一个 in-flight 校验/重建 attempt（含失败结果），不会因连接
    突发而逐个重放校验。
-2. **新建连接首字节延迟回到标准 SSH 转发同一量级。** 顺序连接 p50：jms **12.4 ms**，
+2. **jms forward 新建 TCP 连接首字节延迟回到标准 SSH 转发同一量级（实测范围仅 forward，见 5.1）。** 顺序连接 p50：jms **12.4 ms**，
    直连 SSH 11.0 ms、官方 KoKo 6.4 ms、raw 10.6 ms；8 并发：jms **18.3 ms**，
    直连 8.6 ms、KoKo 12.1 ms、raw 14.7 ms；16 并发：jms **20.8 ms**，直连 14.0 ms、
    KoKo 15.9 ms、raw 19.7 ms。相对旧基线（102.7 / 179.7 / 276.5 ms），p50 分别下降约
    **88% / 90% / 92%**，旧的 100–280 ms 额外延迟完全消失，全部样本 0 错误。
-3. **稳态长连接延迟没有退化。** 64 B echo p50/p95：jms **6.8/16.1 ms**，直连 5.4/11.8 ms、
+3. **jms forward 稳态长连接延迟没有退化。** 64 B echo p50/p95：jms **6.8/16.1 ms**，直连 5.4/11.8 ms、
    KoKo 6.5/13.1 ms、raw 4.7/12.2 ms；jms p50 仅比直连高约 1.4 ms，与 KoKo 基本重合。
    50 连发 burst 全部成功，jms 总耗时中位 7.1 ms（raw 7.1、KoKo 6.8、直连 10.9）。
 4. **仍有可测量的毫秒级架构残余，但不再是卡顿级差异。** 8/16 并发下 jms p50 比直连高约
@@ -152,6 +152,24 @@ raw 7.1 ms、direct 10.9 ms、KoKo 6.8 ms。全部 burst 请求成功，无超�
   `attempt1-setup-failed/` 与 `attempt2-cancelled/`（均被 gitignore，不提交）。
 - 因此本文不报告优化后的吞吐、4 并发、满载 probe 或 sshping 数字，也不把旧基线吞吐数字
   当作优化后结果。核心验收问题（新建连接与稳态延迟）已由 60 个成功测量覆盖。
+
+### 5.1 测试范围与局限性
+
+- **真机性能基准仅直接覆盖 `jms forward` 的 TCP 数据面**：本次实测对象是 `jms tunnel up`
+  + `jms forward up` 映射；新建连接首字节、稳态 64 B echo RTT、burst，以及旧基线中的
+  iperf3、并行流、满载 probe 和嵌套 sshping，测的都是经 `forward` 的 TCP 路径。
+- **其他 `--via tunnel` 命令未做真机性能基准**：`exec`、`login`（PTY）、`sftp`、
+  `ssh-pipe --via tunnel` 与 `forward` 共享 `ensureLink` / `handleOpen` 的健康链路 fast path，
+  并有离线 runtime 回归覆盖（健康链路零资产 API、零 token、零登录，权限变化仅在重建时
+  被观察到；覆盖 `exec`/`pty`/`sftp`/`stdio`），但这些回归只能证明代码行为和调用次数，
+  不能替代真机性能测量。本报告因此**不宣称**这些命令与直连 SSH / 官方 KoKo 的性能对等；
+  `sftp` 大文件吞吐、`ssh-pipe` rsync、`login` 交互回显、`exec` 启动延迟等仍需另行实测。
+- **优化后吞吐/负载/sshping 为 NOT RUN**：资产控制面 SSH 在 setup 阶段反复超时，没有取得
+  优化后吞吐、4 并发、满载 probe 或 sshping 数据；旧基线吞吐数字只能作为优化前参考，
+  不能当作优化后结果。
+- **结论边界**：本报告能够支持的是“jms forward 的新建连接额外权限校验延迟已消除，且顺序
+  与并发新建连接、稳态 echo 与直连 SSH/KoKo 处于同一量级”；不能推广为所有 tunnel 命令
+  在所有工作负载下都已通过真机性能验收。
 
 ## 6. 复现、产物与清理
 
