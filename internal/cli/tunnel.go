@@ -332,10 +332,13 @@ reported and never silently reused.
 
 An owner holds one authenticated KoKo SSH connection and its JumpServer API
 session. Commands using --via tunnel borrow that SSH connection. The owner
-revalidates the bound asset before each operation and renews an expired API
-session automatically when possible; otherwise the command logs in and hands
-the owner a fresh session before retrying only the pre-operation checks. The
-default idle timeout is 30m; active operations do not count as idle.`,
+validates the bound asset when it establishes or rebuilds the SSH/helper link.
+Once that link is healthy, operations and forwarded TCP connections reuse it
+as pure data-plane traffic without consulting JumpServer permissions again.
+The owner renews an expired API session automatically when a link rebuild
+needs authentication; otherwise the command logs in and hands the owner a
+fresh session before retrying the rebuild. The default idle timeout is 30m;
+active operations do not count as idle.`,
 	}
 	group.AddCommand(
 		newTunnelUpCommand(deps, rootOpts),

@@ -101,9 +101,11 @@ type ServerIdentity struct {
 	BaseURL string `json:"base_url,omitempty"`
 }
 
-// Target is the identity bound when a tunnel owner is created. Server and
-// Protocol plus AssetID, Account and Protocol are revalidated before every
-// operation; AssetName is the name used to resolve the asset again.
+// Target is the identity bound when a tunnel owner is created. Server,
+// AssetID, Account and Protocol are validated when the asset link is
+// established or rebuilt and compared with the bound identity; AssetName is
+// the name used to resolve the asset again. Healthy operations and forwarded
+// connections reuse the link without revalidating the target.
 type Target struct {
 	Server    ServerIdentity `json:"server"`
 	AssetName string         `json:"asset_name"`
@@ -227,9 +229,10 @@ const (
 	// (or no rejection was observed since the owner started).
 	AuthValid AuthState = "valid"
 	// AuthExpired means the most recent automatic Bearer renewal or asset
-	// revalidation failed. The owner can still serve operations that do not
-	// need the API, retries authentication on the next operation, and returns
-	// to AuthValid after a successful renewal, revalidation or CLI hot-swap.
+	// revalidation failed while establishing/rebuilding a link. The owner can
+	// still serve operations that do not need the API, retries authentication
+	// on the next link rebuild, and returns to AuthValid after a successful
+	// renewal, revalidation or CLI hot-swap.
 	AuthExpired AuthState = "expired"
 )
 

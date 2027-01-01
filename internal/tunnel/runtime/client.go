@@ -27,7 +27,7 @@ type Client struct {
 	daemon          buildinfo.Info
 	probeTimeout    time.Duration
 	// renewMu serializes CLI-driven session renewal attempts so concurrent
-	// pre-operation failures do not prompt for MFA or hot-swap multiple times.
+	// pre-start rebuild failures do not prompt for MFA or hot-swap multiple times.
 	renewMu         sync.Mutex
 	renewGeneration atomic.Uint64
 
@@ -162,15 +162,16 @@ func (c *Client) RenewSession(ctx context.Context, state jumpserver.SessionState
 }
 
 // Open starts one operation on the owner. Open blocks until the daemon has
-// revalidated the asset identity and started the asset-side operation, or
-// until it returns an error. Cancelling ctx while waiting closes the request
-// before the operation starts; after Open returns an Operation, use Cancel or
-// Close on it.
+// started the asset-side operation, or until it returns an error. A healthy
+// tunnel link is reused without contacting JumpServer; the daemon validates
+// the bound asset only when it must establish or rebuild the link. Cancelling
+// ctx while waiting closes the request before the operation starts; after Open
+// returns an Operation, use Cancel or Close on it.
 //
 // If the daemon reports ErrAuthExpired before acknowledging the operation
 // (nothing has started), RenewSessionState is set and ctx is still live, Open
 // obtains a fresh session state, asks the owner to hot-swap it through
-// RenewSession and retries the pre-operation checks and open request once.
+// RenewSession and retries the pre-start link rebuild/open request once.
 // A failed renewal keeps the ErrAuthExpired classification. An operation that
 // was already acknowledged is never retried or replayed.
 //
@@ -191,7 +192,7 @@ func (c *Client) Open(ctx context.Context, spec OperationSpec) (*Operation, erro
 }
 
 // openAfterRenewal serializes recovery across concurrent Open calls. A caller
-// that waited for another renewal retries the pre-operation open once before
+// that waited for another renewal retries the pre-start open/rebuild once before
 // prompting login itself, so healthy replacements are reused without a second
 // MFA prompt.
 func (c *Client) openAfterRenewal(ctx context.Context, spec OperationSpec, generation uint64) (*Operation, error) {
@@ -233,9 +234,10 @@ func (c *Client) openOnce(ctx context.Context, spec OperationSpec) (*Operation, 
 	if err != nil {
 		return nil, err
 	}
-	// The open request may legitimately take a long time (asset revalidation
-	// and link setup). Only the local connect above is bounded by the probe
-	// timeout; honor the caller's ctx for the handshake and open exchange.
+	// The open request may legitimately take a long time when the daemon must
+	// validate the asset and rebuild the link. Only the local connect above is
+	// bounded by the probe timeout; honor the caller's ctx for the handshake and
+	// open exchange.
 	stopWatch := watchContextClose(ctx, conn)
 	hello, err := helloExchange(conn, c.buildInfo, c.targetKey, kindOpen)
 	if err != nil {

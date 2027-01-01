@@ -452,13 +452,10 @@ func (d *daemon) serveForwardConn(fm *forwardMapping, conn *net.TCPConn) {
 	ctx, cancel := context.WithCancel(fm.ctx)
 	defer cancel()
 
-	revalCtx, cancelReval := context.WithTimeout(ctx, revalidateTimeout)
-	asset, err := d.revalidate(revalCtx)
-	cancelReval()
-	if err != nil {
-		return
-	}
-	if _, err := d.ensureLink(ctx, asset); err != nil {
+	// A healthy link is pure forwarding: no per-connection JumpServer API
+	// validation. ensureLink validates only when it must establish or rebuild
+	// the asset link.
+	if _, err := d.ensureLink(ctx); err != nil {
 		return
 	}
 	if ctx.Err() != nil {

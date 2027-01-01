@@ -38,7 +38,7 @@ JumpServer service or a general-purpose daemon.
 > owner creation, and if automatic renewal is impossible the next
 > `--via tunnel` command logs in, hot-swaps the fresh in-memory session
 > through the owner-only `RenewSession` endpoint, and retries only the
-> pre-operation checks without recreating the owner, dropping forward mappings
+> pre-start link rebuild/Open attempt without recreating the owner, dropping forward mappings
 > or replaying started operations. `tunnel status` exposes only tunnel state
 > (no `auth` field). The fix ships in the Linux/macOS archives and the Windows
 > amd64 client zip (shared Go code; no Windows-specific files changed). Go
@@ -415,7 +415,8 @@ handed over at owner creation (a bounded API login, using automatic TOTP when
 an OTP secret is configured; it does not repeat the form login/cookie). If
 automatic renewal fails, the CLI fallback runs a normal `Login`
 (non-interactive for `ssh-pipe`): Open-based commands do this after the
-pre-start Open fails and then retry Open once, while `forward up`/`tunnel up`
+pre-start authentication failure while rebuilding a down link and then retry
+that rebuild/Open once, while `forward up`/`tunnel up`
 check the owner's internal pending-refresh diagnostic and do it proactively
 before continuing without an Open retry. The fresh session is verified with
 one lightweight `ListAssets(limit=1)` GET and handed to the existing owner
@@ -790,11 +791,14 @@ replay an already-started command, PTY session, transfer, or rsync stream.
 The SSH tunnel path and the JumpServer Web/API authentication path are
 independent. `tunnel status` exposes only tunnel-owned state: `state` is
 limited to `ready`, `degraded` and `shutting_down`, and status has no `auth`
-field. A Web-session expiry is not tunnel expiry: the owner keeps its SSH
-link, existing streams, forward listeners and mappings alive, records a
-recoverable pending-refresh diagnostic internally, and reports authentication
-failure only as an operation error. A later owner-reusing command can hand
-over a fresh session. The local CLI/owner `protocol_version` remains `2`
+field. A Web-session expiry is not tunnel expiry: a healthy link and its
+existing streams, forward listeners and mappings keep working without calling
+the API. Only when a link rebuild needs authentication and automatic renewal
+fails does the owner record a recoverable pending-refresh diagnostic
+internally and report the authentication failure as an operation error; the
+owner, listeners and mappings remain, while the link stays degraded until a
+later rebuild uses a fresh session. A later owner-reusing command can hand
+over that session. The local CLI/owner `protocol_version` remains `2`
 (the backwards-compatible `RenewSession` request is used only with a
 same-build owner), and helper RPC stays `3`.
 
@@ -825,21 +829,22 @@ flowchart LR
     subgraph OWNER["Local tunnel owner daemon"]
       SLOT[("In-memory session slot<br/>Bearer / cookie / CSRF<br/>+ memory-only username / password / OTP secret")]
       ENTRY["Control entry<br/>same-build / target check"]
-      REVAL["RevalidateAsset before each operation<br/>CreateConnectionToken on link build/rebuild"]
+      CHECK["Link dispatcher<br/>healthy link: reuse, no API<br/>down: validate + rebuild"]
+      REVAL["RevalidateAsset on link build/rebuild<br/>CreateConnectionToken on link build/rebuild"]
       RENEW["Bounded API login renewal<br/>retry original REST once"]
       IDLE["idle / pending open / down"]
       FWD["Forward manager"]
       LINK["One reused KoKo SSH transport<br/>port 2222, one one-time token"]
-      ENTRY --> REVAL
+      ENTRY --> CHECK
       ENTRY --> IDLE
       ENTRY --> FWD
-      ENTRY --> SLOT
+      FWD --> CHECK
+      CHECK -->|"up (data path)"| LINK
+      CHECK -->|"down (setup only)"| REVAL
       SLOT --> REVAL
       REVAL --> RENEW
       RENEW --> SLOT
       REVAL --> LINK
-      FWD --> SLOT
-      FWD --> LINK
     end
     LISTEN["Explicit local TCP forward listeners<br/>created only by forward up, default loopback"]
     NOSRC["Owner never reads or writes<br/>config / keyring / Web auth cache"]
@@ -860,7 +865,7 @@ flowchart LR
   LISTEN -->|"accepted local TCP connections"| FWD
   FWD -->|"helper RPC tcp (no CLI present)"| HELPER
   ENTRY -.-> NOSRC
-  LINK -.->|"started commands/transfers never replayed<br/>SSH link and existing streams unaffected by renewal"| NOREPLAY["Never replayed / unaffected"]
+  LINK -.->|"started commands/transfers never replayed<br/>owner/listeners/mappings preserved by renewal"| NOREPLAY["Never replayed / owner preserved"]
 ```
 
 Owner creation, automatic renewal, fallback session handoff and the forward
@@ -895,16 +900,11 @@ sequenceDiagram
     end
 
     rect rgb(240, 255, 240)
-    Note over CLI,Helper: B. Reuse exec --via tunnel: pre-start Open check and automatic renewal
-    CLI->>Ctrl: open (pre-start validation only)
+    Note over CLI,Helper: B. Reuse exec --via tunnel on a healthy link: pure data path
+    CLI->>Ctrl: open
     Ctrl->>Owner: verify same build and target, then dispatch
-    Owner->>API: RevalidateAsset (authenticated GET)
-    API-->>Owner: 401 or explicit auth 403
-    Owner->>API: bounded API login with memory-only username/password/OTP secret<br/>automatic TOTP, no form login/cookie
-    API-->>Owner: fresh Bearer
-    Owner->>API: retry the original REST request once
-    API-->>Owner: 200, permissions still valid
-    Owner->>SSH: reuse the existing SSH link (no owner recreation)
+    Owner->>Owner: link is up; reuse the verified SSH/helper link<br/>no RevalidateAsset, no API call, no new connection token
+    Owner->>SSH: reuse the existing SSH link
     SSH->>Helper: helper RPC for this operation
     Helper-->>Owner: result / data
     Owner-->>CLI: result / exit status
@@ -912,14 +912,14 @@ sequenceDiagram
     end
 
     rect rgb(255, 245, 235)
-    Note over CLI,Owner: C1. Open-based commands (exec / login / sftp / ssh-pipe --via tunnel): Open fails before start, CLI refreshes, Open is retried once
-    CLI->>Ctrl: open (pre-start validation only)
+    Note over CLI,Owner: C1. Link rebuild needs authentication: Open fails before start, CLI refreshes session, rebuild/Open is retried once
+    CLI->>Ctrl: open while the asset link is down
     Ctrl->>Owner: dispatch
-    Owner->>API: RevalidateAsset or CreateConnectionToken
+    Owner->>API: RevalidateAsset and CreateConnectionToken (rebuild only)
     API-->>Owner: 401 or explicit auth 403
     Owner->>API: bounded renewal with memory-only credentials
     API-->>Owner: renewal fails (for example interactive MFA required without OTP, or password changed)
-    Note over Owner: Owner records a pending-refresh diagnostic internally (not shown in tunnel status)<br/>Web-session expiry is not tunnel expiry, SSH link, existing streams and forward mappings stay up
+    Note over Owner: Owner records a pending-refresh diagnostic internally (not shown in tunnel status)<br/>Owner, listeners and forward mappings stay in place; the link is degraded until a fresh rebuild
     Owner-->>Ctrl: ErrAuthExpired (this Open started no operation)
     Ctrl-->>CLI: authentication failure
     alt Interactive command (exec / login / sftp)
@@ -934,11 +934,12 @@ sequenceDiagram
     Ctrl->>Owner: verify same build, then dispatch
     Owner->>Owner: validate and atomically replace the in-memory session slot
     Owner-->>CLI: renewal accepted, internal pending-refresh diagnostic cleared
-    Note over Owner,CLI: No owner recreation, no forward mapping loss, existing streams and started operations are never replayed
-    CLI->>Ctrl: retry only the pre-start Open validation once
+    Note over Owner,CLI: No owner recreation, no forward mapping loss, started operations are never replayed
+    CLI->>Ctrl: retry the pre-start link rebuild/Open once
     Ctrl->>Owner: open
-    Owner->>API: RevalidateAsset and create a connection token if needed
+    Owner->>API: RevalidateAsset and create a connection token for the rebuild
     API-->>Owner: success
+    Owner->>SSH: establish the rebuilt link
     Owner-->>CLI: Open accepted, start this new operation
     end
 
@@ -957,7 +958,7 @@ sequenceDiagram
         Owner-->>CLI: renewal accepted, internal pending-refresh diagnostic cleared
     end
     Note over CLI: If no pending diagnostic, continue directly without Login
-    Note over Owner,CLI: No owner recreation, no forward mapping loss, existing streams unaffected
+    Note over Owner,CLI: No owner recreation, no forward mapping loss, listeners/mappings preserved
     CLI->>Ctrl: continue forward up (add mappings) or tunnel up (read and return status)
     Ctrl-->>CLI: mapping added or status returned, no Open call and no Open retry
     end
@@ -965,9 +966,10 @@ sequenceDiagram
     rect rgb(245, 245, 245)
     Note over App,Target: D. Forward data path (no CLI present)
     App->>Owner: TCP connection to explicit owner-held forward listener
-    Owner->>API: RevalidateAsset, auto-renew and retry once on 401/403
-    Note over Owner: If renewal still fails, only this new connection closes with an authentication error, listener and mappings remain
-    Owner->>SSH: reuse the existing SSH transport
+    Owner->>Owner: healthy link? reuse it directly (no JumpServer API or token)<br/>if the link is down: RevalidateAsset + CreateConnectionToken, then rebuild
+    Owner->>API: only on a down-link rebuild: RevalidateAsset/token, auto-renew and retry once on 401/403
+    Note over Owner: On a healthy link this path makes zero JumpServer API calls<br/>If a rebuild fails, only this new connection closes; listener and mappings remain
+    Owner->>SSH: reuse the existing SSH transport (or the rebuilt one)
     SSH->>Helper: helper RPC tcp over direct-tcpip
     Helper->>Target: real TCP connection with explicit EOF frames
     Helper-->>Owner: data stream
@@ -981,11 +983,13 @@ Forward data path with no CLI in the data plane:
 flowchart LR
   APP["Local application"] -->|"TCP connect"| LISTEN["Explicit owner-held local TCP listener<br/>default 127.0.0.1; created only by forward up"]
   LISTEN --> FWD["Owner forward manager<br/>(no CLI in the data path)"]
-  FWD --> REVAL["RevalidateAsset<br/>auto-renew and retry once on 401 / auth 403"]
-  REVAL -->|"authorized or renewed"| RPC["helper RPC tcp over the reused KoKo SSH transport"]
+  FWD --> CHECK{"Asset link up?"}
+  CHECK -->|"yes: healthy data path<br/>no API, no new token"| RPC["helper RPC tcp over the reused KoKo SSH transport"]
+  CHECK -->|"no: rebuild only<br/>RevalidateAsset + CreateConnectionToken"| REVAL["Auto-renew and retry once on 401 / auth 403"]
+  REVAL -->|"validated and link rebuilt"| RPC
   RPC --> HELPER["Asset-side jms serve helper"]
   HELPER -->|"real TCP socket + explicit EOF frames"| TARGET["Asset-side target service"]
-  REVAL -.->|"renewal still fails"| FAIL["Only this new connection closes with an authentication error<br/>listener and forward mappings remain; existing streams unaffected"]
+  REVAL -.->|"validation or rebuild fails"| FAIL["Only this new connection closes<br/>listener and forward mappings remain"]
   FWD -.->|"no CLI in the data path"| NOCTL["status / down never trigger refresh"]
 ```
 
@@ -1000,26 +1004,29 @@ flowchart LR
   read config/keyring or read/write the Web authentication cache. Reused
   operations normally do not call the login API; see the next bullet for
   expiry recovery.
-- **Automatic renewal and session handoff**: before every operation the owner
-  revalidates the asset, and when building or rebuilding the SSH link it
-  creates a fresh connection token. If either REST call gets a 401 or an
+- **Automatic renewal and session handoff**: the owner validates the bound
+  asset only when establishing or rebuilding the SSH/helper link, and creates a
+  fresh connection token on that same link setup. A healthy link is reused
+  without JumpServer API validation: operations and forwarded TCP connections
+  are pure data-plane traffic. If either link-setup REST call gets a 401 or an
   explicit authentication 403, the owner uses its in-memory credentials for a
   bounded API login (automatic TOTP when configured; no form login/cookie) and
-  retries that REST request once. SSH links and already-started operations
-  are unaffected; started commands are never replayed. If automatic renewal
+  retries that REST request once. The owner and its forward mappings are not
+  discarded, and started commands are never replayed. If automatic renewal
   fails (for example interactive MFA is required without an OTP secret, the
   password changed, or no credentials were handed over), the owner records a
   recoverable pending-refresh diagnostic internally (not exposed by
   `tunnel status`) and returns an authentication error; this does not
-  invalidate the tunnel, the SSH link or existing streams. Recovery has two
+  invalidate the owner, its forward listeners/mappings or already-started
+  streams; the link remains degraded until a rebuild succeeds. Recovery has two
   paths:
   - Commands that call `Open` (`exec`, `login`, `sftp` and `ssh-pipe` via
     `--via tunnel`) see the authentication failure before the operation
-    starts, run a normal `Login` (interactive MFA is allowed for `exec`,
+  starts while a link rebuild is required, run a normal `Login` (interactive MFA is allowed for `exec`,
     `login` and `sftp`; `ssh-pipe` remains non-interactive and never reads
     stdin), hand the new session and refresh credentials to the same owner
     through the owner-only local control endpoint, and retry only the
-    pre-start Open validation once.
+    pre-start link rebuild/Open attempt once.
   - `forward up` and `tunnel up` do not call `Open`. When reusing an owner
     they check its internal pending-refresh diagnostic directly; if it is
     present they perform the same normal `Login` (interactive MFA is allowed)
@@ -1045,15 +1052,18 @@ flowchart LR
   session or binding its socket, and requires both the requested owner build
   and the expected helper build to match it with RPC protocol `3`. A swapped
   daemon binary cannot impersonate the build requested by the parent.
-- Before every operation the owner revalidates the bound asset with the
-  restored session through GET-only asset detail and requires the bound
-  account and protocol to still be listed in the asset's current
-  `permed_accounts` / `permed_protocols`. Explicit `ResolveAsset` overrides
-  are not treated as proof of permission. A removed account/protocol
-  permission is an identity change (`ErrIdentityChanged`), not authentication
-  expiry. Authentication rejections are handled by the automatic renewal /
-  session handoff above; a renewal failure is reported as an operation error
-  and kept as an internal owner diagnostic, not a status field.
+- When establishing or rebuilding the link, the owner revalidates the bound
+  asset with the restored session through GET-only asset detail and requires
+  the bound account and protocol to still be listed in the asset's current
+  `permed_accounts` / `permed_protocols`. Fresh authorization is not
+  rechecked for every operation or accepted forward connection on a healthy
+  link; this matches SSH/KoKo session-level authorization. Explicit
+  `ResolveAsset` overrides are not treated as proof of permission. A removed
+  account/protocol permission is an identity change (`ErrIdentityChanged`),
+  not authentication expiry. Authentication rejections are handled by the
+  automatic renewal / session handoff above; a renewal failure is reported as
+  an operation error and kept as an internal owner diagnostic, not a status
+  field.
 - The owner's control plane uses only an owner-only local endpoint for the
   current OS user: a Unix domain socket on Linux/macOS, or a current-user-only
   named pipe on Windows with peer process SID verification. The control plane
@@ -1063,7 +1073,7 @@ flowchart LR
   operations keep the owner alive; read-only status/list probes, failed open
   attempts and `tunnel status` do not reset the idle timer. `--idle-timeout 0`
   disables expiry (`idle_disabled: true`, `idle_timeout: "never"`). An accepted
-  operation in setup (revalidation/link/process start) also blocks idle
+  operation in setup (link reuse or rebuild/process start) also blocks idle
   shutdown until setup completes, without counting as an active operation;
   failed setup does not reset the idle timer. An existing forward listener
   keeps the owner alive even if the session temporarily awaits CLI refresh;
@@ -1182,14 +1192,15 @@ asset service bound to its own loopback. Multiple `-L` flags in one invocation
 are bound atomically. The command returns after the owner has bound every
 listener; the listeners remain when the CLI exits.
 
-Each accepted local TCP connection performs the normal asset/account/protocol
-permission revalidation and opens a separate helper RPC `tcp` operation on the
-owner's existing authenticated KoKo SSH connection. The helper dials the target
-from the asset and carries EOF in each direction as explicit RPC frames rather
-than relying on KoKo preserving SSH channel half-close. TCP half-close is
-preserved in both directions; removing a mapping or stopping the owner closes
-its listeners and active forwarded connections. Mapping requests are never
-silently replayed after an unknown result.
+Each accepted local TCP connection on a healthy link is pure forwarding: the
+owner opens a separate helper RPC `tcp` operation on its existing authenticated
+KoKo SSH connection without rechecking JumpServer permissions. Only
+establishing or rebuilding a down asset link validates the bound asset. The
+helper dials the target from the asset and carries EOF in each direction as
+explicit RPC frames rather than relying on KoKo preserving SSH channel
+half-close. TCP half-close is preserved in both directions; removing a mapping
+or stopping the owner closes its listeners and active forwarded connections.
+Mapping requests are never silently replayed after an unknown result.
 
 `forward down --local` matches the **effective** `address:port` reported by
 `forward status` after bind normalization; for example an IPv4 wildcard

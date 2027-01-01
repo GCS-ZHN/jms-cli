@@ -110,8 +110,9 @@ local ports and remove the test mappings and owner afterwards.
   network policy), so cross-host reachability was not proven. Status/logs
   contained no payload, token or cookie.
 - [ ] **FWD-9 authorization changes — NOT RUN**: no production account or
-  permission was changed. Offline tests cover live revalidation/revocation
-  and session-renewal/recovery logic, and TUNNEL_CHECKLIST TUN-16 PASS
+  permission was changed. Offline tests cover link-rebuild revalidation/revocation,
+  healthy-link pure forwarding without API/token calls, and session-renewal/recovery
+  logic, and TUNNEL_CHECKLIST TUN-16 PASS
   validates core owner renewal/CLI handoff plus preservation of an existing
   forward mapping through session refresh; it did not live-test forward
   data-plane per-connection 401 auto-renewal, so FWD-9 remains NOT RUN.

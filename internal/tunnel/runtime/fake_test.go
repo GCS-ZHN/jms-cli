@@ -119,6 +119,9 @@ type fakeJS struct {
 	loginRequests int
 	apiLogins     int
 	formLogins    int
+	// assetDelay slows asset API responses so tests can overlap concurrent
+	// operations with one in-flight link-rebuild validation.
+	assetDelay time.Duration
 }
 
 // Test-only refresh credentials carried in fakeJS.sessionState. They are
@@ -284,6 +287,9 @@ func (f *fakeJS) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.assetAttempts++
+	if f.assetDelay > 0 {
+		time.Sleep(f.assetDelay)
+	}
 	if !f.authorizedLocked(r) {
 		f.writeAuthRejectedLocked(w)
 		return

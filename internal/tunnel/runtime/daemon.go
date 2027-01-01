@@ -205,18 +205,12 @@ func runDaemon(ctx context.Context, opts daemonOptions) error {
 		}
 	}
 
-	// 5. Revalidate the bound asset through the restored session and establish
-	// the SSH/helper link before reporting readiness. Setup may retry
-	// connection/auth at the transport layer with fresh one-use tokens, but
-	// never after readiness.
-	revalCtx, cancelReval := context.WithTimeout(ctx, revalidateTimeout)
-	asset, err := d.revalidate(revalCtx)
-	cancelReval()
-	if err != nil {
-		cleanup()
-		return fail(err)
-	}
-	if _, err := d.ensureLink(ctx, asset); err != nil {
+	// 5. Establish the SSH/helper link through the restored session before
+	// reporting readiness. This initial link setup validates the bound asset
+	// once; later operations reuse a healthy link without API validation.
+	// Setup may retry connection/auth at the transport layer with fresh
+	// one-use tokens, but never after readiness.
+	if _, err := d.ensureLink(ctx); err != nil {
 		cleanup()
 		return fail(err)
 	}
