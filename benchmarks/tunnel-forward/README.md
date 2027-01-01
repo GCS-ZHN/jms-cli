@@ -142,7 +142,8 @@ details.
 - Full retest on the optimized code (2027-01-01):
   [REPORT-retest-20270101.md](REPORT-retest-20270101.md). It completes
   single-stream/parallel iperf3, loaded-latency probes and sshping, repeats
-  core connect/latency, and records failed/anomalous attempts. Raw evidence
+  core connect/latency (4-stream parallel is a single-round reference), and
+  records failed/anomalous attempts. Raw evidence
   stays local under the ignored `results/retest-20270101/` directory and is
   not committed or distributed (the report and scripts are sanitized for
   commit). Baseline `results/main/` was not modified.

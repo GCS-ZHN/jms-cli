@@ -9,7 +9,8 @@
 基线：优化前 `jms 1.2.2` 报告见 [REPORT.md](REPORT.md)（下称“旧基线”）。
 
 > **2027-01-01 后续完整复测：** 本报告中标为 NOT RUN 的吞吐/并行/满载/sshping 已在同一
-> 优化生产代码（revision `e2deedf`，与 `9d6bcf2` 生产代码相同）上补齐，并重复验证了
+> 优化生产代码（revision `e2deedf`，与 `9d6bcf2` 生产代码相同）上补齐（其中 4 流并行仅为
+> 单轮参考），并重复验证了
 > core；见 [REPORT-retest-20270101.md](REPORT-retest-20270101.md) 与
 > 本地被忽略的 `results/retest-20270101/`（不随仓库分发）。本报告保留为当时首轮记录。
 
