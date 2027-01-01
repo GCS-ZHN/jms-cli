@@ -600,6 +600,13 @@ func TestHealthyLinkIgnoresExpiredAPISession(t *testing.T) {
 	if api, form := js.loginCounts(); api != apiLogins || form != formLogins {
 		t.Fatalf("open on healthy link login counts api=%d form=%d, want unchanged", api, form)
 	}
+	// The daemon may still be finishing the short exec relay after the local
+	// client has received its exit frame; wait for it to drain before checking
+	// the active-operation projection.
+	waitFor(t, 5*time.Second, "healthy exec operation to finish", func() bool {
+		st, err := client.Status(ctx)
+		return err == nil && st.ActiveOps == 1 && st.ActiveByKind["stdio"] == 1
+	})
 	status, err := client.Status(ctx)
 	if err != nil {
 		t.Fatalf("Status: %v", err)
