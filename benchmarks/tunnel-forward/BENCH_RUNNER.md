@@ -7,7 +7,8 @@
 > **产物不入库：** `results/`（原始 JSON、日志、汇总、失败尝试）与 `.work/`（工具构建/下载）
 > 都是本机测量过程产物，已由 `benchmarks/tunnel-forward/.gitignore` 忽略，不随 commit/PR
 > 分发。仓库只提交可复现脚本、说明和 Markdown 报告；报告中的关键数字与 NOT RUN 结论直接
-> 写入 [REPORT-post-opt.md](REPORT-post-opt.md)。
+> 写入 [REPORT-post-opt.md](REPORT-post-opt.md)（首轮记录；后续完整复测见
+> [REPORT-retest-20270101.md](REPORT-retest-20270101.md)）。
 
 ## 新增/重建文件
 
@@ -53,7 +54,7 @@ python3 scripts/run_bench.py \
 `index.jsonl`、60 个原始 JSON、`meta.json`、`environment.json`、`owner_up.json`、
 `owner_up.err`、`logs/`、`suite.log`）。
 
-### 完整可选阶段（本次因链路超时 NOT RUN；见 `results/post-opt-throughput/NOT_RUN.md`）
+### 完整可选阶段（首轮因链路超时 NOT RUN；后续复测已补齐，见文末 2027-01-01 节）
 
 ```sh
 python3 scripts/run_bench.py \
@@ -163,7 +164,7 @@ python3 scripts/run_bench.py \
 
 ```sh
 COMMON=(--jms-bin <local-jms-1.2.3-dev> --serve-command <asset-helper-same-revision>
-  --ssh-host <asset-ip> --ssh-user <asset-user> --identity-file <key>
+  --ssh-host <asset-host> --ssh-user <ssh-user> --identity-file <identity-file>
   --asset <asset> --koko-settle-seconds 5)
 python3 scripts/run_bench.py "${COMMON[@]}" --outdir results/retest-20270101/core \
   --phases connect,latency --rounds 3
@@ -180,4 +181,6 @@ python3 scripts/run_bench.py "${COMMON[@]}" --outdir results/retest-20270101/ssh
 权威结果目录与分析：`core` + `core-attempt3`（两次 core）、`iperf`、`parallel`、
 `load-attempt5`、`sshping-attempt2`；`recheck-load` 与失败的 `core-attempt2`、`load*`、
 `sshping` 目录保留作环境/调用错误证据。原始结果与日志仅保留在本地被 `.gitignore` 忽略的
-`results/retest-20270101/`，不随提交或发布分发；提交入库的报告与脚本已脱敏。
+`results/retest-20270101/`，不随提交或发布分发；提交入库的报告与脚本已脱敏。4 流并行
+仅运行 1 轮（`--parallel-rounds 1`），偏离 AGENTS.md 至少 3 轮要求，报告仅将其作为参考
+并明确记录该局限性。
