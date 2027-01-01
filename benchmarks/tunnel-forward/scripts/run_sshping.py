@@ -60,13 +60,20 @@ def main() -> int:
     ap.add_argument("--remote-file", required=True)
     ap.add_argument("--reps", type=int, default=3)
     ap.add_argument("--timeout", type=float, default=60.0)
-    ap.add_argument("--ssh-host", default=os.environ.get("JMS_BENCH_SSH_HOST", "asset.example.invalid"),
+    ap.add_argument("--ssh-host", default=os.environ.get("JMS_BENCH_SSH_HOST", ""),
                     help="asset host for native SSH (or set JMS_BENCH_SSH_HOST)")
-    ap.add_argument("--ssh-user", default=os.environ.get("JMS_BENCH_SSH_USER", "asset-user"),
+    ap.add_argument("--ssh-user", default=os.environ.get("JMS_BENCH_SSH_USER", ""),
                     help="asset SSH/account user (or set JMS_BENCH_SSH_USER)")
-    ap.add_argument("--identity", default=os.environ.get("JMS_BENCH_IDENTITY", str(Path.home() / ".ssh" / "id_ed25519")),
-                    help="SSH identity file for sshping")
+    ap.add_argument("--identity", default=os.environ.get("JMS_BENCH_IDENTITY", ""),
+                    help="SSH identity file for sshping (or set JMS_BENCH_IDENTITY)")
     args = ap.parse_args()
+    for flag, value in (
+        ("--ssh-host / JMS_BENCH_SSH_HOST", args.ssh_host),
+        ("--ssh-user / JMS_BENCH_SSH_USER", args.ssh_user),
+        ("--identity / JMS_BENCH_IDENTITY", args.identity),
+    ):
+        if not value:
+            ap.error(f"{flag} is required; no environment default is embedded")
     targets = build_targets(args.ssh_host, args.ssh_user)
     outdir = Path(args.outdir)
     outdir.mkdir(parents=True, exist_ok=True)

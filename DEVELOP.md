@@ -598,10 +598,14 @@ CI（GitHub Actions）不配置任何服务器凭据，`CI=1` 让真实钥匙串
   当前 Go 主线维护单一 `skills/jms` 使用 skill。
 - `docs/go-p0.md`、`docs/go-p1.md` 保留为阶段记录，其中“下一步”均指当时状态；最终状态以
   本文件、README 与 TUNNEL 验收记录为准。
-- Go 主线以 **v1.0.0** 作为首个正式发布版本，**v1.1.0** 为当前正式发布版本，新增
-  `tunnel`/`serve`/`--via tunnel`/`stat`、Web 登录状态缓存与 `skills/jms`，并移除本地
-  MCP server。GitHub Release 由 `release.yml` 从 `main` 上的 annotated tag 构建；许可证
-  随源码与归档保留为 MITNC-1.0。发布与真机验收结果记录在 GitHub Releases 与
+- Go 主线以 **v1.0.0** 作为首个正式发布版本；**v1.1.0** 新增 `tunnel`/`serve`/
+  `--via tunnel`/`stat`、Web 登录状态缓存与 `skills/jms`，并移除本地 MCP server；
+  **v1.1.1** 增加 tunnel stdin credit 背压与 `--stdin-window`；**v1.2.0** 新增
+  `forward`、交互 `login` 本地 trzsz 与 Windows amd64 客户端；**v1.2.1** 修复 tunnel
+  会话续期/热替换；**v1.2.2** 修复 helper 常见 `PATH` 查找；
+  **v1.2.3** 为当前正式发布版本，修复健康 tunnel/forward 链路复用时的每连接权限校验开销。
+  GitHub Release 由 `release.yml` 从 `main` 上的 annotated tag 构建；许可证随源码与归档
+  保留为 MITNC-1.0。发布与真机验收结果记录在 GitHub Releases 与
   `testdata/acceptance/` 下的验收清单。
 - `jms tunnel`/`serve`/`--via tunnel`/`jms stat` 及相应文档已随 **v1.1.0** 发布；其真机
   验收记录在 `testdata/acceptance/TUNNEL_CHECKLIST.md`。其中 TUN-12 完成于 `fb69299`，

@@ -63,9 +63,9 @@ Establish the four local endpoints used by `scripts/run_suite.py`:
 The tested local ports were 22201/22211/22222 (direct), 23201/23211/23222
 (KoKo), and 24201/24211/24222 (jms). No personal host, username, asset name or
 key path is embedded in the scripts: pass `--raw-host` to `run_suite.py`,
-`--ssh-host`/`--ssh-user` to `run_sshping.py` (or set the corresponding
-`JMS_BENCH_*` environment variables), and use explicit CLI arguments for the
-orchestrated runner.
+`--ssh-host`/`--ssh-user`/`--identity` to `run_sshping.py` (or set the
+corresponding `JMS_BENCH_*` environment variables), and use explicit CLI
+arguments for the orchestrated runner.
 
 ## Run
 
@@ -78,6 +78,7 @@ python3 scripts/analyze.py --dir results/main
 python3 scripts/run_sshping.py \
   --outdir results/sshping \
   --ssh-host <asset-host> --ssh-user <ssh-user> \
+  --identity <identity-file> \
   --remote-file <asset-home>/.cache/jms-perf.HsqDsE/sshping-test.tmp \
   --reps 3
 ```
@@ -138,8 +139,11 @@ details.
 - Full Chinese post-optimization report (results, residual overhead,
   limitations and cleanup): [REPORT-post-opt.md](REPORT-post-opt.md). The
   original [REPORT.md](REPORT.md) is the pre-optimization v1.2.2 baseline.
-- Throughput / 4-stream / load-latency / sshping for the optimized build:
-  **NOT RUN** because the asset control SSH link repeatedly timed out during
-  setup; see [REPORT-post-opt.md](REPORT-post-opt.md) section 5 and the local
-  ignored `results/post-opt-throughput/` failure logs. Baseline local
-  `results/main/` was not modified.
+- Full retest on the optimized code (2027-01-01):
+  [REPORT-retest-20270101.md](REPORT-retest-20270101.md). It completes
+  single-stream/parallel iperf3, loaded-latency probes and sshping, repeats
+  core connect/latency (4-stream parallel is a single-round reference), and
+  records failed/anomalous attempts. Raw evidence
+  stays local under the ignored `results/retest-20270101/` directory and is
+  not committed or distributed (the report and scripts are sanitized for
+  commit). Baseline `results/main/` was not modified.

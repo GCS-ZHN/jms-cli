@@ -1434,14 +1434,19 @@ class BenchRunner:
             combined = "; ".join(parts)
             # The asset control link is occasionally lossy; retry idempotent
             # cleanup commands and verify with a single follow-up probe.
+            command_ok = False
+            retry_errors = []
             for attempt in range(1, 4):
                 rc, out, err, _ = self.run_cmd(self.ssh_base() + [combined], timeout=30)
                 if rc == 0:
+                    command_ok = True
                     break
-                info.setdefault("cleanup_errors", []).append(f"attempt {attempt}: rc={rc}")
+                retry_errors.append(f"attempt {attempt}: rc={rc}")
                 time.sleep(2)
-            if info.get("cleanup_errors"):
-                msg = f"remote cleanup command failed: {'; '.join(info['cleanup_errors'])}"
+            if retry_errors:
+                info["cleanup_retry_errors"] = retry_errors
+            if not command_ok:
+                msg = f"remote cleanup command failed after retries: {'; '.join(retry_errors)}"
                 self.failures.append(msg)
                 self.log(msg)
         check_parts = []
@@ -1656,17 +1661,14 @@ class BenchRunner:
             self.run_analysis()
             if self.failures:
                 self.exit_code = 2
-            return self.exit_code
         except KeyboardInterrupt:
             self._interrupted = "KeyboardInterrupt"
             self.failures.append("interrupted")
             self.exit_code = 130
-            return self.exit_code
         except Exception as e:  # noqa: BLE001
             self.log(f"ERROR: {e}")
             self.failures.append(str(e)[:500])
             self.exit_code = 1
-            return self.exit_code
         finally:
             try:
                 self.cleanup()
@@ -1699,6 +1701,7 @@ class BenchRunner:
                     self._suite_log.close()
                 except OSError:
                     pass
+        return self.exit_code
 
 
 def iperf_summary(data: dict) -> dict:

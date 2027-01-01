@@ -22,9 +22,29 @@ helper 明确不支持。真实 Windows 真机验收仍有未完成/待复测项
 ## 当前状态
 
 - 当前代码树是 Go 实现：P0/P1/P2 已落地（配置/认证/SSH/WS/PTY/SFTP/中继/ssh-pipe/
-  公开库/发布配置与文档）。Go **v1.2.2** 是当前正式发布版本（v1.2.1 为上一发布，v1.2.0
-  更早，v1.0.0 是首个 Go 正式发布版本）；CI/CD 已切换为 Go 工作流，当前许可证为
+  公开库/发布配置与文档）。Go **v1.2.3** 是当前正式发布版本（v1.2.2 为上一发布，v1.2.1、
+  v1.2.0 更早，v1.0.0 是首个 Go 正式发布版本）；CI/CD 已切换为 Go 工作流，当前许可证为
   MITNC-1.0。
+- **v1.2.3** 是 tunnel/forward 连接体验的 bugfix release（PR #20，merge `94bffa1`，
+  优化提交 `2537f69`）：健康链路成为纯数据面，所有 `--via tunnel` 操作（`exec`/`login`/
+  `sftp`/`ssh-pipe` 的每次 Open）与 `forward` 每条新 TCP 连接直接复用既有 SSH/helper
+  链路，不再逐操作/逐连接调用 `RevalidateAsset`、访问 JumpServer API 或创建 token；
+  仅在建立或重建链路时校验绑定资产与账号/协议，链路 down 时并发操作共享同一个 in-flight
+  校验/重建 attempt（含失败结果），会话续期与 `RenewSession` 热替换语义不变。回归测试覆盖
+  健康链路上 `exec`/`pty`/`sftp`/`stdio` 与顺序/并发 forward 连接零资产 API、零 token、
+  零登录、权限变化仅在重建时观察，以及并发重建失败只触发一次共享校验。真机基准见
+  `benchmarks/tunnel-forward/REPORT-post-opt.md`（clean `9d6bcf2`）与
+  `REPORT-retest-20270101.md`（clean `1.2.3-dev` + revision `e2deedf`）；两者被测生产
+  代码均与 `2537f69` 相同。新建连接首字节 p50 由 v1.2.2 的 102.7/179.7/276.5 ms 降至
+  顺序 12.2、8 并发 22.2、16 并发 27.2 ms（全部 0 错误），稳态 64B echo p50 6.58 ms
+  （直连 5.27、KoKo 5.97），并补齐 iperf3 单流吞吐、满载 probe 与 sshping；4 流并行仅
+  1 轮（偏离至少 3 轮规则，仅作参考；jms 下行 17.0 MiB/s 偏低，不足以判定并行吞吐无
+  退化）。顺序残余约 3.6 ms、并发约 10–15 ms，来自每条连接固有的 `direct-tcpip` +
+  helper RPC 路径。真机性能基准仅直接覆盖 `forward` TCP 数据面；`exec`/`login`/`sftp`/
+  `ssh-pipe` 由共享 fast path 与离线回归覆盖，未做逐命令真机性能对照。原始结果/日志仅在
+  本地 `results/`（已忽略）不随发布分发。修复为共享 Go 代码，Linux/macOS 归档与 Windows
+  amd64 zip 均包含；Windows 真机未单独复测该优化，最终 v1.2.3 发布产物未另跑基准或真机
+  验收。
 - **v1.2.2** 是 tunnel helper 查找的 bugfix release：`--serve-command` 裸命令名（默认
   `jms`）在资产 shell 中使用显式常见 `PATH` 前缀（`$HOME/.local/bin`、`$HOME/bin`、
   `/usr/local/bin`、`/opt/homebrew/bin`、`/usr/bin`、`/bin`、`/usr/local/sbin`、
