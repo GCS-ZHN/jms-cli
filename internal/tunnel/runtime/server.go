@@ -81,8 +81,10 @@ type daemon struct {
 	verifiedLink     LinkInfo
 	shutdownReq      bool
 
-	// setupMu serializes asset link setup/verification.
-	setupMu sync.Mutex
+	// setupMu guards setupAttempt, the single in-flight link setup/rebuild
+	// shared by concurrent operations while the link is down.
+	setupMu      sync.Mutex
+	setupAttempt *linkAttempt
 	// renewMu serializes CLI-driven session hot-swaps so validation and swap
 	// of one replacement cannot interleave with another.
 	renewMu sync.Mutex
@@ -506,9 +508,9 @@ func (d *daemon) opFinished(kind OpKind) {
 }
 
 // openPendingStarted marks an accepted operation request as in setup
-// (revalidation, link check, process start). It keeps idle shutdown from
-// racing the request before opStarted, without counting as a business
-// operation or resetting the idle clock.
+// (link reuse or rebuild, process start). It keeps idle shutdown from racing
+// the request before opStarted, without counting as a business operation or
+// resetting the idle clock.
 func (d *daemon) openPendingStarted() {
 	d.mu.Lock()
 	d.pendingOpens++
@@ -723,13 +725,77 @@ func (d *daemon) classifyLinkError(err error) error {
 	return fmt.Errorf("%w: %w", ErrHelper, err)
 }
 
-// ensureLink establishes or verifies the asset link. It is serialized so
-// concurrent operations share one setup. Setup failures never start an
-// operation and are not retried here beyond the transport's own fresh-token
-// retry; the operation itself is never retried.
-func (d *daemon) ensureLink(ctx context.Context, asset jumpserver.Asset) (LinkInfo, error) {
+// linkAttempt is one in-flight link establishment/rebuild shared by every
+// concurrent operation that needs the link while it is down. Both its result
+// and its error are observed by all callers that joined the attempt.
+type linkAttempt struct {
+	done chan struct{}
+	info LinkInfo
+	err  error
+}
+
+// ensureLink returns the live asset link, establishing or rebuilding it when
+// unavailable. A healthy link is returned without contacting JumpServer: once
+// the SSH/helper path exists, operations and accepted forward connections are
+// pure data-plane traffic. Only establishing or rebuilding the link validates
+// the bound asset before creating a fresh one-use connection token. Concurrent
+// callers share the same in-flight attempt and its result (including a failed
+// validation), so a burst of data connections cannot replay one failed rebuild
+// serially. Failures never start an operation and are not retried here beyond
+// the transport's own fresh-token retry. An operation that has started is never
+// retried.
+func (d *daemon) ensureLink(ctx context.Context) (LinkInfo, error) {
 	d.setupMu.Lock()
-	defer d.setupMu.Unlock()
+	if d.isShuttingDown() {
+		d.setupMu.Unlock()
+		return LinkInfo{}, fmt.Errorf("%w: tunnel owner is shutting down", ErrUnavailable)
+	}
+	if attempt := d.setupAttempt; attempt != nil {
+		d.setupMu.Unlock()
+		select {
+		case <-attempt.done:
+			return attempt.info, attempt.err
+		case <-ctx.Done():
+			if d.isShuttingDown() {
+				return LinkInfo{}, fmt.Errorf("%w: tunnel owner is shutting down", ErrUnavailable)
+			}
+			return LinkInfo{}, fmt.Errorf("%w: %w", ErrCancelled, ctx.Err())
+		}
+	}
+	// Fast path: the link was already verified when it was established. Do not
+	// issue asset API requests or tokens for operations reusing it.
+	if info := d.opener.LinkInfo(); info.Up {
+		d.setupMu.Unlock()
+		return d.recordVerifiedLink(info)
+	}
+	attempt := &linkAttempt{done: make(chan struct{})}
+	d.setupAttempt = attempt
+	d.setupMu.Unlock()
+
+	info, err := d.establishLink(ctx)
+
+	d.setupMu.Lock()
+	attempt.info, attempt.err = info, err
+	if d.setupAttempt == attempt {
+		d.setupAttempt = nil
+	}
+	close(attempt.done)
+	d.setupMu.Unlock()
+	return info, err
+}
+
+// establishLink performs one asset validation followed by SSH/helper link
+// setup. It is called by the leader of a single linkAttempt; other callers wait
+// for its result instead of duplicating API calls.
+func (d *daemon) establishLink(ctx context.Context) (LinkInfo, error) {
+	// Establishing or rebuilding the link is the only data-path setup that
+	// requires authentication and a fresh permission/identity check.
+	revalCtx, cancelReval := context.WithTimeout(ctx, revalidateTimeout)
+	asset, err := d.revalidate(revalCtx)
+	cancelReval()
+	if err != nil {
+		return LinkInfo{}, err
+	}
 	if d.isShuttingDown() {
 		return LinkInfo{}, fmt.Errorf("%w: tunnel owner is shutting down", ErrUnavailable)
 	}
@@ -743,6 +809,12 @@ func (d *daemon) ensureLink(ctx context.Context, asset jumpserver.Asset) (LinkIn
 	// creating a fresh one-use token), so any previous authentication failure
 	// diagnostic is stale.
 	d.clearAuthFailure()
+	return d.recordVerifiedLink(info)
+}
+
+// recordVerifiedLink validates helper metadata and records the last verified
+// link without performing any network I/O.
+func (d *daemon) recordVerifiedLink(info LinkInfo) (LinkInfo, error) {
 	if err := d.verifyLink(info); err != nil {
 		return LinkInfo{}, err
 	}
@@ -879,9 +951,10 @@ func (d *daemon) serveConn(conn net.Conn) {
 // idle or malicious client cannot hold a handler indefinitely.
 const probeHelloTimeout = 5 * time.Second
 
-// handleOpen serves one open request after hello. The daemon revalidates the
-// bound asset identity, ensures the asset link, starts the operation and then
-// relays streams until a terminal status.
+// handleOpen serves one open request after hello. The daemon reuses the
+// established link without contacting JumpServer; only when that link must be
+// established or rebuilt does it validate the bound asset. It then starts the
+// operation and relays streams until a terminal status.
 func (d *daemon) handleOpen(sc *serverConn) {
 	f, err := readFrame(sc.conn)
 	if err != nil {
@@ -912,21 +985,7 @@ func (d *daemon) handleOpen(sc *serverConn) {
 		}
 	}()
 
-	// Revalidate the asset identity for every new operation using the
-	// restored session. No login and no asset session are created here.
-	// d.ctx is cancelled at shutdown so an in-flight HTTP request aborts.
-	revalCtx, cancelReval := context.WithTimeout(d.ctx, revalidateTimeout)
-	asset, err := d.revalidate(revalCtx)
-	cancelReval()
-	if err != nil {
-		_ = sc.writeError(err)
-		return
-	}
-	if d.isShuttingDown() {
-		_ = sc.writeError(fmt.Errorf("%w: tunnel owner is shutting down", ErrUnavailable))
-		return
-	}
-	if _, err := d.ensureLink(d.ctx, asset); err != nil {
+	if _, err := d.ensureLink(d.ctx); err != nil {
 		_ = sc.writeError(err)
 		return
 	}

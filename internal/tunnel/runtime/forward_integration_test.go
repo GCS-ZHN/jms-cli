@@ -6,6 +6,7 @@ import (
 	"context"
 	"net"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 )
@@ -144,5 +145,122 @@ func TestForwardThroughOwnerControlAndPersistence(t *testing.T) {
 	if err == nil {
 		_ = conn.Close()
 		t.Fatal("foreground listener survived owner shutdown")
+	}
+}
+
+func TestForwardConnectionsDoNotRevalidateHealthyLink(t *testing.T) {
+	js := newFakeJS(t)
+	mgr := newTestManager(t, shortRuntimeDir(t), testBuildA)
+	req := startRequest(js, "")
+	ctx := context.Background()
+	owner, err := mgr.Start(ctx, req)
+	if err != nil {
+		t.Fatalf("start owner: %v", err)
+	}
+	t.Cleanup(func() { _ = mgr.Down(context.Background(), queryFor(req, testBuildA)) })
+
+	host, targetPort := startTCPEchoServer(t)
+	mappings, err := owner.ForwardAdd(ctx, []ForwardSpec{{
+		LocalPort: 0, TargetHost: host, TargetPort: targetPort,
+	}})
+	if err != nil || len(mappings) != 1 {
+		t.Fatalf("ForwardAdd: %+v, %v", mappings, err)
+	}
+	localAddr := net.JoinHostPort(mappings[0].Bind, strconv.Itoa(mappings[0].LocalPort))
+	if err := echoRoundTrip(localAddr); err != nil {
+		t.Fatalf("baseline forward: %v", err)
+	}
+
+	// Revoking the asset identity changes what a permission check would return.
+	// Every new TCP connection on the healthy link must still be pure forwarding
+	// and must not contact JumpServer.
+	attempts := js.assetAttemptsCount()
+	reqs, tokens, logins := js.counts()
+	apiBefore, formBefore := js.loginCounts()
+	js.set(func(f *fakeJS) { f.assetID = "asset-2" })
+	for i := 0; i < 6; i++ {
+		if err := echoRoundTrip(localAddr); err != nil {
+			t.Fatalf("sequential forward connection %d: %v", i, err)
+		}
+	}
+	const workers = 8
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- echoRoundTrip(localAddr)
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent forward connection: %v", err)
+		}
+	}
+	if got := js.assetAttemptsCount(); got != attempts {
+		t.Fatalf("healthy forward connections made %d asset API attempts, want 0", got-attempts)
+	}
+	if got, gotTok, gotLogin := js.counts(); got != reqs || gotTok != tokens || gotLogin != logins {
+		t.Fatalf("healthy forward API counts asset=%d token=%d login=%d, want unchanged", got, gotTok, gotLogin)
+	}
+	if api, form := js.loginCounts(); api != apiBefore || form != formBefore {
+		t.Fatalf("healthy forward login counts api=%d form=%d, want unchanged", api, form)
+	}
+	if status, err := owner.Status(ctx); err != nil {
+		t.Fatalf("Status: %v", err)
+	} else if status.State != StateReady || status.Link != LinkUp || status.Auth != AuthValid {
+		t.Fatalf("status after healthy connections = %s/%s/%s, want ready/up/valid", status.State, status.Link, status.Auth)
+	}
+
+	// Once the link is gone, the next connections must rebuild it. That rebuild
+	// validates the bound asset and fails on the revoked identity. Concurrent
+	// connections share the one in-flight validation instead of replaying it
+	// serially; the mapping and listener stay in place for a later retry.
+	breakFakeLink(t, ctx, owner)
+	js.set(func(f *fakeJS) { f.assetDelay = 500 * time.Millisecond })
+	attempts = js.assetAttemptsCount()
+	const failedWorkers = 8
+	var failedWG sync.WaitGroup
+	failedErrs := make(chan error, failedWorkers)
+	for i := 0; i < failedWorkers; i++ {
+		failedWG.Add(1)
+		go func() {
+			defer failedWG.Done()
+			failedErrs <- echoRoundTrip(localAddr)
+		}()
+	}
+	failedWG.Wait()
+	close(failedErrs)
+	for err := range failedErrs {
+		if err == nil {
+			t.Fatal("forward connection succeeded while link rebuild was rejected")
+		}
+	}
+	if got := js.assetAttemptsCount(); got != attempts+2 {
+		t.Fatalf("concurrent failed rebuild asset attempts = %d, want %d (one shared search + detail)", got, attempts+2)
+	}
+	remaining, err := owner.ForwardList(ctx)
+	if err != nil || len(remaining) != 1 || remaining[0].ID != mappings[0].ID {
+		t.Fatalf("mapping after failed rebuild = %+v, %v", remaining, err)
+	}
+
+	js.set(func(f *fakeJS) {
+		f.assetID = "asset-1"
+		f.assetDelay = 0
+	})
+	attempts = js.assetAttemptsCount()
+	if err := echoRoundTrip(localAddr); err != nil {
+		t.Fatalf("forward after restoring identity: %v", err)
+	}
+	if got := js.assetAttemptsCount(); got != attempts+2 {
+		t.Fatalf("rebuilt link asset attempts = %d, want %d", got, attempts+2)
+	}
+	if status, err := owner.Status(ctx); err != nil {
+		t.Fatalf("Status after rebuild: %v", err)
+	} else if status.State != StateReady || status.Link != LinkUp || status.Auth != AuthValid {
+		t.Fatalf("status after rebuild = %s/%s/%s, want ready/up/valid", status.State, status.Link, status.Auth)
 	}
 }

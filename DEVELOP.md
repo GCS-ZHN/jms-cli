@@ -107,7 +107,7 @@ graph TD
 | `internal/stat/` | `jms stat` 的窗口校验、完整分页证明、字段白名单脱敏、摘要与 JSON 输出 |
 | `internal/tunnel/rpc/` | 有界版本化帧协议与 exec/pty/stdio/sftp/tcp 会话；心跳/取消/进程组清理；PTY 终端环境白名单 |
 | `internal/tunnel/helper/` | 资产侧 `jms serve`：version-first announce/token/ready 启动协议、loopback 监听、并发上限与关闭 |
-| `internal/tunnel/runtime/` | 本地 owner：按目标锁与 owner-only 本地控制端点（Unix socket / Windows 命名管道）、会话内存交接与 revalidation、idle/status/down、SSH/helper 连接，以及 owner 持有的本地 TCP 转发监听与 helper TCP RPC 通道 |
+| `internal/tunnel/runtime/` | 本地 owner：按目标锁与 owner-only 本地控制端点（Unix socket / Windows 命名管道）、会话内存交接、仅建链/重建时的资产 revalidation、idle/status/down、SSH/helper 连接，以及 owner 持有的本地 TCP 转发监听与 helper TCP RPC 通道 |
 | `e2e/` | 黑盒验收 harness：构建并执行真实 CLI 进程；`JMS_E2E=1` 门控 |
 | `testdata/acceptance/` | 验收夹具、清单与真实运行记录；不存真实凭据 |
 
@@ -215,8 +215,9 @@ graph TD
   socket，helper 只绑定显式 loopback；helper 不把任意本地环境变量转发到 PTY（只允许固定
   终端白名单），不通过 `PATH`/shell 解析 sftp-server。`tunnel status`/`down` 不登录。
   Daemon 不信任父进程传入的构建身份，而是以自身编译版本核对请求的 owner/helper 构建与
-  RPC 协议；每次操作前用实时资产详情校验 `permed_accounts`/`permed_protocols`，权限撤销
-  按身份变更（`ErrIdentityChanged`）处理，不当作认证过期；401/明确认证 403 走自动续期/
+  RPC 协议；仅在建立/重建资产链路时用实时资产详情校验 `permed_accounts`/`permed_protocols`，
+  权限撤销按身份变更（`ErrIdentityChanged`）处理，不当作认证过期；健康链路复用与 forward
+  数据面不再逐次校验、不访问 JumpServer API、不创建 token；401/明确认证 403 走自动续期/
   CLI 会话刷新路径。`tunnel status`/`down`、`forward status`/`down` 不触发刷新。
 - **Tunnel 验收隔离**：真机验收使用用户真实安装的配置与授权服务器，不复制凭据到仓库/记录；
   临时 helper 路径（如 `/tmp/jms-tunnel-e2e-*`、临时安装到资产 PATH 的 `jms`）只是验收
@@ -282,7 +283,8 @@ graph TD
   `tunnel status --json` 与人类输出分别展示 daemon/helper 的协议版本，不得把两者混写。
   `jms serve --help` 的 `--protocol` 默认值 3 是 RPC 协议。
 - **端口转发**：`jms forward up` 让 owner 持有本地 TCP 监听（默认回环，显式非回环写入
-  输出）；每接受一条连接，复查资产权限后在既有 SSH 连接上向 helper 开 `direct-tcpip`，
+  输出）；每接受一条连接，在既有 SSH 连接上向 helper 开 `direct-tcpip`（健康链路直接转发，
+  仅链路未建立/重建时才重新校验绑定资产并创建新 token），
   由 helper 的 RPC `tcp` 操作连接目标并以显式帧表达双向半关闭（KoKo 的 channel EOF 会拆
   整条通道，不能代表 TCP 半关闭）。`--foreground` 的映射由控制连接持有并在断开时移除；
   默认映射跨 CLI 退出存活，但仍只存在 owner 内存中。存在监听时阻止 owner idle 退出，
@@ -308,18 +310,27 @@ graph TD
   也不读写 Web 认证缓存。复用路径通常只查本地 owner（`Manager.Find`/`Status`），不调用
   JumpServer API；只有会话被拒绝且自动续期失败时，才由下一次复用操作重新 `Login` 并经
   `RenewSession` 热替换会话（见下）。
-- **操作前实时权限 revalidation**：owner 用内存中的 API 会话在每次业务操作前调用具体 session
+- **建链/重建时实时权限 revalidation**：owner 用内存中的 API 会话只在建立或重建资产链路时调用具体 session
   的 `RevalidateAsset`（只做已认证 GET：资产搜索 + 详情），要求绑定的账号仍在当前
   `permed_accounts`（alias 或 username 匹配）且协议仍在 `permed_protocols`（大小写不敏感）；
   空列表保留既有回退（`@INPUT`/`ssh`）。`ResolveAsset` 会把非空 override 原样回填，不能证明
   权限仍存在，不作为校验依据。权限被撤销返回 `ErrAssetPermission`，owner 映射为
-  `ErrIdentityChanged`，不当作认证过期；服务器身份/资产 ID/账号/协议变化同样拒绝操作。
+  `ErrIdentityChanged`，不当作认证过期；服务器身份/资产 ID/账号/协议变化同样在重建时拒绝。
+  链路建立并验证后，所有 `--via tunnel` 命令（`exec`/`login`/`sftp`/`ssh-pipe`）与 `forward`
+  的每个新 TCP 连接都直接复用该链路，是纯数据面流量：不调用 `RevalidateAsset`、不访问
+  JumpServer API、不创建连接 token，也不因权限后续变化阻断已建立链路上的新操作/新连接；
+  这与直连 SSH / KoKo 的会话级授权语义一致。权限撤销/会话过期只会在下一次链路重建时被观察到。
+  链路 down 时并发操作共享同一个 in-flight 建链校验/重建 attempt 及结果（含失败），避免
+  连接突发逐个重放校验；等待者各自取消时只退出等待，leader 取消时该 attempt 一并取消，
+  等待者随之失败并在后续操作重试。
   `RevalidateAsset` 与建链/重建 `CreateConnectionToken` 遇 401 或明确认证 403 时，owner 复用
   `autoRefresh` 用内存凭据做有界 API 登录（自动 TOTP；不重做表单登录/cookie）并重试原
-  REST 请求一次；成功则继续，不再锁存失败状态。SSH 链路和已开始操作不受影响。自动续期
+  REST 请求一次；成功则继续，不再锁存失败状态。owner 与 forward 映射保留；失败的是当前
+  链路重建，已开始操作绝不重放。自动续期
   失败时 owner 只在内部记录“待 CLI 刷新”的可恢复诊断并把认证错误返回给本次操作；该诊断
-  不进入 `tunnel status`/`tunnel up --json` 或人类输出，不表示隧道失效，也不阻塞 SSH
-  link/已有流。
+  不进入 `tunnel status`/`tunnel up --json` 或人类输出，不表示 owner 失效，不移除已有
+  forward listener/映射；link 保持 degraded 直到下一次带新会话的重建成功，续期本身不拆除
+  已开始的数据流。
 - **CLI 刷新与热替换**：自动续期失败后恢复分两条路径。Open 型命令（`exec`/`login`/`sftp`
   的 `--via tunnel`、`ssh-pipe --via tunnel`）在 Open 开始前返回认证失败后执行正常 `Login`
   （`exec`/`login`/`sftp` 可交互 MFA；`ssh-pipe` 只用非交互 OTP/cache，绝不读 stdin），经
@@ -343,7 +354,7 @@ graph TD
   readiness 经父进程创建的随机命名管道（环境只传非秘密名称，配置仍走 stdin）。按目标锁与
   socket 名，清理陈旧 socket 前校验 owner 与 inode；连接校验对端 uid。默认 idle 30 分钟，
   活跃操作保持存活；status/list/find、失败 open 不重置 idle。已接受、正在 setup
-  （revalidation/link/process start）的 open 以 `pendingOpens` 阻止 idle 在 `opStarted`
+  （link reuse or rebuild/process start）的 open 以 `pendingOpens` 阻止 idle 在 `opStarted`
   前关闭 owner，但不计入 `active_operations`；setup 失败不重置 idle。`--idle-timeout 0`
   用 `DisableIdle` 表示永不过期；`tunnel down` 中断活跃操作且不重放，`down --all` 只处理
   本 runtime 管理的 Go owner，不触碰 Python owner。发现不匹配的存活 owner 只报告
@@ -400,7 +411,8 @@ graph TD
   已开始次数不回滚。
   `state` 仅 `ready`/`degraded`/`shutting_down`；状态**不含 `auth` 字段**，人类输出也没有
   `auth=...`。认证续期失败只是 owner 内部“待 CLI 刷新”诊断与操作错误原因，可恢复、不是
-  tunnel 过期，不阻塞 SSH link/已有流；成功恢复后清除该诊断。旧 protocol-2 owner 上报的
+  tunnel 过期，不移除 owner/forward listener/映射；link 保持 degraded 直到下一次重建成功，
+  成功恢复后清除该诊断。旧 protocol-2 owner 上报的
   遗留内部 `state=auth_expired` 在 CLI 展示层归一化为 `state=degraded`，不把认证状态显示成
   tunnel 状态。状态无 token/cookie/密码/续期凭据；`tunnel status`/`down` 不登录、不触发
   续期、不建资产会话、不重置 idle。
@@ -413,8 +425,10 @@ graph TD
   续期/重试一次、无凭据不续期、脱敏、不使用 Web 缓存）、
   `internal/tunnel/runtime/daemon_identity_test.go`（daemon 自身构建与请求不符时在任何
   API/socket 前拒绝）与 `runtime_unit_test.go`（权限撤销映射 `ErrIdentityChanged` 且不锁存
-  auth expiry）、runtime/CLI 续期与热替换回归（401/明确认证 403 自动续期成功、续期失败
-  返回认证错误并记录内部待刷新诊断（不进入 status）且 link/已有流不受影响、下一次复用操作经
+  auth expiry）、健康链路复用回归（`exec`/`pty`/`sftp`/`stdio` 与新 forward 连接零资产 API、
+  零 token，权限变化在健康链路上被忽略，仅重建时重新校验、并发重建失败共享一次校验）、
+  runtime/CLI 续期与热替换回归（401/明确认证 403 自动续期成功、续期失败
+  返回认证错误并记录内部待刷新诊断（不进入 status）且保留 owner/forward 映射、下一次重建经
   `RenewSession` 热替换后继续且不重建 owner/不丢 forward 映射、`ssh-pipe` 不交互、不重放
   已开始操作、`status`/`down` 不触发刷新）；其余用真实本地 PTY/子进程/Unix socket 与
   本地 fake KoKo（绑定 `127.0.0.1:2222`，端口不可用则 skip）。这些测试**不访问真实

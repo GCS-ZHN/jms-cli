@@ -43,7 +43,11 @@ shown as exposed. Local TCP listeners have no application-level authentication.
 
 The owner holds the listeners after the CLI exits. Removing a mapping closes
 its listener and active connections. ` + "`tunnel down`" + ` also stops all of the
-owner's listeners.`,
+owner's listeners.
+
+A healthy tunnel forwards every accepted connection over its established
+helper link without rechecking JumpServer permissions. The bound asset is
+validated only when the tunnel link is established or rebuilt.`,
 	}
 	group.AddCommand(
 		newForwardUpCommand(deps, rootOpts),

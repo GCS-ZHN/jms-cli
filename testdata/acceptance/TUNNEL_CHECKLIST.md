@@ -41,17 +41,21 @@ help updates. `93a46dc` only changes helper ready-state publication order
 
 **Current session-recovery contract (TUN-16 real run PASS for the core paths; remaining sub-items NOT RUN):**
 creating an owner still performs one foreground login and hands `SessionState`
-plus in-memory refresh credentials over inherited stdin. A later 401 or
-explicit authentication 403 from `RevalidateAsset` or
+plus in-memory refresh credentials over inherited stdin. A healthy established
+link is now pure data plane: every `--via tunnel` operation and every accepted
+forward TCP connection reuses it with no `RevalidateAsset`, no JumpServer API
+request and no new connection token. Only establishing or rebuilding a down
+link validates the bound asset and creates a token. A 401 or
+explicit authentication 403 from link-rebuild `RevalidateAsset` or
 `CreateConnectionToken` is renewed inside the owner with those credentials and
 the original REST request is retried once; if renewal fails, the next
 owner-reusing command recovers in one of two ways. Open-based commands
 (`exec`/`login`/`sftp`/`ssh-pipe` via `--via tunnel`) get the authentication
-failure from the pre-start Open, run a normal Login (interactive commands may
+failure from the pre-start Open while rebuilding a down link, run a normal Login (interactive commands may
 prompt MFA on a TTY; `ssh-pipe` stays non-interactive and never reads stdin),
 verify the fresh session with one lightweight authenticated
 `ListAssets(limit=1)` GET, send `RenewSession` over the owner-only local
-control endpoint, and retry only the pre-start Open once. `forward up` and
+control endpoint, and retry only the pre-start link rebuild/Open attempt once. `forward up` and
 `tunnel up` do not call Open: when reusing an owner they check its internal
 pending-refresh diagnostic (not shown in tunnel status) and, if present, do
 the same normal Login, `ListAssets(limit=1)` verification, and `RenewSession`

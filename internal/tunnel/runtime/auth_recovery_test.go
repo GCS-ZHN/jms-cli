@@ -71,6 +71,9 @@ func TestClientOpenRenewsSessionThroughCallback(t *testing.T) {
 		t.Fatalf("baseline forward: %v", err)
 	}
 
+	// An expired API session only matters when the asset link must be rebuilt.
+	breakFakeLink(t, ctx, client)
+
 	// The owner's in-memory renewal fails (for example an interactive MFA
 	// prompt would be required); the operation reports ErrAuthExpired.
 	js.expireBearer()
@@ -90,8 +93,8 @@ func TestClientOpenRenewsSessionThroughCallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Status after failure: %v", err)
 	}
-	if status.State != StateReady || status.Link != LinkUp || status.Auth != AuthExpired || status.PID != baseline.PID {
-		t.Fatalf("status after failure = %+v, want ready/up/expired with same pid", status)
+	if status.State != StateDegraded || status.Link != LinkDown || status.Auth != AuthExpired || status.PID != baseline.PID {
+		t.Fatalf("status after failure = %+v, want degraded/down/expired with same pid", status)
 	}
 	list, err := client.ForwardList(ctx)
 	if err != nil || len(list) != 1 || list[0].ID != mappings[0].ID {
@@ -99,7 +102,7 @@ func TestClientOpenRenewsSessionThroughCallback(t *testing.T) {
 	}
 
 	// The CLI callback performs a fresh login and hot-swaps the session. Open
-	// retries the pre-operation checks and the open request once.
+	// retries the pre-start link rebuild and open request once.
 	renewCalls := 0
 	client.RenewSessionState = func(context.Context) (jumpserver.SessionState, error) {
 		renewCalls++
@@ -127,9 +130,9 @@ func TestClientOpenRenewsSessionThroughCallback(t *testing.T) {
 		t.Fatalf("command executions = %q, %v; want exactly one", data, err)
 	}
 	// The first open attempt still checks the old session (one rejected
-	// request), RenewSession validates the replacement with one asset
-	// revalidation and the retried open revalidates again, all without a new
-	// login.
+	// request) because the link is down. RenewSession validates the replacement
+	// with one asset revalidation, and the retried open revalidates again before
+	// rebuilding the link, all without a new login.
 	if got := js.assetAttemptsCount(); got != attempts+5 {
 		t.Fatalf("asset attempts after hot-swap = %d, want %d", got, attempts+5)
 	}
@@ -173,6 +176,30 @@ func TestClientOpenRenewsSessionThroughCallback(t *testing.T) {
 	}
 	if status.Auth != AuthValid || status.State != StateReady || status.PID != baseline.PID {
 		t.Fatalf("status after next open = %s/%s pid=%d, want ready/valid pid=%d", status.State, status.Auth, status.PID, baseline.PID)
+	}
+	// The rebuilt link is healthy: reusing it makes no asset API, token or
+	// login calls and never invokes the renewal callback again.
+	attemptsAfterSwap := js.assetAttemptsCount()
+	reqsAfterSwap, tokensAfterSwap, loginsAfterSwap := js.counts()
+	apiAfterSwap, formAfterSwap := js.loginCounts()
+	op, err = client.Open(ctx, OperationSpec{Kind: OpExec, Command: "out=reused"})
+	if err != nil {
+		t.Fatalf("reused open: %v", err)
+	}
+	if out, _, _, werr := collectOp(t, op); werr != nil || out != "reused" {
+		t.Fatalf("exec on reused link = %q, %v", out, werr)
+	}
+	if got := js.assetAttemptsCount(); got != attemptsAfterSwap {
+		t.Fatalf("reused open made %d asset API attempts, want 0", got-attemptsAfterSwap)
+	}
+	if got, gotTok, gotLogin := js.counts(); got != reqsAfterSwap || gotTok != tokensAfterSwap || gotLogin != loginsAfterSwap {
+		t.Fatalf("reused open API counts asset=%d token=%d login=%d, want unchanged", got, gotTok, gotLogin)
+	}
+	if api, form := js.loginCounts(); api != apiAfterSwap || form != formAfterSwap {
+		t.Fatalf("reused open login counts api=%d form=%d, want unchanged", api, form)
+	}
+	if renewCalls != 1 {
+		t.Fatalf("renew callback called %d times on reused open, want 1", renewCalls)
 	}
 }
 
@@ -287,6 +314,7 @@ func TestClientOpenRenewCallbackFailureKeepsAuthExpired(t *testing.T) {
 		t.Fatalf("baseline exec = %q, %v", out, werr)
 	}
 
+	breakFakeLink(t, ctx, client)
 	js.expireBearer()
 	js.set(func(f *fakeJS) { f.signInReject = true })
 	assertNoSecrets := func(t *testing.T, err error) {
@@ -319,8 +347,8 @@ func TestClientOpenRenewCallbackFailureKeepsAuthExpired(t *testing.T) {
 	}
 	if status, serr := client.Status(ctx); serr != nil {
 		t.Fatalf("Status: %v", serr)
-	} else if status.Auth != AuthExpired || status.State != StateReady {
-		t.Fatalf("status after callback failure = %s/%s, want ready/expired", status.State, status.Auth)
+	} else if status.Auth != AuthExpired || status.State != StateDegraded || status.Link != LinkDown {
+		t.Fatalf("status after callback failure = %s/%s/%s, want degraded/down/expired", status.State, status.Link, status.Auth)
 	}
 
 	// The callback returns a replacement that the owner rejects for a
@@ -379,8 +407,8 @@ func TestClientOpenRenewCallbackFailureKeepsAuthExpired(t *testing.T) {
 	}
 	if status, serr := client.Status(ctx); serr != nil {
 		t.Fatalf("Status: %v", serr)
-	} else if status.Auth != AuthValid || status.State != StateReady {
-		t.Fatalf("status after valid renewal = %s/%s, want ready/valid", status.State, status.Auth)
+	} else if status.Auth != AuthValid || status.State != StateReady || status.Link != LinkUp {
+		t.Fatalf("status after valid renewal = %s/%s/%s, want ready/up/valid", status.State, status.Link, status.Auth)
 	}
 	// Healthy operations never invoke the callback.
 	op, err = client.Open(ctx, OperationSpec{Kind: OpExec, Command: "out=healthy"})
@@ -399,6 +427,7 @@ func TestConcurrentOpenRenewalIsSingleFlight(t *testing.T) {
 	js := newFakeJS(t)
 	_, client, _, ctx := startAuthTestOwner(t, js, nil)
 	// Leave the owner in its pending-refresh state first.
+	breakFakeLink(t, ctx, client)
 	js.expireBearer()
 	js.set(func(f *fakeJS) { f.signInReject = true })
 	if _, err := client.Open(ctx, OperationSpec{Kind: OpExec, Command: "out=x"}); !errors.Is(err, ErrAuthExpired) {
@@ -457,7 +486,53 @@ func TestConcurrentOpenRenewalIsSingleFlight(t *testing.T) {
 	}
 }
 
-func TestAuthFailureKeepsActiveStreamAndLink(t *testing.T) {
+func TestConcurrentFailedRebuildSharesValidation(t *testing.T) {
+	js := newFakeJS(t)
+	_, client, _, ctx := startAuthTestOwner(t, js, nil)
+	breakFakeLink(t, ctx, client)
+	js.expireBearer()
+	js.set(func(f *fakeJS) {
+		f.signInReject = true
+		f.assetDelay = time.Second
+	})
+	attempts := js.assetAttemptsCount()
+	apiBefore, formBefore := js.loginCounts()
+
+	const workers = 8
+	start := make(chan struct{})
+	results := make(chan error, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, err := client.Open(ctx, OperationSpec{Kind: OpExec, Command: "out=never"})
+			results <- err
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+	for err := range results {
+		if !errors.Is(err, ErrAuthExpired) {
+			t.Fatalf("concurrent rebuild error = %v, want ErrAuthExpired", err)
+		}
+	}
+	if got := js.assetAttemptsCount(); got != attempts+1 {
+		t.Fatalf("concurrent failed rebuild made %d asset attempts, want 1 shared attempt", got-attempts)
+	}
+	if api, form := js.loginCounts(); api != apiBefore+1 || form != formBefore || form != 0 {
+		t.Fatalf("concurrent failed rebuild login counts api=%d form=%d, want api=%d form=0", api, form, apiBefore+1)
+	}
+	if status, err := client.Status(ctx); err != nil {
+		t.Fatalf("Status: %v", err)
+	} else if status.State != StateDegraded || status.Link != LinkDown || status.Auth != AuthExpired {
+		t.Fatalf("status after concurrent failed rebuild = %s/%s/%s, want degraded/down/expired", status.State, status.Link, status.Auth)
+	}
+}
+
+func TestHealthyLinkIgnoresExpiredAPISession(t *testing.T) {
 	js := newFakeJS(t)
 	_, client, _, ctx := startAuthTestOwner(t, js, nil)
 
@@ -501,24 +576,48 @@ func TestAuthFailureKeepsActiveStreamAndLink(t *testing.T) {
 	}
 	roundTrip("hello")
 
+	// The API bearer is now unusable, but the established SSH/helper link is
+	// still healthy. New operations and the active stream are pure data-plane
+	// traffic and must not consult JumpServer or fail with an auth error.
 	js.expireBearer()
 	js.set(func(f *fakeJS) { f.signInReject = true })
-	if _, err := client.Open(ctx, OperationSpec{Kind: OpExec, Command: "out=x"}); !errors.Is(err, ErrAuthExpired) {
-		t.Fatalf("open while stream active error = %v, want ErrAuthExpired", err)
+	attempts := js.assetAttemptsCount()
+	reqs, tokens, logins := js.counts()
+	apiLogins, formLogins := js.loginCounts()
+	op2, err := client.Open(ctx, OperationSpec{Kind: OpExec, Command: "out=still"})
+	if err != nil {
+		t.Fatalf("open on healthy link with expired API session: %v", err)
 	}
+	if out, _, _, werr := collectOp(t, op2); werr != nil || out != "still" {
+		t.Fatalf("exec on healthy link = %q, %v", out, werr)
+	}
+	if got := js.assetAttemptsCount(); got != attempts {
+		t.Fatalf("open on healthy link made %d asset API attempts, want 0", got-attempts)
+	}
+	if got, gotTok, gotLogin := js.counts(); got != reqs || gotTok != tokens || gotLogin != logins {
+		t.Fatalf("open on healthy link API counts asset=%d token=%d login=%d, want unchanged", got, gotTok, gotLogin)
+	}
+	if api, form := js.loginCounts(); api != apiLogins || form != formLogins {
+		t.Fatalf("open on healthy link login counts api=%d form=%d, want unchanged", api, form)
+	}
+	// The daemon may still be finishing the short exec relay after the local
+	// client has received its exit frame; wait for it to drain before checking
+	// the active-operation projection.
+	waitFor(t, 5*time.Second, "healthy exec operation to finish", func() bool {
+		st, err := client.Status(ctx)
+		return err == nil && st.ActiveOps == 1 && st.ActiveByKind["stdio"] == 1
+	})
 	status, err := client.Status(ctx)
 	if err != nil {
 		t.Fatalf("Status: %v", err)
 	}
-	if status.State != StateReady || status.Link != LinkUp || status.Auth != AuthExpired {
-		t.Fatalf("status = %s/%s/%s, want ready/up/expired", status.State, status.Link, status.Auth)
+	if status.State != StateReady || status.Link != LinkUp || status.Auth != AuthValid {
+		t.Fatalf("status = %s/%s/%s, want ready/up/valid", status.State, status.Link, status.Auth)
 	}
 	if status.ActiveOps != 1 || status.ActiveByKind["stdio"] != 1 {
 		t.Fatalf("active operations = %d %v, want one stdio", status.ActiveOps, status.ActiveByKind)
 	}
-	// The already started stream is unaffected by the failed authentication
-	// attempt on another operation.
-	roundTrip("after-auth-failure")
+	roundTrip("after-auth-expiry")
 	if err := op.Stdin().Close(); err != nil {
 		t.Fatalf("close stdin: %v", err)
 	}
@@ -532,6 +631,26 @@ func TestAuthFailureKeepsActiveStreamAndLink(t *testing.T) {
 		st, err := client.Status(ctx)
 		return err == nil && st.ActiveOps == 0 && st.State == StateReady && st.Link == LinkUp
 	})
+
+	// A rebuild is different: it needs authentication and does validate the
+	// asset again, so the unrecoverable rejection is reported there.
+	breakFakeLink(t, ctx, client)
+	attempts = js.assetAttemptsCount()
+	apiLogins, _ = js.loginCounts()
+	if _, err := client.Open(ctx, OperationSpec{Kind: OpExec, Command: "out=x"}); !errors.Is(err, ErrAuthExpired) {
+		t.Fatalf("open while rebuilding with expired API session error = %v, want ErrAuthExpired", err)
+	}
+	if got := js.assetAttemptsCount(); got != attempts+1 {
+		t.Fatalf("rebuild asset attempts = %d, want %d", got, attempts+1)
+	}
+	if api, form := js.loginCounts(); api != apiLogins+1 || form != 0 {
+		t.Fatalf("rebuild login counts api=%d form=%d, want api=%d form=0", api, form, apiLogins+1)
+	}
+	if status, err := client.Status(ctx); err != nil {
+		t.Fatalf("Status after failed rebuild: %v", err)
+	} else if status.State != StateDegraded || status.Link != LinkDown || status.Auth != AuthExpired {
+		t.Fatalf("status after failed rebuild = %s/%s/%s, want degraded/down/expired", status.State, status.Link, status.Auth)
+	}
 }
 
 func TestAuthFailureWithoutCredentialsAndWithMFARequired(t *testing.T) {
@@ -542,6 +661,7 @@ func TestAuthFailureWithoutCredentialsAndWithMFARequired(t *testing.T) {
 			state.Password = ""
 			state.OTPSecret = ""
 		})
+		breakFakeLink(t, ctx, client)
 		js.expireBearer()
 		attempts := js.assetAttemptsCount()
 		reqs, _, _ := js.counts()
@@ -562,8 +682,8 @@ func TestAuthFailureWithoutCredentialsAndWithMFARequired(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Status: %v", err)
 		}
-		if status.State != StateReady || status.Link != LinkUp || status.Auth != AuthExpired {
-			t.Fatalf("status = %s/%s/%s, want ready/up/expired", status.State, status.Link, status.Auth)
+		if status.State != StateDegraded || status.Link != LinkDown || status.Auth != AuthExpired {
+			t.Fatalf("status = %s/%s/%s, want degraded/down/expired", status.State, status.Link, status.Auth)
 		}
 		// The next operation tries the API again instead of short-circuiting.
 		attempts = js.assetAttemptsCount()
@@ -584,7 +704,8 @@ func TestAuthFailureWithoutCredentialsAndWithMFARequired(t *testing.T) {
 		if _, err := client.ForwardRemove(ctx, []string{mappings[0].ID}, false); err != nil {
 			t.Fatalf("ForwardRemove: %v", err)
 		}
-		// A CLI hot-swap recovers the same owner.
+		// A CLI hot-swap validates and installs the session but leaves the link
+		// for the next operation to rebuild.
 		if err := client.RenewSession(ctx, js.freshState()); err != nil {
 			t.Fatalf("RenewSession: %v", err)
 		}
@@ -592,8 +713,8 @@ func TestAuthFailureWithoutCredentialsAndWithMFARequired(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Status after renew: %v", err)
 		}
-		if status.State != StateReady || status.Auth != AuthValid {
-			t.Fatalf("status after renew = %s/%s, want ready/valid", status.State, status.Auth)
+		if status.State != StateDegraded || status.Link != LinkDown || status.Auth != AuthValid {
+			t.Fatalf("status after renew = %s/%s/%s, want degraded/down/valid", status.State, status.Link, status.Auth)
 		}
 		op, err := client.Open(ctx, OperationSpec{Kind: OpExec, Command: "out=back"})
 		if err != nil {
@@ -602,11 +723,17 @@ func TestAuthFailureWithoutCredentialsAndWithMFARequired(t *testing.T) {
 		if out, _, _, werr := collectOp(t, op); werr != nil || out != "back" {
 			t.Fatalf("exec after renew = %q, %v", out, werr)
 		}
+		if status, err := client.Status(ctx); err != nil {
+			t.Fatalf("Status after rebuilt open: %v", err)
+		} else if status.State != StateReady || status.Link != LinkUp || status.Auth != AuthValid {
+			t.Fatalf("status after rebuilt open = %s/%s/%s, want ready/up/valid", status.State, status.Link, status.Auth)
+		}
 	})
 
 	t.Run("MFA required without OTP secret", func(t *testing.T) {
 		js := newFakeJS(t)
 		_, client, _, ctx := startAuthTestOwner(t, js, nil)
+		breakFakeLink(t, ctx, client)
 		js.expireBearer()
 		js.set(func(f *fakeJS) { f.mfaRequired = true })
 		attempts := js.assetAttemptsCount()
@@ -624,8 +751,8 @@ func TestAuthFailureWithoutCredentialsAndWithMFARequired(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Status: %v", err)
 		}
-		if status.State != StateReady || status.Link != LinkUp || status.Auth != AuthExpired {
-			t.Fatalf("status = %s/%s/%s, want ready/up/expired", status.State, status.Link, status.Auth)
+		if status.State != StateDegraded || status.Link != LinkDown || status.Auth != AuthExpired {
+			t.Fatalf("status = %s/%s/%s, want degraded/down/expired", status.State, status.Link, status.Auth)
 		}
 		// The next operation still attempts the API.
 		attempts = js.assetAttemptsCount()
@@ -643,8 +770,8 @@ func TestAuthFailureWithoutCredentialsAndWithMFARequired(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Status after renew: %v", err)
 		}
-		if status.State != StateReady || status.Auth != AuthValid {
-			t.Fatalf("status after renew = %s/%s, want ready/valid", status.State, status.Auth)
+		if status.State != StateDegraded || status.Link != LinkDown || status.Auth != AuthValid {
+			t.Fatalf("status after renew = %s/%s/%s, want degraded/down/valid", status.State, status.Link, status.Auth)
 		}
 		op, err := client.Open(ctx, OperationSpec{Kind: OpExec, Command: "out=after-mfa"})
 		if err != nil {
@@ -652,6 +779,11 @@ func TestAuthFailureWithoutCredentialsAndWithMFARequired(t *testing.T) {
 		}
 		if out, _, _, werr := collectOp(t, op); werr != nil || out != "after-mfa" {
 			t.Fatalf("exec after renew = %q, %v", out, werr)
+		}
+		if status, err := client.Status(ctx); err != nil {
+			t.Fatalf("Status after rebuilt open: %v", err)
+		} else if status.State != StateReady || status.Link != LinkUp || status.Auth != AuthValid {
+			t.Fatalf("status after rebuilt open = %s/%s/%s, want ready/up/valid", status.State, status.Link, status.Auth)
 		}
 	})
 
@@ -661,6 +793,7 @@ func TestAuthFailureWithoutCredentialsAndWithMFARequired(t *testing.T) {
 			state.Username = ""
 			state.Password = ""
 		})
+		breakFakeLink(t, ctx, client)
 		js.set(func(f *fakeJS) { f.forbiddenAuth = true })
 		js.expireBearer()
 		attempts := js.assetAttemptsCount()
@@ -678,14 +811,15 @@ func TestAuthFailureWithoutCredentialsAndWithMFARequired(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Status: %v", err)
 		}
-		if status.State != StateReady || status.Auth != AuthExpired {
-			t.Fatalf("status = %s/%s, want ready/expired", status.State, status.Auth)
+		if status.State != StateDegraded || status.Link != LinkDown || status.Auth != AuthExpired {
+			t.Fatalf("status = %s/%s/%s, want degraded/down/expired", status.State, status.Link, status.Auth)
 		}
 	})
 
 	t.Run("403 authentication rejection auto renews", func(t *testing.T) {
 		js := newFakeJS(t)
 		_, client, _, ctx := startAuthTestOwner(t, js, nil)
+		breakFakeLink(t, ctx, client)
 		js.set(func(f *fakeJS) { f.forbiddenAuth = true })
 		js.expireBearer()
 		attempts := js.assetAttemptsCount()
@@ -709,8 +843,8 @@ func TestAuthFailureWithoutCredentialsAndWithMFARequired(t *testing.T) {
 		}
 		if status, err := client.Status(ctx); err != nil {
 			t.Fatalf("Status: %v", err)
-		} else if status.State != StateReady || status.Auth != AuthValid {
-			t.Fatalf("status = %s/%s, want ready/valid", status.State, status.Auth)
+		} else if status.State != StateReady || status.Link != LinkUp || status.Auth != AuthValid {
+			t.Fatalf("status = %s/%s/%s, want ready/up/valid", status.State, status.Link, status.Auth)
 		}
 	})
 }
@@ -805,6 +939,16 @@ func (o *sessionUsingOpener) tokenCalls() int {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return o.tokens
+}
+
+// OpenForward forwards the optional TCP ability of the wrapped opener so the
+// in-process owner can exercise healthy forward connections as well.
+func (o *sessionUsingOpener) OpenForward(ctx context.Context, host string, port int) (ForwardStream, error) {
+	forward, ok := o.Opener.(ForwardOpener)
+	if !ok {
+		return nil, fmt.Errorf("%w: wrapped opener does not support forwarding", ErrUnsupported)
+	}
+	return forward.OpenForward(ctx, host, port)
 }
 
 func rawDaemonHello(t *testing.T, socketPath string, msg helloMsg) frame {
@@ -913,8 +1057,34 @@ func TestRunDaemonRenewSwapsSessionForRevalidateAndOpener(t *testing.T) {
 	}
 	pid := status.PID
 
-	// Expire the bearer and reject owner renewal: the operation fails with
-	// ErrAuthExpired and does not reach link setup.
+	// A new forward mapping and its accepted TCP connections also reuse the
+	// healthy link: no asset validation and no additional connection token.
+	host, targetPort := startTCPEchoServer(t)
+	mappings, err := client.ForwardAdd(ctx, []ForwardSpec{{
+		LocalPort: 0, TargetHost: host, TargetPort: targetPort,
+	}})
+	if err != nil || len(mappings) != 1 {
+		t.Fatalf("ForwardAdd on healthy link: %+v, %v", mappings, err)
+	}
+	localAddr := net.JoinHostPort(mappings[0].Bind, strconv.Itoa(mappings[0].LocalPort))
+	attemptsBeforeForward := js.assetAttemptsCount()
+	reqsBeforeForward, tokensBeforeForward, loginsBeforeForward := js.counts()
+	if err := echoRoundTrip(localAddr); err != nil {
+		t.Fatalf("forward on healthy link: %v", err)
+	}
+	if got := opener.tokenCalls(); got != 1 {
+		t.Fatalf("token calls after healthy forward = %d, want 1", got)
+	}
+	if got := js.assetAttemptsCount(); got != attemptsBeforeForward {
+		t.Fatalf("healthy forward made %d asset attempts, want 0", got-attemptsBeforeForward)
+	}
+	if got, gotTok, gotLogin := js.counts(); got != reqsBeforeForward || gotTok != tokensBeforeForward || gotLogin != loginsBeforeForward {
+		t.Fatalf("healthy forward API counts asset=%d token=%d login=%d, want unchanged", got, gotTok, gotLogin)
+	}
+
+	// Break the link, expire the bearer and reject owner renewal: the rebuild
+	// fails with ErrAuthExpired and does not reach link setup.
+	breakFakeLink(t, ctx, client)
 	js.expireBearer()
 	js.set(func(f *fakeJS) { f.signInReject = true })
 	attempts := js.assetAttemptsCount()
@@ -935,8 +1105,8 @@ func TestRunDaemonRenewSwapsSessionForRevalidateAndOpener(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Status after failure: %v", err)
 	}
-	if status.State != StateReady || status.Link != LinkUp || status.Auth != AuthExpired || status.PID != pid {
-		t.Fatalf("status after failure = %+v, want ready/up/expired, same owner", status)
+	if status.State != StateDegraded || status.Link != LinkDown || status.Auth != AuthExpired || status.PID != pid {
+		t.Fatalf("status after failure = %+v, want degraded/down/expired, same owner", status)
 	}
 
 	// Hot-swap through Client.Open's callback. The replacement validation and
@@ -989,9 +1159,10 @@ func TestRunDaemonRenewSwapsSessionForRevalidateAndOpener(t *testing.T) {
 		t.Fatalf("status after swap = %+v, want ready/up/valid, same owner", status)
 	}
 
-	// A following operation also revalidates and creates its token through the
-	// swapped session (the old session's bearer was cleared by its failed
-	// renewal, so it could not succeed).
+	// A following operation reuses the rebuilt link: it neither revalidates the
+	// asset nor creates another connection token.
+	attemptsBeforeNext := js.assetAttemptsCount()
+	reqsBeforeNext, tokensBeforeNext, loginsBeforeNext := js.counts()
 	op, err = client.Open(ctx, OperationSpec{Kind: OpExec, Command: "out=next"})
 	if err != nil {
 		t.Fatalf("open after swap: %v", err)
@@ -999,8 +1170,14 @@ func TestRunDaemonRenewSwapsSessionForRevalidateAndOpener(t *testing.T) {
 	if out, _, _, werr := collectOp(t, op); werr != nil || out != "next" {
 		t.Fatalf("exec after swap = %q, %v", out, werr)
 	}
-	if got := opener.tokenCalls(); got != 3 {
-		t.Fatalf("token calls after next open = %d, want 3", got)
+	if got := opener.tokenCalls(); got != 2 {
+		t.Fatalf("token calls after next open = %d, want 2", got)
+	}
+	if got := js.assetAttemptsCount(); got != attemptsBeforeNext {
+		t.Fatalf("next open made %d asset attempts, want 0", got-attemptsBeforeNext)
+	}
+	if got, gotTok, gotLogin := js.counts(); got != reqsBeforeNext || gotTok != tokensBeforeNext || gotLogin != loginsBeforeNext {
+		t.Fatalf("next open API counts asset=%d token=%d login=%d, want unchanged", got, gotTok, gotLogin)
 	}
 
 	// Renew requests from a different build or without a target key are

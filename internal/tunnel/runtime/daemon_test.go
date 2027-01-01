@@ -43,6 +43,27 @@ func collectOp(t *testing.T, op *Operation) (stdout, stderr string, status ExitS
 	return outBuf.String(), errBuf.String(), status, err
 }
 
+// breakFakeLink fails the fake helper through a started operation so the next
+// operation must establish a fresh link. The operation itself reuses the
+// healthy link and therefore makes no JumpServer API request.
+func breakFakeLink(t *testing.T, ctx context.Context, client *Client) {
+	t.Helper()
+	op, err := client.Open(ctx, OperationSpec{Kind: OpExec, Command: "die"})
+	if err != nil {
+		t.Fatalf("open die to break link: %v", err)
+	}
+	if _, _, _, werr := collectOp(t, op); !errors.Is(werr, ErrHelper) {
+		t.Fatalf("die operation error = %v, want ErrHelper", werr)
+	}
+	status, err := client.Status(ctx)
+	if err != nil {
+		t.Fatalf("status after breaking link: %v", err)
+	}
+	if status.Link != LinkDown {
+		t.Fatalf("link after die = %s, want down", status.Link)
+	}
+}
+
 func TestStartStatusFindDownLifecycle(t *testing.T) {
 	js := newFakeJS(t)
 	dir := shortRuntimeDir(t)
@@ -438,10 +459,12 @@ func TestRevalidationAuthExpiryAndIdentityChange(t *testing.T) {
 	ctx := context.Background()
 	dir := shortRuntimeDir(t)
 
-	// Auth expiry is no longer latched. The owner first renews the Bearer once
-	// through its in-memory refresh credentials; when that fails it reports
-	// ErrAuthExpired for the operation only, keeps state=ready and keeps
-	// accepting forward mappings. A later CLI hot-swap restores the session.
+	// Revalidation is performed only when a link is established or rebuilt.
+	// Auth expiry is no longer latched. During a rebuild the owner first renews
+	// the Bearer once through its in-memory refresh credentials; when that
+	// fails it reports ErrAuthExpired for the operation only, keeps the owner
+	// and its forward mappings alive, and reports the link as degraded. A
+	// later CLI hot-swap restores the session without rebuilding immediately.
 	t.Run("auth expired and recovered", func(t *testing.T) {
 		js := newFakeJS(t)
 		mgr := newTestManager(t, dir, testBuildA)
@@ -459,6 +482,13 @@ func TestRevalidationAuthExpiryAndIdentityChange(t *testing.T) {
 		if out, _, _, werr := collectOp(t, op); werr != nil || out != "ok" {
 			t.Fatalf("exec = %q, %v", out, werr)
 		}
+
+		// A healthy operation performs no asset API request. Break the link so
+		// the next operation has to validate and rebuild it.
+		if got := js.assetAttemptsCount(); got != 2 {
+			t.Fatalf("healthy open asset attempts = %d, want startup's 2", got)
+		}
+		breakFakeLink(t, ctx, client)
 
 		// Bearer expiry triggers one bounded API refresh and one REST retry.
 		js.expireBearer()
@@ -495,6 +525,7 @@ func TestRevalidationAuthExpiryAndIdentityChange(t *testing.T) {
 		}
 
 		// A second expiry recovers again: nothing was latched.
+		breakFakeLink(t, ctx, client)
 		js.expireBearer()
 		apiLogins, _ = js.loginCounts()
 		op, err = client.Open(ctx, OperationSpec{Kind: OpExec, Command: "out=again"})
@@ -508,9 +539,11 @@ func TestRevalidationAuthExpiryAndIdentityChange(t *testing.T) {
 			t.Fatalf("second renewal login counts api=%d form=%d, want api=%d form=0", api, form, apiLogins+1)
 		}
 
-		// Failed renewal leaves the link ready and records only a diagnostic.
-		// Forward management is not rejected and the next operation still
-		// attempts the JumpServer API instead of short-circuiting locally.
+		// Failed renewal during a rebuild leaves the link degraded and records
+		// the authentication diagnostic. Forward management is not rejected and
+		// the next operation still attempts the JumpServer API instead of
+		// short-circuiting locally.
+		breakFakeLink(t, ctx, client)
 		js.expireBearer()
 		js.set(func(f *fakeJS) { f.signInReject = true })
 		beforeAttempts := js.assetAttemptsCount()
@@ -532,8 +565,8 @@ func TestRevalidationAuthExpiryAndIdentityChange(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Status after failed renewal: %v", err)
 		}
-		if status.Auth != AuthExpired || status.State != StateReady || status.Link != LinkUp {
-			t.Fatalf("status after failed renewal = state %s link %s auth %s, want ready/up/expired", status.State, status.Link, status.Auth)
+		if status.Auth != AuthExpired || status.State != StateDegraded || status.Link != LinkDown {
+			t.Fatalf("status after failed renewal = state %s link %s auth %s, want degraded/down/expired", status.State, status.Link, status.Auth)
 		}
 		mappings, err := client.ForwardAdd(ctx, []ForwardSpec{{LocalPort: 0, TargetHost: "127.0.0.1", TargetPort: 9}})
 		if err != nil || len(mappings) != 1 {
@@ -553,12 +586,13 @@ func TestRevalidationAuthExpiryAndIdentityChange(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Status after second failure: %v", err)
 		}
-		if status.Auth != AuthExpired || status.State != StateReady {
-			t.Fatalf("status after second failure = %s/%s, want ready/expired", status.State, status.Auth)
+		if status.Auth != AuthExpired || status.State != StateDegraded || status.Link != LinkDown {
+			t.Fatalf("status after second failure = %s/%s/%s, want degraded/down/expired", status.State, status.Link, status.Auth)
 		}
 
 		// A CLI hot-swap restores the session even while API login is
-		// rejected (for example while an interactive MFA prompt is needed).
+		// rejected (for example while an interactive MFA prompt is needed). It
+		// validates the replacement but does not rebuild the link by itself.
 		if err := client.RenewSession(ctx, js.freshState()); err != nil {
 			t.Fatalf("RenewSession: %v", err)
 		}
@@ -566,9 +600,11 @@ func TestRevalidationAuthExpiryAndIdentityChange(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Status after renew: %v", err)
 		}
-		if status.Auth != AuthValid || status.State != StateReady || status.Link != LinkUp {
-			t.Fatalf("status after renew = %s/%s/%s, want ready/up/valid", status.State, status.Link, status.Auth)
+		if status.Auth != AuthValid || status.State != StateDegraded || status.Link != LinkDown {
+			t.Fatalf("status after renew = %s/%s/%s, want degraded/down/valid", status.State, status.Link, status.Auth)
 		}
+		// The next operation validates the swapped session, rebuilds the link
+		// and succeeds.
 		op, err = client.Open(ctx, OperationSpec{Kind: OpExec, Command: "out=swapped"})
 		if err != nil {
 			t.Fatalf("open after RenewSession: %v", err)
@@ -580,12 +616,13 @@ func TestRevalidationAuthExpiryAndIdentityChange(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Status after swapped open: %v", err)
 		}
-		if status.Auth != AuthValid || status.State != StateReady {
-			t.Fatalf("status after swapped open = %s/%s, want ready/valid", status.State, status.Auth)
+		if status.Auth != AuthValid || status.State != StateReady || status.Link != LinkUp {
+			t.Fatalf("status after swapped open = %s/%s/%s, want ready/up/valid", status.State, status.Link, status.Auth)
 		}
 	})
 
-	// Identity change: resolved asset ID differs from the bound identity.
+	// Identity change: resolved asset ID differs from the bound identity. It is
+	// detected when a rebuild revalidates the bound asset.
 	t.Run("asset id changed", func(t *testing.T) {
 		js := newFakeJS(t)
 		mgr := newTestManager(t, dir, testBuildA)
@@ -595,6 +632,7 @@ func TestRevalidationAuthExpiryAndIdentityChange(t *testing.T) {
 			t.Fatalf("Start: %v", err)
 		}
 		t.Cleanup(func() { _ = mgr.Down(context.Background(), queryFor(req, testBuildA)) })
+		breakFakeLink(t, ctx, client)
 		js.set(func(f *fakeJS) { f.assetID = "asset-2" })
 		if _, err := client.Open(ctx, OperationSpec{Kind: OpExec, Command: "out=x"}); !errors.Is(err, ErrIdentityChanged) {
 			t.Fatalf("open error = %v, want ErrIdentityChanged", err)
@@ -603,7 +641,7 @@ func TestRevalidationAuthExpiryAndIdentityChange(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Status: %v", err)
 		}
-		if status.Auth != AuthValid || status.State != StateReady || status.ActiveOps != 0 {
+		if status.Auth != AuthValid || status.State != StateDegraded || status.Link != LinkDown || status.ActiveOps != 0 {
 			t.Fatalf("status after identity change = %+v", status)
 		}
 		// The failed open did not start an operation.
@@ -615,9 +653,14 @@ func TestRevalidationAuthExpiryAndIdentityChange(t *testing.T) {
 		if out, _, _, werr := collectOp(t, op); werr != nil || out != "back" {
 			t.Fatalf("exec = %q, %v", out, werr)
 		}
+		if status, err := client.Status(ctx); err != nil {
+			t.Fatalf("Status after restored identity: %v", err)
+		} else if status.State != StateReady || status.Link != LinkUp {
+			t.Fatalf("status after restored identity = %s/%s, want ready/up", status.State, status.Link)
+		}
 	})
 
-	// Asset no longer resolvable.
+	// Asset no longer resolvable when a rebuild needs to validate it.
 	t.Run("asset not found", func(t *testing.T) {
 		js := newFakeJS(t)
 		mgr := newTestManager(t, dir, testBuildA)
@@ -627,11 +670,87 @@ func TestRevalidationAuthExpiryAndIdentityChange(t *testing.T) {
 			t.Fatalf("Start: %v", err)
 		}
 		t.Cleanup(func() { _ = mgr.Down(context.Background(), queryFor(req, testBuildA)) })
+		breakFakeLink(t, ctx, client)
 		js.set(func(f *fakeJS) { f.notFound = true })
 		if _, err := client.Open(ctx, OperationSpec{Kind: OpExec, Command: "out=x"}); !errors.Is(err, ErrAssetNotFound) {
 			t.Fatalf("open error = %v, want ErrAssetNotFound", err)
 		}
 	})
+}
+
+func TestHealthyOperationsDoNotRevalidate(t *testing.T) {
+	js := newFakeJS(t)
+	mgr := newTestManager(t, shortRuntimeDir(t), testBuildA)
+	ctx := context.Background()
+	req := startRequest(js, "")
+	client, err := mgr.Start(ctx, req)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { _ = mgr.Down(context.Background(), queryFor(req, testBuildA)) })
+
+	// Startup validates the asset once (search + detail). After that, every
+	// command reusing this healthy tunnel is pure data-plane traffic.
+	if got := js.assetAttemptsCount(); got != 2 {
+		t.Fatalf("startup asset attempts = %d, want 2", got)
+	}
+	attempts := js.assetAttemptsCount()
+	reqs, tokens, logins := js.counts()
+	apiBefore, formBefore := js.loginCounts()
+	js.set(func(f *fakeJS) { f.assetID = "asset-2" })
+
+	operations := []struct {
+		name string
+		spec OperationSpec
+		out  string
+	}{
+		{"exec", OperationSpec{Kind: OpExec, Command: "out=exec"}, "exec"},
+		{"pty", OperationSpec{Kind: OpPTY, Command: "out=pty", Term: "xterm", Cols: 80, Rows: 24}, "pty"},
+		{"sftp", OperationSpec{Kind: OpSFTP, Command: "out=sftp"}, "sftp"},
+		{"stdio", OperationSpec{Kind: OpStdio, Command: "out=stdio"}, "stdio"},
+	}
+	for _, tc := range operations {
+		op, err := client.Open(ctx, tc.spec)
+		if err != nil {
+			t.Fatalf("open %s on healthy link: %v", tc.name, err)
+		}
+		if out, _, _, werr := collectOp(t, op); werr != nil || out != tc.out {
+			t.Fatalf("%s on healthy link = %q, %v", tc.name, out, werr)
+		}
+	}
+	if got := js.assetAttemptsCount(); got != attempts {
+		t.Fatalf("healthy operations made %d asset API attempts, want 0", got-attempts)
+	}
+	if got, gotTok, gotLogin := js.counts(); got != reqs || gotTok != tokens || gotLogin != logins {
+		t.Fatalf("healthy operations API counts asset=%d token=%d login=%d, want unchanged", got, gotTok, gotLogin)
+	}
+	if api, form := js.loginCounts(); api != apiBefore || form != formBefore {
+		t.Fatalf("healthy operations login counts api=%d form=%d, want unchanged", api, form)
+	}
+	if status, err := client.Status(ctx); err != nil {
+		t.Fatalf("Status: %v", err)
+	} else if status.State != StateReady || status.Link != LinkUp || status.Auth != AuthValid {
+		t.Fatalf("status after healthy operations = %s/%s/%s, want ready/up/valid", status.State, status.Link, status.Auth)
+	}
+
+	// The revoked identity is only observed when the link must be established
+	// again. A rebuild validates once and refuses before starting the command.
+	breakFakeLink(t, ctx, client)
+	attempts = js.assetAttemptsCount()
+	if _, err := client.Open(ctx, OperationSpec{Kind: OpExec, Command: "out=x"}); !errors.Is(err, ErrIdentityChanged) {
+		t.Fatalf("rebuild open error = %v, want ErrIdentityChanged", err)
+	}
+	if got := js.assetAttemptsCount(); got != attempts+2 {
+		t.Fatalf("rebuild asset attempts = %d, want %d (search + detail)", got, attempts+2)
+	}
+	js.set(func(f *fakeJS) { f.assetID = "asset-1" })
+	op, err := client.Open(ctx, OperationSpec{Kind: OpExec, Command: "out=rebuilt"})
+	if err != nil {
+		t.Fatalf("open after restoring identity: %v", err)
+	}
+	if out, _, _, werr := collectOp(t, op); werr != nil || out != "rebuilt" {
+		t.Fatalf("rebuilt exec = %q, %v", out, werr)
+	}
 }
 
 func TestHelperDeathDegradedAndReensure(t *testing.T) {
@@ -819,6 +938,8 @@ func TestFailedOpenDoesNotResetIdle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
+	// Break the link so the later open has to revalidate before rebuilding.
+	breakFakeLink(t, ctx, client)
 	time.Sleep(500 * time.Millisecond)
 	js.set(func(f *fakeJS) { f.assetID = "asset-2" })
 	if _, err := client.Open(ctx, OperationSpec{Kind: OpExec, Command: "out=x"}); !errors.Is(err, ErrIdentityChanged) {

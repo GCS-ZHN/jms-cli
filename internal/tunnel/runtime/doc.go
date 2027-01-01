@@ -22,14 +22,17 @@
 //
 // Clients locate a live owner with [Manager.Find] (no JumpServer API call),
 // or create one with [Manager.Start] after the CLI has logged in and resolved
-// the asset in the foreground. The daemon revalidates the bound asset with
-// its restored session before every operation and rejects changed asset
-// identity or changed account/protocol. The restored session may hold optional
-// in-memory refresh credentials and renew a rejected Bearer once per API call;
-// it never persists credentials, reads configuration or writes the Web
-// authentication cache. An unrecoverable authentication rejection is reported
-// to that operation and recorded only as a non-blocking internal diagnostic:
-// it is not a tunnel state and does not enter user-facing status output.
+// the asset in the foreground. The daemon validates the bound asset with its
+// restored session when it establishes or rebuilds the SSH/helper link, and
+// rejects changed asset identity or changed account/protocol there. A healthy
+// link is reused without further JumpServer API validation: every operation
+// and every accepted port-forward connection is pure data-plane traffic. The
+// restored session may hold optional in-memory refresh credentials and renew
+// a rejected Bearer once per API call; it never persists credentials, reads
+// configuration or writes the Web authentication cache. An unrecoverable
+// authentication rejection during link setup is reported to that operation and
+// recorded only as a non-blocking internal diagnostic: it is not a tunnel
+// state and does not enter user-facing status output.
 //
 // # Hidden daemon command contract
 //
@@ -51,7 +54,7 @@
 //     caller's protocol; the runtime writes no payload there.
 //
 // Startup order: read configuration, validate build identity and target,
-// acquire the per-target lock, restore the session, revalidate the asset,
+// acquire the per-target lock, restore the session, validate the asset and
 // establish the SSH/helper link, bind the owner-only local endpoint, then
 // write readiness. A daemon that finds the target already owned exits with
 // [ErrOwnerExists]; the parent then probes the winner.
@@ -78,15 +81,17 @@
 //
 // The startup [StartupConfig] may carry in-memory refresh credentials for the
 // bound server. The restored session uses them only for a bounded API login
-// after an explicit authentication rejection while revalidating the asset or
-// creating a one-use connection token; it never performs a Web form login or
-// reads keyrings, configuration or the Web authentication cache. A successful
-// refresh retries that REST request once and continues the operation. Once an
-// operation has started it is never replayed.
+// after an explicit authentication rejection while establishing/rebuilding the
+// link (validating the asset or creating a one-use connection token); it never
+// performs a Web form login or reads keyrings, configuration or the Web
+// authentication cache. A successful refresh retries that REST request once
+// and continues the operation. Once an operation has started it is never
+// replayed.
 //
 // When automatic renewal fails, the owner records an internal "pending CLI
 // refresh" diagnostic, returns ErrAuthExpired for that operation and keeps its
-// SSH link, active streams and forward mappings untouched. [Status].Auth
+// forward mappings untouched. A failed rebuild leaves the link degraded and the
+// owner available for a later retry with a fresh session. [Status].Auth
 // reports AuthExpired only as that internal diagnostic; [Status].State remains
 // ready, degraded or shutting_down and never becomes auth_expired. The
 // diagnostic is cleared by a successful asset revalidation, link setup or
@@ -116,15 +121,18 @@
 // loopback listener. The helper runs inside the shell channel; no separate
 // exec channel or extra asset session is created. Operations are never
 // retried after the RPC request starts. If the link is down when a new
-// operation begins, the daemon may re-establish the link once (using fresh
-// one-use tokens) before starting that operation.
+// operation begins, the daemon validates the bound asset and re-establishes
+// the link (using fresh one-use tokens) before starting that operation. When
+// the link is already up, no asset API request or token is made.
 //
 // # Port forwarding
 //
 // A persistent mapping binds a local TCP listener held by the daemon and
 // forwards each accepted connection through the helper's TCP RPC operation,
 // which dials the target from the asset and carries directional half-close as
-// explicit frames. A foreground
+// explicit frames. A healthy tunnel performs no per-connection JumpServer
+// validation: the accepted TCP connection is opened on the existing helper
+// link. A foreground
 // mapping belongs to a live control connection and is removed when that
 // connection ends. Mapping definitions are in memory only. While a usable
 // mapping exists the owner is held out of idle expiry; explicit down still

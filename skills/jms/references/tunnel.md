@@ -93,12 +93,12 @@ may reuse the Web authentication cache); it always establishes one asset shell
 session and produces a platform login only when `Login` actually authenticates.
 Reuse normally adds neither. If the owner's session is rejected and automatic
 renewal fails, recovery has two paths. `exec`, `login`, `sftp` and `ssh-pipe`
-via `--via tunnel` call `Open`: after the pre-start Open fails with an
-authentication error, the CLI runs a normal `Login` (interactive MFA allowed
+via `--via tunnel` call `Open`: after a pre-start Open fails while rebuilding
+the asset link needs authentication, the CLI runs a normal `Login` (interactive MFA allowed
 for `exec`/`login`/`sftp`; `ssh-pipe` never reads stdin), hands the fresh
 session and refresh credentials to the same owner through the owner-only
-local control endpoint (`RenewSession`), and retries only the pre-start check
-once. `forward up` and `tunnel up` do not call `Open`; when reusing an owner
+local control endpoint (`RenewSession`), and retries only the pre-start link
+rebuild/Open attempt once. `forward up` and `tunnel up` do not call `Open`; when reusing an owner
 they check its internal pending-refresh diagnostic, and if present run the
 same normal `Login` (interactive MFA allowed) and session handoff before
 adding mappings or returning status, with no Open retry (if absent they
@@ -170,9 +170,11 @@ jms forward down --all
   Removing the last mapping does not stop the owner. `tunnel down` also closes
   all forwarding listeners. Mappings are in-memory only and do not survive an
   owner restart.
-- Each accepted local connection revalidates the asset/account/protocol and
+- Each accepted local connection on a healthy tunnel is pure forwarding: it
   opens a helper RPC `tcp` operation through the owner's existing KoKo SSH
-  connection. The helper dials the target from the asset and carries
+  connection without rechecking JumpServer permissions. The bound asset is
+  validated only when the tunnel link is established or rebuilt. The helper
+  dials the target from the asset and carries
   half-close as explicit RPC frames because KoKo tears down a channel on EOF.
   A matching helper build is required. The helper path is not subject to
   JumpServer per-target port ACLs or payload audit; do not describe it as a
@@ -187,9 +189,10 @@ jms forward down --all
 - **No automatic retry or reconnect**: an interrupted forwarded connection is
   closed, already-sent bytes are not replayed, and the client application must
   reconnect; there is no stream resume. If the owner and mapping are still
-  alive, a new local connection starts a new permission revalidation and helper
-  TCP operation (and may re-establish a down asset link before it starts).
-  Existing interrupted connections are not restored.
+  alive, a new local connection starts a new helper TCP operation. If the
+  asset link is down, the owner validates the bound asset and rebuilds the
+  link before that operation starts. Existing interrupted connections are not
+  restored.
 - An authentication failure does not stop the owner or remove listeners and
   mappings while a listener exists: the owner stays alive under its normal
   idle policy (its pending-refresh state is internal, not a status field), and
@@ -215,26 +218,30 @@ jms forward down --all
 - The owner checks its own compiled build identity before restoring the
   session, binding its socket, or starting the link. It refuses a mismatched
   owner/helper build or RPC protocol.
-- Before each operation, the owner revalidates that the bound account and
-  protocol still appear in the asset's current permissions. Revoked
+- When establishing or rebuilding the asset link, the owner revalidates that
+  the bound account and protocol still appear in the asset's current
+  permissions. A healthy link is reused for operations and forwarded TCP
+  connections without another JumpServer API call or token creation. Revoked
   account/protocol permission is an **identity change**, not authentication
-  expiry. On a 401 or explicit authentication 403 from revalidation or
+  expiry, and is observed on the next link rebuild. On a 401 or explicit
+  authentication 403 from link-setup revalidation or
   connection-token creation, the owner uses its in-memory credentials for a
   bounded API login and retries the original REST request once. The SSH link
-  and existing streams are unaffected, and started operations are never
-  replayed. If automatic renewal fails (for example interactive MFA is
+  is the one being rebuilt; the owner and forward mappings remain, and
+  started operations are never replayed. If automatic renewal fails (for example interactive MFA is
   required without an OTP secret, the password changed, or no credentials
   were handed over), the owner records a recoverable pending-refresh
   diagnostic internally and returns an authentication error for that
-  operation. This is not tunnel expiry, does not block the SSH link or
-  existing streams, and is never exposed as a status field or `auth=...`
-  output.
-- After automatic renewal fails, Open-based commands (`exec`/`login`/`sftp`/
-  `ssh-pipe --via tunnel`) see the authentication error before the operation
-  starts, run a normal `Login` (`exec`/`login`/`sftp` may prompt for MFA on a
+  operation. This is not owner/tunnel expiry and does not remove listeners or
+  mappings; the link remains degraded until a rebuild with a fresh session
+  succeeds, and existing started streams are not torn down by renewal itself.
+  The diagnostic is never exposed as a status field or `auth=...` output.
+- After automatic renewal fails while rebuilding a link, Open-based commands
+  (`exec`/`login`/`sftp`/`ssh-pipe --via tunnel`) see the authentication
+  error before the operation starts, run a normal `Login` (`exec`/`login`/`sftp` may prompt for MFA on a
   TTY; `ssh-pipe` uses only non-interactive OTP/cache and never reads stdin),
   hand the new session to the same owner via `RenewSession`, and retry only
-  the pre-start Open validation once. `forward up` and `tunnel up` do not
+  the pre-start link rebuild/open attempt once. `forward up` and `tunnel up` do not
   call `Open`: they check the owner's internal pending-refresh diagnostic when
   reusing it and, if present, run normal `Login` (interactive MFA allowed) and
   `RenewSession` before continuing; no Open retry occurs. The CLI login is
@@ -272,7 +279,8 @@ and `forward up` check the owner's internal pending-refresh diagnostic when
 reusing it and, if present, perform a normal login and hand the refreshed
 session to the same owner before continuing (they do not call Open).
 Open-based `exec`/`login`/`sftp` may prompt for MFA on a TTY before retrying
-Open once; `ssh-pipe` uses only non-interactive OTP/cache. Do not stop and
+the link rebuild/open attempt once; `ssh-pipe` uses only non-interactive
+OTP/cache. Do not stop and
 recreate the owner just because an operation
 reports an authentication error or the owner awaits a refresh; that also
 drops forward mappings. `tunnel status`/`down` and `forward status`/`down` do
@@ -368,8 +376,9 @@ expose only tunnel-owned state. Check `compatible`, `state`, and `link`; there
 is **no `auth` field** and no `auth=...` in human output. An incompatible
 owner cannot be used. `state` is `ready`, `degraded`, or `shutting_down`. A
 failed automatic renewal is an operation error and an internal owner
-diagnostic, not tunnel expiry; it does not block the SSH link or existing
-streams. A later owner-reusing command can log in and hand over a fresh
+diagnostic, not tunnel expiry; it does not remove the owner or forward
+listeners/mappings, and the link stays degraded until a later rebuild
+succeeds. A later owner-reusing command can log in and hand over a fresh
 session without recreating the owner. For compatibility, a legacy internal
 `state=auth_expired` reported by an older protocol-2 owner is normalized to
 `state=degraded` in the display projection; authentication state is never
@@ -415,8 +424,8 @@ request on local protocol `2` used only with a same-build owner.
 | rsync upload fails with `stdin_overflow` (queue full) | Old/mismatched build or legacy peer: upgrade CLI, owner and helper to matching builds. On a fixed build, slow targets use backpressure; if needed stop and recreate the owner with a larger `--stdin-window` (e.g. `4MiB`). On an old build only, `rsync --no-inc-recursive` is an interim workaround. |
 | Build/revision/protocol mismatch or `compatible: false` | Tunnel participants are incompatible. Tunnel mode is unavailable for that owner/helper; use direct mode or matching builds. Do not take over, kill, or delete an incompatible owner unless it is yours and you use a compatible build with `tunnel down`. |
 | MFA prompt when creating an owner or refreshing an expired session, or authentication needs interactive input | Agents without a TTY cannot complete it. Ask the user to run `jms tunnel up` (or the interactive command) in a TTY or configure OTP first. `ssh-pipe --via tunnel` never prompts, so it needs a non-interactive login path (OTP or usable cache). |
-| 401/auth error from a reused owner or failed automatic renewal | Tunnel status shows no auth field; the owner's automatic renewal failed or was not possible (for example interactive MFA without an OTP secret, or a changed password). This is recoverable and not tunnel expiry. Open-based commands log in normally after the pre-start Open failure and retry Open once; `forward up`/`tunnel up` proactively check the internal pending-refresh diagnostic, log in and hand over a fresh session via `RenewSession`, then continue without an Open retry. `ssh-pipe` stays non-interactive. Forward mappings are preserved. Do not recreate the owner just for this authentication error; `status`/`down` do not trigger renewal. |
-| Permission/identity changed error | Account or protocol permission was revoked or the asset identity changed. Do not loop or treat it as auth expiry; tell the user to review JumpServer permissions. A changed binding needs a new owner only after permissions are fixed; an authentication renewal failure alone does not require recreation. |
+| 401/auth error from a reused owner or failed automatic renewal | Healthy link reuse makes no JumpServer API call; this error only appears when a down link must be rebuilt and the owner's automatic renewal failed or was not possible (for example interactive MFA without an OTP secret, or a changed password). This is recoverable and not tunnel expiry. Open-based commands log in normally after the pre-start rebuild/Open failure and retry that attempt once; `forward up`/`tunnel up` proactively check the internal pending-refresh diagnostic, log in and hand over a fresh session via `RenewSession`, then continue without an Open retry. `ssh-pipe` stays non-interactive. Owner, listeners and forward mappings are preserved; the link remains degraded until a rebuild succeeds. Do not recreate the owner just for this authentication error; `status`/`down` do not trigger renewal. |
+| Permission/identity changed error | Account or protocol permission was revoked or the asset identity changed, observed when a down link is rebuilt and the bound asset is validated. Do not loop or treat it as auth expiry; tell the user to review JumpServer permissions. A changed binding needs a new owner only after permissions are fixed; an authentication renewal failure alone does not require recreation. |
 | Operation failed after starting / timed out / disconnected | Do not replay. Report captured output and exit status; the remote effect is unknown. Create a new operation only if the user asks. |
 | `tunnel down` says the target matches multiple owners | Add `--account` and/or `--protocol`; do not use `--all` to guess. |
 
