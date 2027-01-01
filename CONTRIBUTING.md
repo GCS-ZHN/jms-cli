@@ -29,7 +29,7 @@ tunnel/`serve`/`stat` 实现说明见 [docs/go-tunnel.md](docs/go-tunnel.md)；�
   流程的改动要特别说明兼容性与安全影响。
 - 不强制推送 `main`，不改写共享分支历史，不删除或移动已发布标签。合并策略可以使
   用 merge commit 或 squash，但发布标签必须指向 `main` 历史上的提交。
-- 一个逻辑改动一个提交。提交信息用英文、带模块前缀，例如：
+- 一个逻辑改动一个提交。提交信息一律用英文、带模块前缀，例如：
 
   ```text
   cli: add tunnel status command
@@ -37,7 +37,9 @@ tunnel/`serve`/`stat` 实现说明见 [docs/go-tunnel.md](docs/go-tunnel.md)；�
   docs: document config migration limits
   ```
 
-- PR 描述说明：改了什么、为什么、用户可见行为、测试与验收证据、已知限制。真实
+- PR 标题、描述、评审/回复评论、GitHub Release 说明、annotated tag 说明、发布公告与
+  changelog 一律使用英文；即使是内部中文文档或中文基准报告，PR/发布摘要也必须为英文。
+  PR 描述说明：改了什么、为什么、用户可见行为、测试与验收证据、已知限制。真实
   测试输出必须脱敏；`SKIP`、未运行和 fake 结果不能写成通过。
 - 行为、配置、CLI 契约、兼容性或开发流程变化时，同步更新 README、
   DEVELOP.md、AGENTS.md、相关验收记录与本文档；tunnel/stat 细节同步更新
@@ -247,5 +249,6 @@ git push origin v1.0.1
 - 维护者负责保持 `main` 绿灯、及时响应安全报告、更新受支持的 Go 版本和工具链，
   并在每个版本后核对 README 发布状态与验收记录。
 - 文档语言：README 用英文；DEVELOP.md、AGENTS.md、CONTRIBUTING.md 用中文；
-  源码注释和错误文本用英文；`docs/go-tunnel.md` 用中文，验收清单与 `e2e/README.md` 用英文。
-  新增文档遵循同一分工。
+  源码注释和错误文本用英文；`docs/go-tunnel.md` 用中文，验收清单与 `e2e/README.md` 用英文；
+  commit message、PR 标题/正文/评论、GitHub Release 说明、tag 说明、changelog 与发布公告
+  一律用英文。内部文档可保留中文，但对外协作与发布材料不得使用中文。新增文档遵循同一分工。

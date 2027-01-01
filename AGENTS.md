@@ -461,6 +461,11 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
 
 - `gofmt` 必须干净；`go vet ./...`；`go test -race ./...`。代码/注释/文档注释用英文，README
   英文，DEVELOP/AGENTS/CONTRIBUTING 与 `docs/go-tunnel.md` 中文；验收清单与 e2e README 英文。
+- **对外协作与发布材料统一用英文**：commit message、PR 标题/正文/评论/review、GitHub
+  Release 标题与说明、annotated tag 说明、changelog/发布公告、对外 issue 回复等一律使用
+  英文；不得用中文撰写 PR 描述、PR 评论或发布说明。仓库内部中文设计文档（DEVELOP/AGENTS/
+  CONTRIBUTING、`docs/go-tunnel.md`）与内部基准报告可保留中文，但其中的 PR/Release 摘要、
+  发布说明与对外公告必须为英文。
 - 公开符号必须有文档注释；错误用 `%w` 包装并保留哨兵；不泄露凭据；context-first。
 - 不引入全局可变状态；不提前抽象；不新增无必要依赖；不修改 `go.mod`/`go.sum`，除非任务明确
   需要且已协调。不无理由改动公开 API / CLI 契约 / CLI 退出码。Tunnel、forward 与 stat 是
@@ -469,7 +474,10 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
 ## Git 与发布
 
 - 一个 feature/修复一个 commit，信息带模块名（如 `cli: add ...`、`transfer: ...`、
-  `docs: ...`）；不批量混改。不要改写历史、不要动 `.git` 元数据。
+  `docs: ...`），commit message 一律英文；不批量混改。不要改写历史、不要动 `.git` 元数据。
+- **PR 与发布内容必须英文**：PR 标题、PR 正文、评审/回复评论、GitHub Release 标题与正文、
+  annotated tag 说明、发布公告与 changelog 全部使用英文，即使内部设计文档或基准报告为
+  中文；提交前确认 PR 标题/正文没有中文段落，发布说明与 tag message 为英文。
 - 未经明确授权**不要 tag、push、release**。发布由负责人打 annotated `vX.Y.Z` tag；
   `.github/workflows/release.yml` 仅接受合法 semver、annotated 且在 `main` 上可达的 tag，
   跑单测后执行 GoReleaser `release --clean`（`GITHUB_TOKEN`、`contents: write`），只发
