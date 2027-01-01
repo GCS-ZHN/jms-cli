@@ -519,6 +519,19 @@ JMS_E2E=1 go test ./e2e -run '^TestFake' -v   # 本地假服务回归，不是�
   验证时已作为手动测试版本安装到本机和资产侧。
 - `f6d4a94` 的默认 alias 修复在 `818e1a6` 上完成 TUN-14 真机验证并安装为当前 `jms-go` /
   资产 `/usr/local/bin/jms`（验证时的构建）。
+- **v1.2.3** 已发布：annotated tag `v1.2.3` 指向
+  `ad210b043e58f1fb80176b0e599b01d7eeca28af`（PR #21 合并提交，含 PR #20 的
+  tunnel/forward 健康链路复用优化 `2537f69`、完整基准复测报告与 runner 加固、发布状态
+  文档），Release workflow `53084009707` 成功；GitHub Release 已发布 Linux/macOS ×
+  amd64/arm64 四个 tar.gz、Windows amd64 zip 与 `checksums.txt`，五个归档的 SHA256 与
+  `checksums.txt` 及 GitHub 资产 digest 一致；归档内容（`jms`/`jms.exe`、`LICENSE`、
+  `README.md`）与构建身份已核对（`Version=1.2.3`、Go 1.27.5、revision `ad210b04...`、
+  `vcs.modified=false`、预期 GOOS/GOARCH；本机 `darwin_arm64` 产物 `jms --version`
+  输出 `jms version 1.2.3`）。英文发布说明已写入 GitHub Release。真机基准证据见
+  `benchmarks/tunnel-forward/REPORT-post-opt.md` 与 `REPORT-retest-20270101.md`（被测
+  生产代码与 `2537f69` 相同）；最终 v1.2.3 发布产物未另跑基准或真机验收；Windows 资产
+  helper 仍不支持，Windows 真机未复测该优化；FWD-9/live 权限撤销重建等仍 NOT RUN；
+  本机与资产侧安装未在本次发布中更新。
 - **v1.1.0** 已发布：annotated tag `v1.1.0` 指向 `9c1f83d`，Release workflow
   `52323536644` 成功；四个归档与 `checksums.txt` 已核对 SHA256/GitHub 摘要、归档内容和
   构建身份（`Version=1.1.0` + revision `9c1f83d`、`vcs.modified=false`）。本机 `jms`、

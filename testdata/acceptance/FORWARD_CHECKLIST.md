@@ -167,7 +167,9 @@ the 4-stream parallel run is single-round and loaded upload probes retain
 occasional pre-existing stalls. Final v1.2.3 artifacts were not separately
 benchmarked or live-accepted; FWD-9 and live permission revocation/rebuild
 remain NOT RUN; Windows real-machine was not retested for this optimization.
-Raw results are local and ignored.
+Raw results are local and ignored. Release workflow `53084009707` succeeded for
+annotated tag `v1.2.3`; artifact checksum/content/build-identity verification
+is recorded in the TUNNEL_CHECKLIST.md v1.2.3 section.
 
 ## Windows client acceptance — round-1 NOT RUN; round-2 PASS
 

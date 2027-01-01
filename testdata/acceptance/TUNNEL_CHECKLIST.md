@@ -232,6 +232,16 @@ loaded upload probes show occasional pre-existing stalls. TUN-12's description
 of per-operation revalidation below is a historical `fb69299` observation and is
 not the current v1.2.3 contract.
 
+Release verification: annotated tag `v1.2.3` points to
+`ad210b043e58f1fb80176b0e599b01d7eeca28af` (PR #21 merge commit); Release
+workflow `53084009707` succeeded and published the GitHub Release. All five
+archives plus `checksums.txt` were downloaded; SHA256 values match both
+`checksums.txt` and the GitHub asset digests. The four tar.gz archives contain
+`jms`, `LICENSE` and `README.md`; the Windows zip contains `jms.exe`, `LICENSE`
+and `README.md`. Binaries report module `v1.2.3`, Go 1.27.5, revision
+`ad210b043e58f1fb80176b0e599b01d7eeca28af`, `vcs.modified=false` and the
+expected GOOS/GOARCH; the macOS arm64 binary prints `jms version 1.2.3`.
+
 Runs TUN-1..TUN-11 were performed on `27f72d4`. Post-review changes landed in
 `fb69299` (daemon self-build verification, live permission-list revalidation,
 status protocol fields, pending-open idle guarding, `--via` help updates and
