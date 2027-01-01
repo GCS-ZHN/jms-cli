@@ -69,9 +69,9 @@ tunnel/stat live 测试。Tunnel 安全回归还包括 `internal/jumpserver/reva
 `internal/tunnel/runtime/daemon_identity_test.go`（daemon 自身编译构建/协议不匹配时拒绝）；
 另有 `internal/jumpserver/handoff_test.go`、runtime/CLI 回归覆盖内存续期凭据交接与脱敏、
 401/明确认证 403 自动续期并重试原 REST 一次、续期失败返回认证错误并记录内部待刷新诊断
-（不进入 status）且不阻塞 SSH link/已有流、下一次复用操作经 `RenewSession` 热替换会话后
-继续且不重建 owner/不丢 forward 映射、`ssh-pipe` 不交互、不重放已开始操作、`status`/`down`
-不触发刷新。
+（不进入 status）且保留 owner/forward 映射、下一次链路重建经 `RenewSession` 热替换会话后
+继续且不重建 owner/不丢 forward 映射；健康链路复用与并发重建失败 singleflight 也有独立
+回归，`ssh-pipe` 不交互、不重放已开始操作、`status`/`down` 不触发刷新。
 
 CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在 `main` 推送、Pull
 Request 和手动触发时运行，矩阵为 `ubuntu-latest` 与 `macos-15-intel`。使用
@@ -157,8 +157,10 @@ setup 后测量，写明未运行项。
   仅 owner-only 本地端点（Unix socket 或当前用户 ACL 命名管道+对端 SID，且无本地 TCP）、
   Windows readiness 是否只传非秘密管道名并校验 PID、状态是否不含 token/cookie、helper 是否只绑定 loopback 且不转发
   任意环境变量/不查 `PATH`、daemon 是否以自身编译构建核对请求的 owner/helper 构建与 RPC
-  协议、每次操作前是否按实时 `permed_accounts`/`permed_protocols` 校验账号/协议且把权限
-  撤销映射为身份变更而非认证过期、`state`/`link` 投影（status 只展示隧道自身状态，不含
+  协议、是否只在建立/重建资产链路时按实时 `permed_accounts`/`permed_protocols` 校验账号/
+  协议且把权限撤销映射为身份变更而非认证过期、健康链路下所有 `--via tunnel` 操作与
+  forward 新连接是否完全不访问 JumpServer API/不创建 token、`state`/`link` 投影（status
+  只展示隧道自身状态，不含
   `auth` 字段）与续期失败后的内部待刷新/恢复语义是否正确（不是 tunnel 过期、不阻塞已有流、
   有 forward listener 时不因 idle 退出）、旧 protocol-2 owner 遗留 `state=auth_expired` 是否
   在展示层归一化为 `state=degraded`、
@@ -166,6 +168,16 @@ setup 后测量，写明未运行项。
   涉及 `stat` 时：窗口/退出码、登录前捕获上界、分页不完整是否报错而非 0、脱敏白名单与未知
   状态是否保留、人类输出是否替换服务端标签控制字符；
 - 是否更新了文档、验收记录、许可证/依赖说明（如适用）；
+- 涉及 tunnel/forward 数据面、链路复用/重建、helper RPC/建连/背压或权限校验位置时，
+  是否按 [AGENTS.md](AGENTS.md) 的“Tunnel/forward 数据面变更强制基准回归”要求在真实
+  JumpServer/KoKo 环境完成对比基准，并把 Markdown 报告与可复现脚本随代码一起提交；
+  原始结果/日志只保存在本地并被 gitignore，不得提交；是否如实记录 NOT RUN，不得用单测、
+  旧报告或 fake 数据声称延迟/吞吐达标；
+- 是否完成公开记录脱敏审计：PR diff/正文、代码、脚本、报告、示例和提交信息中不得出现
+  真实测试账号/资产账号、密码、OTP/token/cookie/私钥、真实主机名/私有 IP、SSH 用户名、
+  密钥路径或真实 config 片段；基准脚本不得内置个人环境默认值；`results/`、`.work/`、
+  原始日志等过程文件必须被 gitignore 且不在 PR 中；误提交必须从分支历史清除，真实凭据
+  泄漏需按安全事件轮换；
 - CI 所需检查是否全部通过，新增工作流是否有最小权限。
 
 ## 7. 版本与发布
@@ -218,8 +230,9 @@ git push origin v1.0.1
   `RenewSession` 热替换，不重建 owner、不丢 forward 映射、不重放已开始操作；helper 私有
   token 不进入状态/日志/错误；本地控制不使用 TCP，helper 只绑定 loopback。
   daemon 不信任父进程传入的构建身份，而以自身编译的 `Version`+`Revision` 核对请求的
-  owner/helper 构建和 RPC 协议；每次操作前用已认证 GET 重新校验实时资产权限，权限撤销按
-  `ErrIdentityChanged` 处理而非认证过期；401/明确认证 403 走自动续期/CLI 刷新路径，
+  owner/helper 构建和 RPC 协议；仅在建立/重建资产链路时用已认证 GET 重新校验实时资产权限，
+  权限撤销按 `ErrIdentityChanged` 处理而非认证过期；健康链路复用与 forward 数据连接不再
+  逐次校验或访问 API；401/明确认证 403 走自动续期/CLI 刷新路径，
   `status`/`down` 不触发刷新。
   真机验收使用用户真实配置时不复制凭据或主机身份到记录；临时 helper 路径/临时 PATH 安装
   只是测试产物，验证前确认不存在、验证后清理；不自动上传 helper 或修改服务端配置。
