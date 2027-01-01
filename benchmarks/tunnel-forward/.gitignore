@@ -1,0 +1,8 @@
+# Local build/download scratch created by README setup steps
+.work/
+__pycache__/
+*.pyc
+.DS_Store
+
+# Local benchmark runs (raw measurements, logs and summaries); never commit
+results/
