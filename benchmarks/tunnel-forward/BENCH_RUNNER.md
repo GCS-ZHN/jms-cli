@@ -138,3 +138,46 @@ python3 scripts/run_bench.py \
 - 完整吞吐/负载/sshping 因上述链路不稳定标记为 **NOT RUN**，保留在
   `results/post-opt-throughput/NOT_RUN.md` 及两个 attempt 日志中；未覆盖基线
   `results/main/`。
+
+## 2027-01-01 完整复测与 runner 加固
+
+首轮优化后基准的吞吐/并行/负载/sshping 为 NOT RUN，本次在同一优化生产代码上完成
+全部阶段，并重复了两次完整 core（结果、失败尝试与清理见
+[REPORT-retest-20270101.md](REPORT-retest-20270101.md)）。`run_bench.py` 为此做了以下
+仅限基准脚本的加固：
+
+- 修复多 PID 清理：远端 PID 改为在 shell 中逐个 `kill`（之前逗号拼接导致 `kill` 无效）；
+  清理命令残留、验证失败或本地端口未关闭都会进入 failures 并传播为非零退出码。
+- 清理命令/验证有界重试；若重试后最终验证通过，不把瞬态重试误报为失败。
+- 健康检查最多重试 3 次（间隔 1 s），吸收单次 Wi-Fi/端点瞬时超时。
+- setup/cleanup 控制面使用独立 ControlMaster（`ControlMaster=auto`、30 s persist），
+  大幅减少短时间大量新建 SSH 连接；可设环境变量
+  `JMS_BENCH_CONTROL_PATH=/tmp/<short>.sock` 复用外部预建 master（runner 不会关闭外部
+  master）。所有数据面（raw/direct/koko/jms）不使用该控制连接。
+- 本地清理核对 bench/iperf/nested 全部端口；修正 sshping summary 的参数标注；
+  本地失败 attempt 与结果按 phase 目录保留。
+
+正式复测按阶段分目录执行，避免一次 setup 失败导致全部重跑；每个阶段都重新创建并清理
+四条路径，使用 `--koko-settle-seconds 5`、同构建 `--jms-bin` 与预上传的
+`--serve-command` helper：
+
+```sh
+COMMON=(--jms-bin <local-jms-1.2.3-dev> --serve-command <asset-helper-same-revision>
+  --ssh-host <asset-ip> --ssh-user <asset-user> --identity-file <key>
+  --asset <asset> --koko-settle-seconds 5)
+python3 scripts/run_bench.py "${COMMON[@]}" --outdir results/retest-20270101/core \
+  --phases connect,latency --rounds 3
+python3 scripts/run_bench.py "${COMMON[@]}" --outdir results/retest-20270101/iperf \
+  --phases iperf --rounds 3 --iperf-seconds 10
+python3 scripts/run_bench.py "${COMMON[@]}" --outdir results/retest-20270101/parallel \
+  --phases parallel --parallel-rounds 1 --parallel-seconds 10
+python3 scripts/run_bench.py "${COMMON[@]}" --outdir results/retest-20270101/load-attempt5 \
+  --phases load --rounds 3 --load-rounds 3
+python3 scripts/run_bench.py "${COMMON[@]}" --outdir results/retest-20270101/sshping-attempt2 \
+  --phases sshping --sshping-reps 3
+```
+
+权威结果目录与分析：`core` + `core-attempt3`（两次 core）、`iperf`、`parallel`、
+`load-attempt5`、`sshping-attempt2`；`recheck-load` 与失败的 `core-attempt2`、`load*`、
+`sshping` 目录保留作环境/调用错误证据。原始结果与日志仅保留在本地被 `.gitignore` 忽略的
+`results/retest-20270101/`，不随提交或发布分发；提交入库的报告与脚本已脱敏。
