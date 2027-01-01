@@ -34,6 +34,15 @@ while owner/helper PIDs stayed unchanged; it did not exercise a forward
 data-plane connection receiving a 401 or the `forward up`/`tunnel up`
 proactive refresh path, so those remain NOT RUN.
 
+Healthy-link reuse (v1.2.3): every accepted forward TCP connection on an
+established link goes directly through the owner's helper TCP RPC with no
+per-connection `RevalidateAsset`, JumpServer API call or new connection token;
+only link establish/rebuild validates the bound asset and creates a token.
+Offline regression covers sequential and concurrent connections with zero
+asset API/token calls and permission changes observed only on link rebuild;
+live benchmark evidence covers the forward TCP data plane (see the v1.2.3
+section below).
+
 Use only authorized assets and dedicated test TCP services. Do not point
 forwarded connections at unrelated production services. Use explicit unique
 local ports and remove the test mappings and owner afterwards.
@@ -141,13 +150,34 @@ Local regression coverage lives in `internal/tunnel/runtime/forward_test.go`,
 `internal/tunnel/rpc/session_tcp.go`, `internal/tunnel/rpc/server_tcp.go`, and
 `internal/cli/forward_test.go`.
 
-## Windows client acceptance — NOT RUN
+## v1.2.3 healthy-link reuse verification (2027-01-01)
+
+v1.2.3 (PR #20, merge `94bffa1`, optimization `2537f69`) makes healthy tunnel
+links pure data plane. No new live FWD row was run for v1.2.3; offline
+regression covers sequential/concurrent forward connections with zero asset
+API/token calls, permission changes observed only on link rebuild, and
+singleflight rebuild failure. Real-environment benchmark evidence is
+[REPORT-post-opt.md](../../benchmarks/tunnel-forward/REPORT-post-opt.md) and
+[REPORT-retest-20270101.md](../../benchmarks/tunnel-forward/REPORT-retest-20270101.md)
+(clean `1.2.3-dev` builds `9d6bcf2`/`e2deedf`, production code identical to
+`2537f69`): new forward TCP connection first-byte p50 12.2/22.2/27.2 ms
+sequential/8/16-way versus 102.7/179.7/276.5 ms on v1.2.2; steady 64 B echo
+p50 6.58 ms versus direct SSH 5.27 ms. Scope: `forward` TCP data plane only;
+the 4-stream parallel run is single-round and loaded upload probes retain
+occasional pre-existing stalls. Final v1.2.3 artifacts were not separately
+benchmarked or live-accepted; FWD-9 and live permission revocation/rebuild
+remain NOT RUN; Windows real-machine was not retested for this optimization.
+Raw results are local and ignored.
+
+## Windows client acceptance — round-1 NOT RUN; round-2 PASS
 
 The Windows amd64 client uses the same owner-held TCP listeners, helper TCP RPC
 `tcp` operation, explicit TCP half-close and local control protocol as
 Linux/macOS; only the local control transport differs (named pipe + peer SID
 verification). These rows require a real Windows host and matching Linux/macOS
-asset helper; they have not been run on a Windows machine at this revision.
+asset helper; they were not run at the original `1.2.0-dev2` acceptance
+revision. The round-2 real-machine result at `0f906b48` (all nine rows PASS,
+with scope exclusions) is recorded at the end of this section.
 
 - [ ] **WIN-FWD-1 build and command surface**: `jms forward --help` and
   `up/status/down` flags match the documented contract.

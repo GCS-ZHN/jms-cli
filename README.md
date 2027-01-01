@@ -40,17 +40,23 @@ JumpServer service or a general-purpose daemon.
 > stays within about 1.3 ms of direct SSH at p50. See the
 > [optimized benchmark report](benchmarks/tunnel-forward/REPORT-post-opt.md)
 > and the [full retest report](benchmarks/tunnel-forward/REPORT-retest-20270101.md).
-> Live performance benchmarking covers the `forward` TCP data plane; the other
-> `--via tunnel` commands share the same fast path and are covered by offline
-> regression tests. The fix ships in the Linux/macOS archives and the Windows
-> amd64 client zip (shared Go code; no Windows-specific product files changed).
+> Live performance benchmarking covers only the `forward` TCP data plane, was
+> measured on clean `1.2.3-dev` builds (revisions `9d6bcf2` and `e2deedf`,
+> whose production code is identical to the merged `2537f69` commit) rather
+> than on the final release binaries, and includes a single-round 4-stream
+> parallel reference; loaded upload probes still show occasional pre-existing
+> stalls. The other `--via tunnel` commands share the same fast path and are
+> covered by offline regression tests; raw benchmark results are local-only.
+> Windows real-machine acceptance was not re-run for this optimization. The
+> fix ships in the Linux/macOS archives and the Windows amd64 client zip
+> (shared Go code; no Windows-specific product files changed).
 > Go **v1.2.2** was the previous bugfix release for tunnel helper lookup: bare
 > helper names (the default `jms`) are resolved with an explicit common PATH
 > prefix (`$HOME/.local/bin`, `$HOME/bin`, `/usr/local/bin`,
 > `/opt/homebrew/bin`, `/usr/bin`, `/bin`, `/usr/local/sbin`, `/usr/sbin`,
 > `/sbin`) plus the inherited PATH, so `jms tunnel up` no longer depends on the
 > asset shell profile adding `$HOME/.local/bin` for non-interactive shells. Go
-> **v1.2.1** was the previous bugfix release for tunnel Web-session expiry: the
+> **v1.2.1** was an earlier bugfix release for tunnel Web-session expiry: the
 > local tunnel owner now renews a
 > rejected API session with the in-memory refresh credentials handed over at
 > owner creation, and if automatic renewal is impossible the next
@@ -1538,9 +1544,10 @@ or silence them. See the package documentation
   not expanded). `jms` does not upload helpers or change the server. Auto-start
   was live-tested only with the helper named `jms`.
 - **Tunnel acceptance scope**: initial runs (TUN-1..TUN-11) used `27f72d4`;
-  TUN-12 re-ran the flow on `fb69299`, including live permission-list
-  revalidation; `93a46dc` adds only the helper ready-ordering fix, verified by
-  stress/race tests. Later `1.1.0-dev` runs covered cumulative operation
+  TUN-12 re-ran the flow on `fb69299`, including the live per-operation
+  permission-list revalidation that was current at that revision (v1.2.3 later
+  restricted validation to link establish/rebuild); `93a46dc` adds only the
+  helper ready-ordering fix, verified by stress/race tests. Later `1.1.0-dev` runs covered cumulative operation
   counters on `2f03fb3` (TUN-13) and host-only `ssh-pipe` default-alias
   handling on `818e1a6` (TUN-14). See
   [TUNNEL_CHECKLIST.md](testdata/acceptance/TUNNEL_CHECKLIST.md) for the
@@ -1556,7 +1563,11 @@ or silence them. See the package documentation
   permission revocation**, natural 30-minute idle expiry, or `down --all`
   with live Python owners. Local tests cover those code paths but are
   regression only; see
-  [TUNNEL_CHECKLIST.md](testdata/acceptance/TUNNEL_CHECKLIST.md).
+  [TUNNEL_CHECKLIST.md](testdata/acceptance/TUNNEL_CHECKLIST.md). v1.2.3
+  healthy-link reuse is covered by offline regression and the real
+  `forward`-only benchmark; no new live TUN functional row was recorded for
+  v1.2.3, Windows real-machine acceptance was not re-run for this
+  optimization, and live permission revocation/rebuild remains NOT RUN.
 - **Tunnel SFTP**: the helper runs the asset's trusted system `sftp-server`
   (fixed absolute candidates) or the absolute `--sftp-server` override and
   bridges raw SFTP bytes; there is no `PATH` lookup. Filesystem permissions

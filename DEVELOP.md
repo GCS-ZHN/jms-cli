@@ -600,7 +600,9 @@ CI（GitHub Actions）不配置任何服务器凭据，`CI=1` 让真实钥匙串
   本文件、README 与 TUNNEL 验收记录为准。
 - Go 主线以 **v1.0.0** 作为首个正式发布版本；**v1.1.0** 新增 `tunnel`/`serve`/
   `--via tunnel`/`stat`、Web 登录状态缓存与 `skills/jms`，并移除本地 MCP server；
-  **v1.2.0** 新增 `forward`、交互 `login` 本地 trzsz 与 Windows amd64 客户端；
+  **v1.1.1** 增加 tunnel stdin credit 背压与 `--stdin-window`；**v1.2.0** 新增
+  `forward`、交互 `login` 本地 trzsz 与 Windows amd64 客户端；**v1.2.1** 修复 tunnel
+  会话续期/热替换；**v1.2.2** 修复 helper 常见 `PATH` 查找；
   **v1.2.3** 为当前正式发布版本，修复健康 tunnel/forward 链路复用时的每连接权限校验开销。
   GitHub Release 由 `release.yml` 从 `main` 上的 annotated tag 构建；许可证随源码与归档
   保留为 MITNC-1.0。发布与真机验收结果记录在 GitHub Releases 与

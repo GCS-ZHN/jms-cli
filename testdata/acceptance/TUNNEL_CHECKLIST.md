@@ -204,6 +204,34 @@ FORWARD_CHECKLIST.md PARTIAL/NOT RUN rows and the Windows
 WINDOWS_CHECKLIST.md/FORWARD_CHECKLIST.md/TRZSZ_CHECKLIST.md results remain as
 recorded. This release verification is not a substitute for live acceptance.
 
+### v1.2.3 release verification (2027-01-01)
+
+v1.2.3 is the tunnel/forward healthy-link reuse bugfix release (PR #20,
+merge `94bffa1`; optimization commit `2537f69`). Healthy links are now pure
+data plane: `exec`/`login`/`sftp`/`ssh-pipe --via tunnel` opens and accepted
+`forward` TCP connections reuse the established SSH/helper link with no
+`RevalidateAsset`, JumpServer API call or new connection token; only link
+establish/rebuild validates and creates a token. Concurrent rebuilds share one
+validation/rebuild attempt. No new live TUN functional row was added for
+v1.2.3: the behavior is covered by offline regression tests (`exec`/`pty`/
+`sftp`/`stdio` and sequential/concurrent forward connections; zero API/token/
+login on healthy links, permission changes observed only on rebuild, and
+singleflight rebuild failure). Real-environment evidence is the benchmark pair
+[REPORT-post-opt.md](../../benchmarks/tunnel-forward/REPORT-post-opt.md) and
+[REPORT-retest-20270101.md](../../benchmarks/tunnel-forward/REPORT-retest-20270101.md):
+measured on clean `1.2.3-dev` builds at revisions `9d6bcf2` and `e2deedf`,
+whose production code is identical to `2537f69`; live coverage is the
+`forward` TCP data plane only. Raw result files are local and ignored. The
+final v1.2.3 release artifact was not separately benchmarked or live-accepted.
+Still NOT RUN: live permission revocation/rebuild, forward data-plane 401
+renewal (FWD-9), Windows real-machine retest of this optimization, and
+per-command live performance benchmarks for `exec`, `login`, `sftp` and
+`ssh-pipe --via tunnel` (they share the fast path and are covered by offline
+regression). The 4-stream parallel benchmark is a single-round reference;
+loaded upload probes show occasional pre-existing stalls. TUN-12's description
+of per-operation revalidation below is a historical `fb69299` observation and is
+not the current v1.2.3 contract.
+
 Runs TUN-1..TUN-11 were performed on `27f72d4`. Post-review changes landed in
 `fb69299` (daemon self-build verification, live permission-list revalidation,
 status protocol fields, pending-open idle guarding, `--via` help updates and
@@ -346,13 +374,15 @@ reviewed `fb69299`.
   earlier rows are historical observations). TUN-16 observed the current
   contract live: local `protocol_version=2`, helper RPC `3`, and no `auth`
   field in tunnel status JSON/human output.
-- **Self-build and live permission checks:** TUN-12 exercised the new
-  permission-list revalidation on every reused operation against the real
-  JumpServer (current permission lists granted the bound account/protocol).
-  The daemon self-build mismatch and revoked-permission rejection paths are
-  covered by local tests (`daemon_identity_test.go`,
-  `revalidate_test.go`, `runtime_unit_test.go`); see NOT RUN for what was not
-  exercised live.
+- **Self-build and live permission checks:** at revision `fb69299`, TUN-12
+  exercised the then-current permission-list revalidation on every reused
+  operation against the real JumpServer (the permission lists at that time
+  granted the bound account/protocol). Since v1.2.3 that per-operation behavior
+  is replaced: healthy-link reuse performs no revalidation, API call or token
+  creation; validation happens only on link establish/rebuild. The daemon
+  self-build mismatch and revoked-permission rejection paths are covered by
+  local tests (`daemon_identity_test.go`, `revalidate_test.go`,
+  `runtime_unit_test.go`); see NOT RUN for what was not exercised live.
 
 ## NOT RUN / limitations
 
@@ -379,7 +409,8 @@ not be claimed as live-accepted:
 - **Live revoked asset permission** (account/protocol removed from
   `permed_accounts`/`permed_protocols` after owner creation -> `ErrIdentityChanged`,
   not auth expiry); TUN-12 verified live permission lists while valid, and
-  local tests cover rejection.
+  local tests cover rejection. v1.2.3 observes revocation only on link rebuild;
+  no live revocation-plus-rebuild test was run.
 - **Swapped daemon binary** failing its own-build identity check against a real
   parent/asset; the rejection path is covered by
   `internal/tunnel/runtime/daemon_identity_test.go` (no API/socket touched),
@@ -396,7 +427,8 @@ not be claimed as live-accepted:
   and auto-start were not re-run on `fb69299`/`93a46dc`; their `27f72d4`
   evidence (TUN-4, TUN-5, TUN-7, TUN-8, TUN-9) remains valid for that revision,
   while TUN-12 covers `fb69299` readiness, reused exec/SFTP/stat/down and live
-  permission-list revalidation.
+  permission-list revalidation (historical `fb69299` behavior; see the v1.2.3
+  note above).
 - Multi-page/window `stat` snapshots on real audit data with many pages,
   real incomplete-pagination error paths, and unknown-status records; local
   `internal/stat` tests cover these. Both live `stat` runs read complete pages
