@@ -825,8 +825,10 @@ func TestStatHelpAndRootRegistration(t *testing.T) {
 		h := newHarness(t)
 		code := h.run("--help")
 		h.requireExit(code, 0)
-		requireContains(t, "root help", h.out(), "stat [server]")
-		requireContains(t, "root help", h.out(), "snapshot this account's audits")
+		// Root help now relies on Cobra's Available Commands block, so the
+		// command is listed by name and Short description.
+		requireContains(t, "root help", h.out(), "stat")
+		requireContains(t, "root help", h.out(), "Take one snapshot of this account's JumpServer audits")
 		if h.loginCalls != 0 {
 			t.Errorf("root help performed a login: %d", h.loginCalls)
 		}

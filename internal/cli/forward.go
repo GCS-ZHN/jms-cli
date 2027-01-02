@@ -33,7 +33,8 @@ func newForwardCommand(deps Deps, rootOpts *rootOptions) *cobra.Command {
 	group := &cobra.Command{
 		Use:   "forward",
 		Short: "Forward local TCP ports through a reusable tunnel to asset services",
-		Long: `Manage persistent local TCP listeners owned by an existing tunnel.
+		Long: `Manage persistent local TCP listeners owned by a per-target tunnel owner
+(` + "`forward up`" + ` starts one when needed).
 
 A mapping ` + "`[bind:]local_port:target_host:target_port`" + ` connects a local
 TCP port to a service reachable from the tunnel's asset. target_host is
@@ -48,6 +49,15 @@ owner's listeners.
 A healthy tunnel forwards every accepted connection over its established
 helper link without rechecking JumpServer permissions. The bound asset is
 validated only when the tunnel link is established or rebuilt.`,
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) > 0 {
+				return usagef("unknown forward subcommand %q", args[0])
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return cmd.Help()
+		},
 	}
 	group.AddCommand(
 		newForwardUpCommand(deps, rootOpts),
@@ -64,6 +74,10 @@ func newForwardUpCommand(deps Deps, rootOpts *rootOptions) *cobra.Command {
 		Short: "Add local port listeners to a tunnel owner",
 		Args:  exactlyOneTunnelTarget("forward up"),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if opts.maxConnections < 1 || opts.maxConnections > runtime.MaxForwardMaxConnections {
+				return usagef("invalid --max-connections %d: must be between 1 and %d",
+					opts.maxConnections, runtime.MaxForwardMaxConnections)
+			}
 			if len(opts.locals) == 0 {
 				return usagef("forward up requires at least one -L mapping")
 			}
@@ -120,7 +134,7 @@ func newForwardUpCommand(deps Deps, rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().BoolVar(&opts.foreground, "foreground", false,
 		"remove these mappings and close their connections when this command exits")
 	cmd.Flags().IntVar(&opts.maxConnections, "max-connections", runtime.DefaultForwardMaxConnections,
-		"maximum concurrent connections accepted by each mapping")
+		fmt.Sprintf("maximum concurrent connections accepted by each mapping (1-%d)", runtime.MaxForwardMaxConnections))
 	return cmd
 }
 
@@ -133,7 +147,7 @@ func newForwardStatusCommand(deps Deps, rootOpts *rootOptions) *cobra.Command {
 
 This is a local query. It does not log in, create an asset session or change a
 listener. Non-loopback listeners are marked because they are reachable without
-the owner's Unix-socket access control.
+the owner-only local control endpoint.
 
 Live load, payload rates and connection-open latency are sampled by the owner.
 Open latency includes link rebuild and target TCP setup, but not application
@@ -142,6 +156,11 @@ at most 60 seconds. This query reads only the current in-memory snapshot and
 does not itself probe or contact the asset.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				if err := rejectSelectorsWithoutTarget("forward status", cmd); err != nil {
+					return err
+				}
+			}
 			owners, err := forwardOwners(cmd.Context(), deps, rootOpts.configPath, args, opts.account, opts.protocol, false)
 			if err != nil {
 				return err
@@ -191,8 +210,8 @@ does not itself probe or contact the asset.`,
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&opts.account, "account", "", "account alias used to choose an ambiguous tunnel")
-	cmd.Flags().StringVar(&opts.protocol, "protocol", "", "protocol used to choose an ambiguous tunnel")
+	cmd.Flags().StringVar(&opts.account, "account", "", "account alias used to choose an ambiguous tunnel (requires a target)")
+	cmd.Flags().StringVar(&opts.protocol, "protocol", "", "protocol used to choose an ambiguous tunnel (requires a target)")
 	cmd.Flags().BoolVar(&opts.jsonOut, "json", false, "emit status as JSON")
 	return cmd
 }
@@ -200,15 +219,35 @@ does not itself probe or contact the asset.`,
 func newForwardDownCommand(deps Deps, rootOpts *rootOptions) *cobra.Command {
 	opts := &forwardOptions{}
 	cmd := &cobra.Command{
-		Use:   "down [--local local_address:port] TARGET",
-		Short: "Remove forwarding mappings and close their listeners",
-		Long: `Remove one mapping with --local, every mapping on a target, or every
-forwarding mapping on all compatible owners with --all.
+		Use:   "down [--local ADDR:PORT] TARGET | --all",
+		Short: "Remove forwarding mappings (one, a target's, or all)",
+		Long: `Remove forwarding mappings from persistent tunnel owners. One of three modes
+is selected:
+
+  --local ADDR:PORT TARGET   remove one mapping; other mappings stay
+  TARGET                     remove every mapping on that target's owner
+  --all                      remove every mapping on every compatible owner
+
+TARGET is required with --local and is rejected with --all. A bare TARGET
+without --local removes every mapping on that target's owner; this closes the
+listeners and active connections of all of them. Use --local to remove only
+one mapping.
 
 This does not stop the tunnel owner. The owner returns to its normal idle
-timeout after its last mapping is removed. Exact local addresses and ports
-shown by ` + "`forward status`" + ` are used for selection.`,
-		Args: cobra.MaximumNArgs(1),
+timeout after its last mapping is removed. --local selects by the exact local
+address and port shown by "jms forward status" after bind normalization (not
+the original -L mapping spelling).
+
+--account and --protocol only disambiguate tunnel owners for TARGET and
+cannot be combined with --all. With --all, if any live owner is incompatible,
+the command fails and removes no mappings at all.
+
+Examples:
+  jms forward down --local 127.0.0.1:8080 web-01@prod
+  jms forward down web-01@prod
+  jms forward down --all`,
+		Args:                  cobra.MaximumNArgs(1),
+		DisableFlagsInUseLine: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if opts.all && len(args) > 0 {
 				return usagef("forward down accepts either a target or --all, not both")
@@ -216,11 +255,19 @@ shown by ` + "`forward status`" + ` are used for selection.`,
 			if opts.all && opts.localSelector != "" {
 				return usagef("--local cannot be combined with --all")
 			}
-			if !opts.all && len(args) == 0 {
-				return usagef("forward down requires a target or --all")
+			if opts.all {
+				if err := rejectSelectorsWithAll("forward down", cmd); err != nil {
+					return err
+				}
 			}
-			if opts.localSelector != "" && len(args) == 0 {
-				return usagef("--local requires a target")
+			if !opts.all && len(args) == 0 {
+				if opts.localSelector != "" {
+					return usagef("forward down: --local requires a target")
+				}
+				if err := rejectSelectorsWithoutTarget("forward down", cmd); err != nil {
+					return err
+				}
+				return usagef("forward down requires a target or --all")
 			}
 			selector := ""
 			if opts.localSelector != "" {
@@ -261,10 +308,14 @@ shown by ` + "`forward status`" + ` are used for selection.`,
 			return err
 		},
 	}
-	cmd.Flags().BoolVar(&opts.all, "all", false, "remove every forwarding mapping on all compatible owners")
-	cmd.Flags().StringVar(&opts.localSelector, "local", "", "effective local address:port to remove (requires a target)")
-	cmd.Flags().StringVar(&opts.account, "account", "", "account alias used to choose an ambiguous tunnel")
-	cmd.Flags().StringVar(&opts.protocol, "protocol", "", "protocol used to choose an ambiguous tunnel")
+	cmd.Flags().BoolVar(&opts.all, "all", false,
+		"remove every mapping on all compatible owners; fails if any owner is incompatible")
+	cmd.Flags().StringVar(&opts.localSelector, "local", "",
+		"remove one mapping by effective local address:port from 'forward status' (requires a target)")
+	cmd.Flags().StringVar(&opts.account, "account", "",
+		"account alias used to choose an ambiguous tunnel (requires a target; cannot be combined with --all)")
+	cmd.Flags().StringVar(&opts.protocol, "protocol", "",
+		"protocol used to choose an ambiguous tunnel (requires a target; cannot be combined with --all)")
 	return cmd
 }
 
