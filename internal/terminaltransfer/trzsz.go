@@ -30,9 +30,9 @@ type Options struct {
 //
 // The returned Remote remains owned by console.Relay: raw mode, resize
 // forwarding, Ctrl+] and terminal restoration stay there. While a transfer is
-// active, SuppressExitByte protects binary protocol input from being mistaken
-// for Ctrl+]. Ctrl+C cancels the transfer; Ctrl+] exits once it is no longer
-// active.
+// active, SuppressExitByte makes console.Relay remember a Ctrl+] request and
+// disconnect as soon as the transfer ends. Ctrl+C remains available to cancel
+// the transfer.
 func Trzsz(remote console.Remote, opts Options) (console.Remote, error) {
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
@@ -148,9 +148,9 @@ func (r *trzszRemote) Resize(cols, rows int) error {
 	return r.base.Resize(cols, rows)
 }
 
-// SuppressExitByte reports whether protocol data is currently flowing. It is
-// deliberately conservative: a transfer remains guarded until the filter
-// reports completion or cancellation.
+// SuppressExitByte reports whether an exit request must be deferred until the
+// filter reports completion or cancellation. It is deliberately conservative:
+// a transfer remains guarded until it is completely finished.
 func (r *trzszRemote) SuppressExitByte() bool {
 	return r.transferring.Load() || r.filter.IsTransferringFiles()
 }

@@ -86,6 +86,7 @@ func Relay(ctx context.Context, remote Remote, opts Options) error {
 	resize()
 
 	buf := make([]byte, 4096)
+	pendingExit := false
 	for {
 		select {
 		case copyErr := <-copyDone:
@@ -102,6 +103,10 @@ func Relay(ctx context.Context, remote Remote, opts Options) error {
 			resize()
 			continue
 		default:
+		}
+
+		if pendingExit && !suppressExitByte(remote) {
+			return nil
 		}
 
 		pollFDs := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
@@ -132,11 +137,15 @@ func Relay(ctx context.Context, remote Remote, opts Options) error {
 			}
 			data := buf[:read]
 			suppressExit := suppressExitByte(remote)
-			if idx := bytes.IndexByte(data, opts.ExitByte); idx >= 0 && !suppressExit {
+			if idx := bytes.IndexByte(data, opts.ExitByte); idx >= 0 {
 				if idx > 0 {
 					if _, err := remote.Write(data[:idx]); err != nil {
 						return fmt.Errorf("console: send input: %w", err)
 					}
+				}
+				if suppressExit {
+					pendingExit = true
+					continue
 				}
 				return nil
 			}

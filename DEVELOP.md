@@ -86,7 +86,7 @@ registration (edges omitted).
 | `internal/config/`, `internal/authcache/` | Platform paths, YAML v1/v2, `0600` atomic writes, AES-256-GCM, OS keyring, v1→v2 and credential migration; Web-login cache with random local key, cross-process locks and clear generations |
 | `internal/jumpserver/` | REST retry, dual login, MFA/TOTP, assets, account/protocol selection, tokens, redaction; `handoff.go` (memory session + refresh credentials), `audit.go` (read-only pagination), `assets.go` (`RevalidateAsset`) |
 | `internal/transport/`, `internal/transport/{ssh,ws}/` | Terminal contracts, registry, `auto`; KoKo SSH exec/PTY/keepalive/`Dial`; WebSocket handshake, markers, merged output, PING |
-| `internal/console/`, `internal/terminaltransfer/` | Shared raw mode, `Ctrl+]` (paused during trzsz), resize, relay, restore on every exit; Unix poll/SIGWINCH and Windows console handles/VT flags/DECCKM; trzsz-go filter in the existing PTY |
+| `internal/console/`, `internal/terminaltransfer/` | Shared raw mode, deferred `Ctrl+]` while a trzsz transfer is active, resize, relay, restore on every exit; Unix poll/SIGWINCH and Windows console handles/VT flags/DECCKM; trzsz-go filter in the existing PTY |
 | `internal/transfer/`, `internal/bridge/` | SFTP direct/relay engine (workers, chunking, MD5 verify/retry, split-files, chroot, cancellation) and ssh-pipe byte-transparent stdio bridge; process/SFTP seams for tunnel reuse |
 | `internal/buildinfo/`, `internal/stat/` | Build identity `Version`+`Revision` with strict comparison; `stat` window validation, complete-pagination proof, whitelist redaction, summary/JSON |
 | `internal/tunnel/rpc/` | Bounded versioned frame RPC (`exec`/`pty`/`stdio`/`sftp`/`tcp`), process-group cleanup, PTY env allowlist, stdin credit backpressure |
@@ -105,9 +105,10 @@ registration (edges omitted).
   contract is the `Terminal`/`InteractiveTerminal` interfaces.
 - `internal/console` owns raw mode, `Ctrl+]`, resize, output relay and restore. `login` exits 0 on
   success/shell close/`Ctrl+]`, 1 on runtime errors, 2 on usage errors. Interactive SSH/tunnel login
-  enables trzsz by default; `ExitByteGuard` pauses `Ctrl+]` scanning so byte `0x1d` is not an exit.
-  `--no-trzsz` disables it, `--download-path` skips the chooser; WS and ZMODEM are unsupported; Linux
-  needs `zenity`.
+  enables trzsz by default; while a transfer is active, `ExitByteGuard` consumes `Ctrl+]`, records the
+  exit request and disconnects after the transfer finishes. `Ctrl+C` remains available to cancel the
+  transfer. `--no-trzsz` disables it, `--download-path` skips the chooser; WS and ZMODEM are unsupported;
+  Linux needs `zenity`.
 - Windows interactive login needs a real console for stdin/stdout and rejects redirected I/O; `Ctrl+C` is
   a remote byte and `Ctrl+Break` only cancels locally.
 

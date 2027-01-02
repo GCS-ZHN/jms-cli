@@ -313,6 +313,7 @@ func Relay(ctx context.Context, remote Remote, opts Options) error {
 	translator := keyTranslator{}
 	records := make([]consoleInputRecord, maxConsoleInputRecords)
 	pending := make([]byte, 0, 256)
+	pendingExit := false
 	for {
 		select {
 		case copyErr := <-copyDone:
@@ -326,6 +327,10 @@ func Relay(ctx context.Context, remote Remote, opts Options) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		default:
+		}
+
+		if pendingExit && !suppressExitByte(remote) {
+			return nil
 		}
 
 		// Waiting on the console input handle with the same bounded interval as
@@ -361,14 +366,14 @@ func Relay(ctx context.Context, remote Remote, opts Options) error {
 					ControlKeyState: record.KeyEvent.ControlKeyState,
 				}
 				pending = translator.appendKey(pending, key, modeTracker.current())
-				// A terminal file-transfer Remote can carry arbitrary bytes.
-				// While its filter reports an active transfer, the exit byte is
-				// protocol data, not a local disconnect request.
-				if !suppressExitByte(remote) {
-					if prefix, exit := splitAtExitByte(pending, opts.ExitByte); exit {
-						pending = prefix
+				if prefix, exit := splitAtExitByte(pending, opts.ExitByte); exit {
+					pending = prefix
+					if suppressExitByte(remote) {
+						pendingExit = true
+					} else {
 						exited = true
 					}
+					break
 				}
 			case windows.WINDOW_BUFFER_SIZE_EVENT:
 				// The event only signals that the window changed; the visible

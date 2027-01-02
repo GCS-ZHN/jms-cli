@@ -11,11 +11,13 @@ created temporary directories and removed after the run.
 | TRZ-3 | Download without `--download-path` calls the local chooser callback and completes when the callback returns a directory | PASS, with a test-only chooser substitute |
 | TRZ-4 | Remote `trz` upload invokes the local chooser callback, uploads a 1 MiB random binary file, remote SHA-256 matches, and `Ctrl+]` exits 0 | PASS, with a test-only chooser substitute |
 | TRZ-5 | Real macOS native chooser in iTerm2 saves a `tsz` download to the selected folder and selects a local file for `trz` upload; both downloaded and uploaded files match their source SHA-256 | PASS |
-| TRZ-6 | `--via tunnel` transfer | NOT RUN |
-| TRZ-7 | Nested SSH, container, and tmux targets | NOT RUN |
+| TRZ-6 | `--via tunnel` download with `--download-path` and upload through a test chooser substitute; hashes match | PASS |
+| TRZ-7 | Nested SSH (localhost), Docker container, and isolated tmux sessions: `tsz` download with `--download-path` and `trz` upload through a test chooser substitute; hashes match | PASS |
 | TRZ-8 | WebSocket login | Unsupported by design; WebSocket input is converted to UTF-8 |
 | TRZ-9 | ZMODEM `rz`/`sz` | Not implemented |
 | TRZ-10 | Local confirmation of remote-requested overwrite | NOT IMPLEMENTED in this version; upstream overwrite semantics apply |
+| TRZ-11 | Press Ctrl+] during an active 32 MiB download: transfer completes with matching SHA-256, then the session exits 0 without a second keypress | PASS |
+| TRZ-12 | Linux native desktop chooser (including no-`zenity` failure path) | NOT RUN — no Linux desktop available |
 
 The remote test binaries were built from trzsz-go v1.2.2 for Linux amd64.
 The chooser substitutes were executables visible only to the test process;
@@ -45,9 +47,9 @@ and a matching Linux/macOS asset helper for tunnel login:
   folder is chosen; cancel is handled cleanly.
 - [ ] **WIN-TRZ-4 native Windows file chooser**: remote `trz` opens the Windows
   file picker, uploads the selected local file, and remote SHA-256 matches.
-- [ ] **WIN-TRZ-5 exit-byte guard**: while a transfer is active, byte `0x1d`
-  in protocol data does not disconnect the session; after completion `Ctrl+]`
-  exits 0 and restores console modes.
+- [ ] **WIN-TRZ-5 exit-byte guard**: `Ctrl+]` pressed during an active transfer
+  is consumed and remembered; the session exits 0 after the transfer finishes
+  and restores console modes. `Ctrl+C` remains forwarded to cancel.
 - [ ] **WIN-TRZ-6 routes**: SSH login and `--via tunnel` login both work;
   WebSocket login continues without trzsz and reports it.
 - [ ] **WIN-TRZ-7 terminal restore and cancellation**: `Ctrl+C` cancels an
