@@ -87,8 +87,8 @@ jobs:
             exit 0
           fi
           if [ "$status" != 200 ]; then
-            echo "could not check latest release manifest (HTTP $status)" >&2
-            exit 1
+            echo "::notice::could not check latest release manifest (HTTP $status); skipping installer smoke test"
+            exit 0
           fi
           sh scripts/install.sh
           bin="$HOME/.local/bin"
@@ -113,8 +113,8 @@ jobs:
             exit 0
           fi
           if [ "$status" != 200 ]; then
-            echo "could not check latest release manifest (HTTP $status)" >&2
-            exit 1
+            echo "::notice::could not check latest release manifest (HTTP $status); skipping root installer smoke test"
+            exit 0
           fi
           sudo sh scripts/install.sh
           bin=/usr/local/bin
@@ -176,7 +176,12 @@ jobs:
               Write-Host '::notice::latest release has no signed manifest yet; skipping installer smoke test'
               exit 0
             }
-            throw
+            if ($null -eq $status) {
+              Write-Host '::notice::could not check latest release manifest (network error); skipping installer smoke test'
+            } else {
+              Write-Host "::notice::could not check latest release manifest (HTTP $status); skipping installer smoke test"
+            }
+            exit 0
           }
           foreach ($shell in @('powershell', 'pwsh')) {
             Write-Host "Running scripts/install.ps1 with $shell"
