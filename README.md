@@ -22,8 +22,8 @@ asset; neither is a JumpServer service or a general-purpose daemon.
   are unsupported. Interactive login requires a real terminal (Unix TTY or a
   VT-capable Windows console).
 - `jms-cli` is the project name; `jms` is the binary, config name and Go
-  package name. The curl installer also exposes `jumpserver` as a symlink to
-  `jms`.
+  package name. The installers also expose `jumpserver` (`jumpserver.exe` on
+  Windows) as an alias for `jms`.
 - **Current release: Go v1.2.3** — a tunnel/forward bugfix release. A healthy
   tunnel link is a pure data plane: `--via tunnel` operations and new
   `forward` TCP connections reuse the established link without per-operation
@@ -69,13 +69,29 @@ curl -fsSL https://raw.githubusercontent.com/GCS-ZHN/jms-cli/main/scripts/instal
 A non-root install goes to `~/.local/bin` without `sudo`. The installer never
 edits shell configuration; it prints the `PATH` line to add if needed.
 
-### Windows (amd64)
+### PowerShell installer (Windows)
+
+Install the latest GitHub Release on Windows amd64. The script verifies the
+archive against the release's `checksums.txt`, installs `jms.exe`, and creates
+`jumpserver.exe` as a copy of it. Run it in Windows PowerShell 5.1+ or
+PowerShell 7+:
+
+```powershell
+irm https://raw.githubusercontent.com/GCS-ZHN/jms-cli/main/scripts/install.ps1 | iex
+```
+
+An elevated PowerShell installs into `%ProgramFiles%\jms`; otherwise the
+installer uses `%LOCALAPPDATA%\Programs\jms` without elevation. The installer
+never edits `PATH`: if the install directory is missing from it, the script
+prints the command to add it. The Windows build is a client only: a matching
+`jms serve` helper must run on a Linux or macOS asset.
+
+### Windows (amd64) manual install
 
 Download `jms-cli_<version>_windows_amd64.zip` from
 [GitHub Releases](https://github.com/GCS-ZHN/jms-cli/releases), verify it
-against `checksums.txt`, extract `jms.exe`, and put it on `PATH`. The Windows
-build is a client only: a matching `jms serve` helper must run on a Linux or
-macOS asset.
+against `checksums.txt`, extract `jms.exe`, and put it on `PATH`. Copy
+`jms.exe` to `jumpserver.exe` in the same directory to add the alias.
 
 ### GitHub Releases
 

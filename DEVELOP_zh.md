@@ -347,14 +347,28 @@ SKIP 永远不等于 PASS：缺凭据、无钥匙串或无桌面会话记为 BLO
   zip 与 `checksums.txt`；不接 PyPI/Homebrew/Scoop/WinGet/npm。已发布 tag 不可移动或复用；缺陷
   修复发新补丁版本。**未经维护者明确授权，绝不 tag、push 或发布。** Python `v0.1.0`/`v0.2.0`
   仅为历史标签。
+- **安装脚本。** `scripts/install.sh`（Linux/macOS）与 `scripts/install.ps1`（Windows amd64，
+  PowerShell 5.1+）会先用 `checksums.txt` 校验，再安装最新 GitHub Release。二者都不修改
+  `PATH` 或 shell 配置；安装目录不在 `PATH` 中时打印需要添加的内容。Unix 脚本创建
+  `jumpserver` 软链；Windows 脚本安装 `jms.exe`，并复制出 `jumpserver.exe`；提权时安装到
+  `%ProgramFiles%\jms`，否则安装到 `%LOCALAPPDATA%\Programs\jms`。CI 在 Ubuntu 与 macOS 上
+  分别以非 root（`~/.local/bin`）和 `sudo`（`/usr/local/bin`）真实运行 `install.sh`，并在
+  Windows 上以 Windows PowerShell 5.1 与 PowerShell 7 针对最新已发布 Release 真实运行
+  `install.ps1`；每个测试都会执行安装后的 `jms`/`jumpserver`（`--version`/`--help`）并检查别名。
+  稳定 tag 发布后，`release.yml` 会重复两类安装测试（`install.sh` 在
+  `ubuntu-latest`/`macos-15-intel` 上以非 root 与 root 运行，`install.ps1` 用于
+  `windows-latest`）并要求安装版本与 tag 一致；pre-release tag 跳过这些任务，因为
+  `/releases/latest` 只返回稳定版。安装脚本行为与 README 安装说明必须保持同步。
 - **CI。** `.github/workflows/ci.yml` 在 `main` push、Pull Request 与 `workflow_dispatch` 上
   运行（`contents: read`，按 ref 取消旧运行）。`test` 矩阵：`ubuntu-latest` + `macos-15-intel`
   （Intel 避免 arm64 runner 短缺；发布仍构建两者），20 分钟超时：`gofmt`、`go mod tidy` +
   `git diff --exit-code -- go.mod go.sum`、`go vet`、`CI=1 go test -race ./...`、构建、
-  `--version`/`--help` 冒烟。`windows-latest`（20 分钟，`CGO_ENABLED=0`，`CI=1`）：vet、
-  `go test ./...`、构建 `bin/jms.exe`、冒烟。CI 不配置服务器凭据、真实配置或钥匙串访问；钥匙串
-  测试先跳过，`e2e` 惰性。真实 JumpServer/PTY/rsync/tunnel/forward/Windows 真机验收仍需手动，
-  记录在 `testdata/acceptance/`。
+  `--version`/`--help` 冒烟，以及上述真实 `install.sh` 测试（非 root 与 root）。
+  `windows-latest`（20 分钟，`CGO_ENABLED=0`，`CI=1`）：vet、`go test ./...`、构建
+  `bin/jms.exe`、冒烟，以及上述真实 PowerShell 安装脚本测试。CI 不配置服务器凭据、真实配置或
+  钥匙串访问；钥匙串测试先跳过，`e2e` 惰性。真实
+  JumpServer/PTY/rsync/tunnel/forward/Windows 真机验收仍需手动，记录在
+  `testdata/acceptance/`。
 - **GoReleaser。** `.goreleaser.yaml` v2：`CGO_ENABLED=0`、`-trimpath`、main `./cmd/jms`、
   binary `jms`；linux/darwin/windows × amd64/arm64 并忽略 `windows/arm64`；ldflags
   `-s -w -X github.com/GCS-ZHN/jms-cli.Version={{ .Version }}`；归档 `tar.gz`（Windows 用 zip

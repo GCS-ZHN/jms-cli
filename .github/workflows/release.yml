@@ -64,3 +64,144 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  installer-windows:
+    name: Windows installer smoke test
+    needs: release
+    # The installers resolve /releases/latest, which never points at a
+    # prerelease tag; only stable releases can exercise these post-release tests.
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install and smoke test released jms via install.ps1
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $expected = $env:GITHUB_REF_NAME.Substring(1)
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+          if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            $binDir = Join-Path $env:ProgramFiles 'jms'
+          } else {
+            $binDir = Join-Path $env:LOCALAPPDATA 'Programs\jms'
+          }
+          $jms = Join-Path $binDir 'jms.exe'
+          $alias = Join-Path $binDir 'jumpserver.exe'
+          $matched = $false
+          for ($attempt = 1; $attempt -le 6; $attempt++) {
+            foreach ($shell in @('powershell', 'pwsh')) {
+              Write-Host "Running scripts/install.ps1 with $shell (attempt $attempt)"
+              & $shell -NoProfile -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\scripts\install.ps1"
+              if ($LASTEXITCODE -ne 0) { throw "install.ps1 exited with $LASTEXITCODE under $shell" }
+            }
+            if (-not (Test-Path -LiteralPath $jms -PathType Leaf)) { throw "installer did not create $jms" }
+            $version = (& $jms --version).Trim()
+            if ($LASTEXITCODE -ne 0) { throw "$jms --version exited with $LASTEXITCODE" }
+            if ($version -eq "jms version $expected") {
+              $matched = $true
+              break
+            }
+            Write-Host "Latest release reports '$version', waiting for $expected (attempt $attempt of 6)"
+            if ($attempt -lt 6) { Start-Sleep -Seconds 10 }
+          }
+          if (-not $matched) {
+            throw "install.ps1 installed '$version' instead of the released $expected"
+          }
+          foreach ($exe in @($jms, $alias)) {
+            if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "installer did not create $exe" }
+            $reported = (& $exe --version).Trim()
+            if ($LASTEXITCODE -ne 0) { throw "$exe --version exited with $LASTEXITCODE" }
+            if ($reported -ne "jms version $expected") { throw "$exe reported '$reported', expected 'jms version $expected'" }
+            & $exe --help | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "$exe --help exited with $LASTEXITCODE" }
+            Write-Host "Ran ${exe}: $reported"
+          }
+          $jmsHash = (Get-FileHash -LiteralPath $jms -Algorithm SHA256).Hash
+          $aliasHash = (Get-FileHash -LiteralPath $alias -Algorithm SHA256).Hash
+          if ($jmsHash -ne $aliasHash) {
+            throw 'jumpserver.exe is not a copy of jms.exe'
+          }
+
+  installer-unix:
+    name: Unix installer smoke test (${{ matrix.os }})
+    needs: release
+    # See installer-windows: run only for stable tags that become
+    # /releases/latest.
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15-intel]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install and smoke test released jms via install.sh
+        run: |
+          set -euo pipefail
+          expected="${GITHUB_REF_NAME#v}"
+          bin="$HOME/.local/bin"
+          matched=0
+          for attempt in 1 2 3 4 5 6; do
+            sh scripts/install.sh
+            if [ ! -x "$bin/jms" ]; then
+              echo "install.sh did not create $bin/jms" >&2
+              exit 1
+            fi
+            version=$("$bin/jms" --version)
+            if [ "$version" = "jms version $expected" ]; then
+              matched=1
+              break
+            fi
+            printf "Latest release reports '%s', waiting for %s (attempt %s of 6)\n" "$version" "$expected" "$attempt"
+            if [ "$attempt" -lt 6 ]; then sleep 10; fi
+          done
+          if [ "$matched" -ne 1 ]; then
+            printf "install.sh installed '%s' instead of the released %s\n" "$version" "$expected" >&2
+            exit 1
+          fi
+          if [ ! -L "$bin/jumpserver" ] || [ "$(readlink "$bin/jumpserver")" != jms ]; then
+            echo "install.sh did not create $bin/jumpserver -> jms" >&2
+            exit 1
+          fi
+          alias_version=$("$bin/jumpserver" --version)
+          if [ "$alias_version" != "jms version $expected" ]; then
+            printf "jumpserver reported '%s', expected 'jms version %s'\n" "$alias_version" "$expected" >&2
+            exit 1
+          fi
+          "$bin/jms" --help >/dev/null
+          "$bin/jumpserver" --help >/dev/null
+          echo "Installed and ran release $expected: $version"
+
+      - name: Install and smoke test released jms via install.sh (root)
+        run: |
+          set -euo pipefail
+          expected="${GITHUB_REF_NAME#v}"
+          sudo sh scripts/install.sh
+          bin=/usr/local/bin
+          test -x "$bin/jms"
+          test -L "$bin/jumpserver"
+          test "$(readlink "$bin/jumpserver")" = jms
+          version=$("$bin/jms" --version)
+          if [ "$version" != "jms version $expected" ]; then
+            printf "jms reported '%s', expected 'jms version %s'\n" "$version" "$expected" >&2
+            exit 1
+          fi
+          alias_version=$("$bin/jumpserver" --version)
+          if [ "$alias_version" != "jms version $expected" ]; then
+            printf "jumpserver reported '%s', expected 'jms version %s'\n" "$alias_version" "$expected" >&2
+            exit 1
+          fi
+          "$bin/jms" --help >/dev/null
+          "$bin/jumpserver" --help >/dev/null
+          echo "Installed and ran release $expected as root: $version"
