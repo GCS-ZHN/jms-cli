@@ -148,6 +148,95 @@ func TestForwardThroughOwnerControlAndPersistence(t *testing.T) {
 	}
 }
 
+func TestForwardTelemetryReportsRecentTrafficAndOpenLatency(t *testing.T) {
+	js := newFakeJS(t)
+	mgr := newTestManager(t, shortRuntimeDir(t), testBuildA)
+	req := startRequest(js, "")
+	ctx := context.Background()
+	owner, err := mgr.Start(ctx, req)
+	if err != nil {
+		t.Fatalf("start owner: %v", err)
+	}
+	t.Cleanup(func() { _ = mgr.Down(context.Background(), queryFor(req, testBuildA)) })
+
+	host, targetPort := startTCPEchoServer(t)
+	mappings, err := owner.ForwardAdd(ctx, []ForwardSpec{{
+		LocalPort: 0, TargetHost: host, TargetPort: targetPort,
+	}})
+	if err != nil {
+		t.Fatalf("ForwardAdd: %v", err)
+	}
+	localAddr := net.JoinHostPort(mappings[0].Bind, strconv.Itoa(mappings[0].LocalPort))
+	if err := echoRoundTrip(localAddr); err != nil {
+		t.Fatalf("forward echo: %v", err)
+	}
+
+	const payloadBytes = uint64(len("forward-through-owner"))
+	deadline := time.Now().Add(4 * time.Second)
+	var stats *ForwardTelemetry
+	for {
+		_, telemetry, err := owner.ForwardListWithTelemetry(ctx)
+		if err != nil {
+			t.Fatalf("ForwardListWithTelemetry: %v", err)
+		}
+		if len(telemetry) == 1 && telemetry[0].ID == mappings[0].ID {
+			stats = telemetry[0].Telemetry
+		}
+		if stats != nil && stats.Traffic.OutBytesTotal >= payloadBytes &&
+			stats.Traffic.InBytesTotal >= payloadBytes && stats.Open != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("mapping telemetry = %+v, want payload totals and an open sample", stats)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if stats.PeakActive < 1 || stats.Accepted < 1 {
+		t.Fatalf("mapping load = peak %d accepted %d", stats.PeakActive, stats.Accepted)
+	}
+	if stats.Traffic.OutBytesPerSecond <= 0 || stats.Traffic.InBytesPerSecond <= 0 {
+		t.Fatalf("mapping recent rates = %+v", stats.Traffic)
+	}
+	if stats.Open.Samples < 1 || stats.Open.P50MS < 0 {
+		t.Fatalf("mapping open latency = %+v", stats.Open)
+	}
+
+	status, err := owner.Status(ctx)
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	if status.Telemetry == nil {
+		t.Fatal("owner status omitted telemetry")
+	}
+	if status.Telemetry.Load.PeakActive < 1 || status.Telemetry.Load.PeakByKind[string(OpForward)] < 1 {
+		t.Fatalf("owner load peak = %+v", status.Telemetry.Load)
+	}
+	if status.Telemetry.Traffic.OutBytesTotal < payloadBytes || status.Telemetry.Traffic.InBytesTotal < payloadBytes {
+		t.Fatalf("owner traffic = %+v", status.Telemetry.Traffic)
+	}
+	if status.Telemetry.Latency == nil || status.Telemetry.Latency.Open == nil ||
+		status.Telemetry.Latency.LinkSetup == nil {
+		t.Fatalf("owner latency = %+v", status.Telemetry.Latency)
+	}
+
+	// A status query is a read-only snapshot. Repeating it must not lower
+	// peaks or reset cumulative traffic even when no new bytes arrive.
+	before := status.Telemetry
+	again, err := owner.Status(ctx)
+	if err != nil {
+		t.Fatalf("second status: %v", err)
+	}
+	after := again.Telemetry
+	if after == nil || after.Load.PeakActive < before.Load.PeakActive ||
+		after.Traffic.OutBytesTotal < before.Traffic.OutBytesTotal ||
+		after.Traffic.InBytesTotal < before.Traffic.InBytesTotal {
+		t.Fatalf("status changed telemetry: before=%+v after=%+v", before, after)
+	}
+	if again.Telemetry.Probe != nil {
+		t.Fatalf("fake opener without LinkProber reported probe data: %+v", again.Telemetry.Probe)
+	}
+}
+
 func TestForwardConnectionsDoNotRevalidateHealthyLink(t *testing.T) {
 	js := newFakeJS(t)
 	mgr := newTestManager(t, shortRuntimeDir(t), testBuildA)

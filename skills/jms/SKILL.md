@@ -166,6 +166,13 @@ form.
 | Audit snapshot | — | `jms stat @prod --json` |
 | Inspect auth cache | — | `jms cache status @prod` |
 
+`tunnel status --json` and `forward status --json` may include optional
+`telemetry`: recent payload rates/totals, concurrency peaks, open latency and
+an observational helper probe/round-trip sample. Missing telemetry means an
+older owner, not zero latency or zero traffic; probe latency is not an
+application's response time. Reading status is local and does not trigger a
+probe.
+
 Put jms options before the target; this is required for `exec` flags and for
 all `ssh-pipe` jms options. After the `exec` target, every token is the remote
 command (joined with single spaces). Quote the remote command as one shell

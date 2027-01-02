@@ -209,6 +209,85 @@ func TestTunnelStatusNeverIdle(t *testing.T) {
 	}
 }
 
+func TestTunnelStatusPrintsRecentTelemetryAndSeparatesMissingData(t *testing.T) {
+	age := 2.5
+	status := runtime.Status{
+		Target: runtime.Target{
+			Server: runtime.ServerIdentity{Name: "prod"}, AssetName: "web",
+		},
+		ActiveOps: 2, ActiveByKind: map[string]int{"forward": 1, "pty": 1},
+		Telemetry: &runtime.Telemetry{
+			Load: runtime.LoadStats{
+				PeakActive: 4, PeakByKind: map[string]int{"forward": 3, "pty": 1},
+			},
+			Latency: &runtime.LatencyStats{
+				Open:      &runtime.LatencySummary{LastMS: 9.5, P50MS: 8.25, P95MS: 12, MaxMS: 20, Samples: 4},
+				LinkSetup: &runtime.LatencySummary{LastMS: 500, P50MS: 500, P95MS: 500, MaxMS: 500, Samples: 1},
+			},
+			Traffic: runtime.TrafficStats{
+				OutBytesPerSecond: 2048, InBytesPerSecond: 512,
+				OutBytesTotal: 1024, InBytesTotal: 256,
+				RateWindowSeconds: 5, SampleAgeSeconds: 0.25,
+			},
+			Probe: &runtime.ProbeStats{
+				Recent:                &runtime.LatencySummary{LastMS: 3, P50MS: 3, P95MS: 3, MaxMS: 3, Samples: 1},
+				LastSuccessAgeSeconds: &age, LastAttemptAgeSeconds: 0.5,
+			},
+		},
+	}
+	view := tunnelStatusFor(status)
+	if view.Telemetry == nil || view.Telemetry.Load.ActiveByKind["forward"] != 1 ||
+		view.Telemetry.Load.PeakActive != 4 {
+		t.Fatalf("telemetry projection = %+v", view.Telemetry)
+	}
+	var human strings.Builder
+	if err := printTunnelStatus(&human, status, false); err != nil {
+		t.Fatal(err)
+	}
+	out := human.String()
+	for _, want := range []string{
+		"load: active_by_kind=forward=1,pty=1 peak=4 peak_by_kind=forward=3,pty=1",
+		"traffic: out(local->asset)=2.0KiB/s in(asset->local)=512B/s (window=5s age=0.25s)",
+		"latency: open p50=8.25ms p95=12.00ms max=20.00ms last=9.50ms n=4",
+		"probe: helper_roundtrip last=3.00ms",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("human telemetry missing %q:\n%s", want, out)
+		}
+	}
+
+	legacy := runtime.Status{Target: runtime.Target{AssetName: "web"}}
+	human.Reset()
+	if err := printTunnelStatus(&human, legacy, false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(human.String(), "telemetry: unavailable (owner does not report load/latency)") {
+		t.Fatalf("old owner was not marked unavailable:\n%s", human.String())
+	}
+	encoded, err := json.Marshal(tunnelStatusFor(legacy))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), `"telemetry"`) {
+		t.Fatalf("old owner JSON contained telemetry: %s", encoded)
+	}
+
+	empty := runtime.Status{
+		Target: runtime.Target{AssetName: "web"},
+		Telemetry: &runtime.Telemetry{
+			Traffic: runtime.TrafficStats{SampleAgeSeconds: 0.5},
+		},
+	}
+	human.Reset()
+	if err := printTunnelStatus(&human, empty, false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(human.String(), "open=n/a (no recent samples)") ||
+		!strings.Contains(human.String(), "probe: not attempted") {
+		t.Fatalf("empty samples were not distinguished from zero latency:\n%s", human.String())
+	}
+}
+
 func TestSSHPipeParserAcceptsViaBeforeTarget(t *testing.T) {
 	req, err := parseSSHPipeArgs([]string{"--via", "tunnel", "host@prod", "rsync", "--server"}, "")
 	if err != nil {

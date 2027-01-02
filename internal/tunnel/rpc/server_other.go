@@ -24,6 +24,9 @@ type ServerConfig struct {
 	TerminateGrace    time.Duration
 	HandshakeTimeout  time.Duration
 	ShutdownRequested func()
+	// Admission is accepted here for source compatibility with the helper;
+	// asset-side handlers are unavailable on this platform.
+	Admission func(operation string) (release func(), ok bool)
 }
 
 // Handler serves the asset-side end of the tunnel RPC. It is unavailable on

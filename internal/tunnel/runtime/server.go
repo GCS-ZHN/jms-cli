@@ -78,6 +78,8 @@ type daemon struct {
 	lastActivity     time.Time
 	forwardListeners int
 	forwardCount     uint64
+	peakOps          int
+	peakByKind       map[OpKind]int
 	verifiedLink     LinkInfo
 	shutdownReq      bool
 
@@ -100,6 +102,11 @@ type daemon struct {
 
 	handlersWG sync.WaitGroup
 	acceptWG   sync.WaitGroup
+
+	telemetry     *daemonTelemetry
+	telemetryWG   sync.WaitGroup
+	probeWG       sync.WaitGroup
+	probeInFlight atomic.Bool
 }
 
 // serverConn is one accepted local client connection.
@@ -373,6 +380,21 @@ func (d *daemon) buildStatus(compatible bool) Status {
 			st.OperationsByKind[string(kind)] = count
 		}
 	}
+	if d.telemetry != nil {
+		load := LoadStats{PeakActive: d.peakOps}
+		if len(d.peakByKind) > 0 {
+			load.PeakByKind = make(map[string]int, len(d.peakByKind))
+			for kind, peak := range d.peakByKind {
+				load.PeakByKind[string(kind)] = peak
+			}
+		}
+		st.Telemetry = &Telemetry{
+			Load:    load,
+			Latency: d.telemetry.latency(),
+			Traffic: d.telemetry.traffic.snapshot(now),
+			Probe:   d.telemetry.probeStats(),
+		}
+	}
 	return st
 }
 
@@ -438,10 +460,19 @@ func (d *daemon) isShuttingDown() bool {
 func (d *daemon) opStarted(kind OpKind) {
 	d.mu.Lock()
 	d.activeOps++
+	if d.activeOps > d.peakOps {
+		d.peakOps = d.activeOps
+	}
 	if d.activeByKind == nil {
 		d.activeByKind = make(map[OpKind]int)
 	}
 	d.activeByKind[kind]++
+	if d.peakByKind == nil {
+		d.peakByKind = make(map[OpKind]int)
+	}
+	if d.activeByKind[kind] > d.peakByKind[kind] {
+		d.peakByKind[kind] = d.activeByKind[kind]
+	}
 	d.mu.Unlock()
 	d.signalActivity()
 }
@@ -788,6 +819,7 @@ func (d *daemon) ensureLink(ctx context.Context) (LinkInfo, error) {
 // setup. It is called by the leader of a single linkAttempt; other callers wait
 // for its result instead of duplicating API calls.
 func (d *daemon) establishLink(ctx context.Context) (LinkInfo, error) {
+	started := time.Now()
 	// Establishing or rebuilding the link is the only data-path setup that
 	// requires authentication and a fresh permission/identity check.
 	revalCtx, cancelReval := context.WithTimeout(ctx, revalidateTimeout)
@@ -809,7 +841,12 @@ func (d *daemon) establishLink(ctx context.Context) (LinkInfo, error) {
 	// creating a fresh one-use token), so any previous authentication failure
 	// diagnostic is stale.
 	d.clearAuthFailure()
-	return d.recordVerifiedLink(info)
+	verified, err := d.recordVerifiedLink(info)
+	if err == nil && d.telemetry != nil {
+		now := time.Now()
+		d.telemetry.recordLinkSetup(now, now.Sub(started))
+	}
+	return verified, err
 }
 
 // recordVerifiedLink validates helper metadata and records the last verified
@@ -977,6 +1014,7 @@ func (d *daemon) handleOpen(sc *serverConn) {
 		_ = sc.writeError(fmt.Errorf("%w: helper does not advertise %q capability", ErrUnsupported, string(spec.Kind)))
 		return
 	}
+	openStarted := time.Now()
 	d.openPendingStarted()
 	pending := true
 	defer func() {
@@ -1012,8 +1050,18 @@ func (d *daemon) handleOpen(sc *serverConn) {
 		return
 	}
 
+	if d.telemetry != nil {
+		now := time.Now()
+		d.telemetry.recordOpen(now, now.Sub(openStarted))
+	}
 	d.opStarted(spec.Kind)
 	d.recordUsage(spec.Kind, spec.CountUsage, spec.UsageID)
+	var flow *trafficFlow
+	if d.telemetry != nil {
+		flow = &trafficFlow{}
+		d.telemetry.traffic.register(flow)
+		defer d.telemetry.traffic.unregister(flow)
+	}
 	pending = false
 	d.openPendingFinished()
 	defer d.opFinished(spec.Kind)
@@ -1028,7 +1076,7 @@ func (d *daemon) handleOpen(sc *serverConn) {
 		_ = op.Close()
 		return
 	}
-	d.relayOperation(sc, op, spec, opCancel)
+	d.relayOperation(sc, op, spec, opCancel, flow)
 }
 
 // classifyOperationError maps an opener failure to a secret-free classified
@@ -1047,7 +1095,7 @@ func classifyOperationError(err error) error {
 
 // relayOperation connects the local client frames to the asset-side
 // operation and emits exactly one terminal frame (exit or error).
-func (d *daemon) relayOperation(sc *serverConn, op AssetOperation, spec OperationSpec, opCancel context.CancelFunc) {
+func (d *daemon) relayOperation(sc *serverConn, op AssetOperation, spec OperationSpec, opCancel context.CancelFunc, flow *trafficFlow) {
 	opDone := make(chan struct{})
 	var stopOnce sync.Once
 	stop := func() { stopOnce.Do(func() { close(opDone) }) }
@@ -1101,6 +1149,7 @@ func (d *daemon) relayOperation(sc *serverConn, op AssetOperation, spec Operatio
 					sc.close()
 					return
 				}
+				flow.addIn(n)
 			}
 			if err != nil {
 				return
@@ -1143,6 +1192,7 @@ func (d *daemon) relayOperation(sc *serverConn, op AssetOperation, spec Operatio
 						w, err := stdin.Write(buf[written:n])
 						if w > 0 {
 							stdinCredit.Add(int64(w))
+							flow.addOut(w)
 							if werr := sc.writeJSON(frameStdinWindow, windowMsg{Bytes: w}); werr != nil {
 								callerLost.Store(true)
 								notifyCancel()

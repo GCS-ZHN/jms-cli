@@ -56,6 +56,12 @@ type ServerConfig struct {
 	// accepting connections and cancel active operations. It must return
 	// promptly.
 	ShutdownRequested func()
+	// Admission, when non-nil, reserves capacity after an authenticated HELLO
+	// and before the ACK. Returning ok=false closes the stream without an ACK.
+	// The returned release function, when non-nil, runs exactly once after the
+	// connection handler ends. It lets the helper keep a reserved slot for a
+	// short-lived PING outside its data-operation connection limit.
+	Admission func(operation string) (release func(), ok bool)
 }
 
 // Handler serves the asset-side end of the tunnel RPC for every accepted
@@ -237,6 +243,15 @@ func (h *Handler) Serve(ctx context.Context, stream io.ReadWriteCloser) error {
 	if rejection != nil {
 		_ = writeErrorFrame(writer, rejection.code, rejection.message)
 		return rejection.err
+	}
+	if h.cfg.Admission != nil {
+		release, ok := h.cfg.Admission(hello.Op)
+		if !ok {
+			return fmt.Errorf("%w: connection capacity is full", ErrHandshake)
+		}
+		if release != nil {
+			defer release()
+		}
 	}
 	switch hello.Op {
 	case OpPing:

@@ -182,6 +182,7 @@ func runDaemon(ctx context.Context, opts daemonOptions) error {
 		activityCh:   make(chan struct{}, 1),
 		shutdownCh:   make(chan struct{}),
 		conns:        make(map[*serverConn]struct{}),
+		telemetry:    &daemonTelemetry{},
 	}
 	d.forwards = newForwardManager(d)
 
@@ -230,6 +231,7 @@ func runDaemon(ctx context.Context, opts daemonOptions) error {
 		d.acceptLoop()
 	}()
 	go d.idleLoop()
+	d.startTelemetry()
 
 	// 7. Readiness is written only after the endpoint is listening and the
 	// asset link is ready.
@@ -345,6 +347,7 @@ func (d *daemon) shutdown() {
 			d.cancel()
 		}
 		d.requestShutdown("shutdown")
+		d.waitTelemetry()
 		if d.forwards != nil {
 			d.forwards.closeAll()
 		}

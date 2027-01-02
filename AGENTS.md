@@ -114,6 +114,22 @@ library (they are CLI-only).
   `degraded`. Build identity (`Version` + verifiable `Revision`), protocol and
   capabilities are strictly checked before tokens; mismatched owners are never
   taken over; no mixed-version/Python interop.
+- **Live telemetry:** `tunnel status`/`forward status` may expose an optional
+  `telemetry` object (absent for older owners, never interpreted as zero). It
+  contains lifecycle concurrency peaks, per-owner/per-mapping directional
+  payload rates and totals (about five seconds, sampled once per second),
+  recent successful setup latency (60 seconds/128 samples), and helper-probe
+  results. Traffic counts only bytes accepted by the next relay side; it
+  excludes framing, retransmissions and probes. `open` includes link rebuild
+  and remote setup, not application first-byte time. While the link is up the
+  owner may PING every 10 seconds with a 3-second timeout and at most one in
+  flight over the existing SSH/direct-tcpip path; the helper reserves one probe
+  slot outside `--max-connections`. Probes must not create tokens or call
+  JumpServer, log in, call `ensureLink`, or change state, authentication,
+  idle, logs or reconnection; failed probes only update probe status. Status
+  remains a local memory snapshot and never triggers a probe. Local protocol
+  stays 2 and helper RPC stays 3. Any data-path/lock/probe cost requires the
+  real benchmark regression below; do not claim "no impact" without it.
 - **Credentials/security:** config is only `config.yaml` under the platform
   config path (no `./config.yaml`, no `.env`); writes are atomic, Unix `0600`.
   Keyring service `jms-cli`, accounts `<id>:password`/`<id>:otp`; delete only

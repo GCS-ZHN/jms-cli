@@ -506,11 +506,22 @@ protocol-2 owners is displayed as `state=degraded`.
 | `active_operations`, `pty_count`, `exec_count`, `sftp_count`, `stdio_count` | Current business operations; cumulative user-visible operations started on this owner (`login`, `exec`, `sftp`, `ssh-pipe`) — one sftp transfer counts once even with several internal SFTP channels |
 | `forward_listeners`, `forward_count` | Current owner-owned forwarding mappings and cumulative successful `forward up` requests since this owner started |
 | `idle_timeout`, `idle_disabled`, `idle_for` | Idle policy and current idle time |
+| `telemetry` (optional) | Recent in-memory load and latency: concurrency peaks, directional payload rates/totals, open/link-setup latency and helper-probe samples |
 
 Status never exposes tokens, cookies or credentials. Human output prints daemon `protocol=2` and helper `protocol=3`, an
 `operations: pty(logins)=N exec=N sftp=N stdio=N` line and a `forwarding: listeners=N total=N` line. Counters increase
 when an operation starts; internal SFTP verification commands do not inflate `exec`; restarting the owner starts the
 counts at zero.
+
+When supported by the owner, `telemetry` adds a five-second rolling payload-rate window sampled every second,
+lifecycle peak concurrency, recent setup latency (at most 60 seconds and 128 successful samples) and an observational
+helper PING sample. `traffic.out` is local-to-asset and `traffic.in` is asset-to-local payload accepted by the next
+side; framing, retransmissions and probe traffic are excluded. `open` includes link rebuild and remote setup but is
+not application first-byte latency or RTT. The helper probe runs every ten seconds over the existing link and
+includes fresh channel setup, so it is not a forwarded service's response time. Its helper slot is reserved outside
+the data-connection limit; a failed probe does not change tunnel state, authentication, idle or reconnection.
+Reading status does not trigger a probe. Missing telemetry means an older owner, not zero; stale windows are
+reported as unavailable. See [tunnel.md](tunnel.md#81-live-telemetry) for exact windows and failure semantics.
 
 ```bash
 jms tunnel up web-01@prod --serve-command /opt/jms/jms --sftp-server /usr/lib/openssh/sftp-server
@@ -573,7 +584,9 @@ listeners remain when the CLI exits.
   unknown result.
 - **Status and removal:** `forward status --json` outputs an array of owner objects (`asset`, `server`, `account`,
   `protocol`, `pid`, `mappings`); each mapping has `id`, `bind`, `local_port`, `target_host`, `target_port`,
-  `max_connections`, `active` and optional `foreground`/`exposed`. Human output marks non-loopback listeners with
+  `max_connections`, `active` and optional `foreground`/`exposed`. A current owner may also include optional
+  per-mapping `telemetry` (`peak_active`, `accepted_total`, recent `open` latency and directional `traffic`) from
+  the same list snapshot. Human output marks non-loopback listeners with
   `EXPOSED-on-non-loopback`; with no mappings it prints `No active port forwards.` `forward down` with a target removes
   every mapping on that owner; `--local` removes one mapping by its **effective** `address:port` reported by
   `forward status` after bind normalization (not the original `-L` spelling). `forward down --all` removes every

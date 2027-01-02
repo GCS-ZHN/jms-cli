@@ -333,6 +333,28 @@ func TestRealSSHHelperEndToEnd(t *testing.T) {
 	if status.Helper.BuildInfo != testBuildA || status.Helper.Protocol != rpc.ProtocolVersion {
 		t.Fatalf("helper identity = %+v, want build %+v protocol %d", status.Helper, testBuildA, rpc.ProtocolVersion)
 	}
+
+	// The owner's observational helper probe uses the established SSH link and
+	// the helper's reserved PING slot. It must succeed without being counted as
+	// a business operation.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		status, err = client.Status(ctx)
+		if err != nil {
+			t.Fatalf("Status during probe: %v", err)
+		}
+		if status.Telemetry != nil && status.Telemetry.Probe != nil &&
+			!status.Telemetry.Probe.LastAttemptFailed && status.Telemetry.Probe.Recent != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("status probe telemetry = %+v, want a successful helper PING", status.Telemetry)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if status.ActiveOps != 0 {
+		t.Fatalf("probe became an active operation: %d", status.ActiveOps)
+	}
 	if status.Helper.ServePID <= 0 || status.Helper.ServePort <= 0 || status.Helper.ServePort > 65535 {
 		t.Fatalf("helper endpoint = %d/%d, want real loopback pid/port", status.Helper.ServePID, status.Helper.ServePort)
 	}

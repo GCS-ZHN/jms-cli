@@ -133,7 +133,13 @@ func newForwardStatusCommand(deps Deps, rootOpts *rootOptions) *cobra.Command {
 
 This is a local query. It does not log in, create an asset session or change a
 listener. Non-loopback listeners are marked because they are reachable without
-the owner's Unix-socket access control.`,
+the owner's Unix-socket access control.
+
+Live load, payload rates and connection-open latency are sampled by the owner.
+Open latency includes link rebuild and target TCP setup, but not application
+data or first-byte time. Rates cover a recent 5-second window; latency covers
+at most 60 seconds. This query reads only the current in-memory snapshot and
+does not itself probe or contact the asset.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			owners, err := forwardOwners(cmd.Context(), deps, rootOpts.configPath, args, opts.account, opts.protocol, false)
@@ -142,17 +148,29 @@ the owner's Unix-socket access control.`,
 			}
 			views := make([]forwardOwnerView, 0, len(owners))
 			for _, owner := range owners {
-				mappings, err := owner.client.ForwardList(cmd.Context())
+				mappings, telemetry, err := owner.client.ForwardListWithTelemetry(cmd.Context())
 				if err != nil {
 					return fmt.Errorf("list forwarding for %s: %w", owner.status.Target.AssetName, err)
 				}
 				if len(mappings) == 0 {
 					continue
 				}
+				byID := make(map[string]*runtime.ForwardTelemetry, len(telemetry))
+				for _, item := range telemetry {
+					byID[item.ID] = item.Telemetry
+				}
+				mappingViews := make([]forwardMappingView, 0, len(mappings))
+				for _, mapping := range mappings {
+					view := forwardMappingView{ForwardMapping: mapping}
+					if stats := byID[mapping.ID]; stats != nil {
+						view.Telemetry = stats
+					}
+					mappingViews = append(mappingViews, view)
+				}
 				views = append(views, forwardOwnerView{
 					Asset: owner.status.Target.AssetName, Server: owner.status.Target.Server.Name,
 					Account: owner.status.Target.Account, Protocol: owner.status.Target.Protocol,
-					PID: owner.status.PID, Mappings: mappings,
+					PID: owner.status.PID, Mappings: mappingViews,
 				})
 			}
 			if opts.jsonOut {
@@ -166,7 +184,7 @@ the owner's Unix-socket access control.`,
 				if i > 0 {
 					_, _ = fmt.Fprintln(deps.Stdout)
 				}
-				if err := printForwardOwner(deps.Stdout, view); err != nil {
+				if err := printForwardOwner(deps.Stdout, view, true); err != nil {
 					return err
 				}
 			}
@@ -443,15 +461,20 @@ func normalizeLocalSelector(raw string) (string, error) {
 }
 
 type forwardOwnerView struct {
-	Asset    string                   `json:"asset"`
-	Server   string                   `json:"server"`
-	Account  string                   `json:"account"`
-	Protocol string                   `json:"protocol"`
-	PID      int                      `json:"pid"`
-	Mappings []runtime.ForwardMapping `json:"mappings"`
+	Asset    string               `json:"asset"`
+	Server   string               `json:"server"`
+	Account  string               `json:"account"`
+	Protocol string               `json:"protocol"`
+	PID      int                  `json:"pid"`
+	Mappings []forwardMappingView `json:"mappings"`
 }
 
-func printForwardOwner(w io.Writer, view forwardOwnerView) error {
+type forwardMappingView struct {
+	runtime.ForwardMapping
+	Telemetry *runtime.ForwardTelemetry `json:"telemetry,omitempty"`
+}
+
+func printForwardOwner(w io.Writer, view forwardOwnerView, showTelemetry bool) error {
 	if _, err := fmt.Fprintf(w, "%s@%s account=%s protocol=%s owner_pid=%d\n",
 		view.Asset, view.Server, view.Account, view.Protocol, view.PID); err != nil {
 		return err
@@ -471,6 +494,31 @@ func printForwardOwner(w io.Writer, view forwardOwnerView) error {
 			mapping.ID, local, remote, mapping.Active, mapping.MaxConnections, scope, exposed); err != nil {
 			return err
 		}
+		if showTelemetry {
+			if mapping.Telemetry == nil {
+				if _, err := fmt.Fprintln(w, "    telemetry: unavailable (owner does not report load/latency)"); err != nil {
+					return err
+				}
+				continue
+			}
+			stats := mapping.Telemetry
+			if _, err := fmt.Fprintf(w, "    load: peak_active=%d accepted_total=%d\n",
+				stats.PeakActive, stats.Accepted); err != nil {
+				return err
+			}
+			if _, err := fmt.Fprintf(w, "    traffic: out(local->asset)=%s in(asset->local)=%s (window=%s age=%s) total_out=%s total_in=%s\n",
+				formatByteRate(stats.Traffic.OutBytesPerSecond),
+				formatByteRate(stats.Traffic.InBytesPerSecond),
+				formatSeconds(stats.Traffic.RateWindowSeconds),
+				formatSeconds(stats.Traffic.SampleAgeSeconds),
+				formatByteCount(stats.Traffic.OutBytesTotal),
+				formatByteCount(stats.Traffic.InBytesTotal)); err != nil {
+				return err
+			}
+			if _, err := fmt.Fprintf(w, "    latency: %s\n", formatLatency("open", stats.Open)); err != nil {
+				return err
+			}
+		}
 	}
 	for _, mapping := range view.Mappings {
 		if mapping.Exposed {
@@ -488,9 +536,13 @@ func printForwardMappings(ctx context.Context, w io.Writer, client *runtime.Clie
 	if err != nil {
 		return fmt.Errorf("query tunnel status: %w", err)
 	}
+	mappingViews := make([]forwardMappingView, 0, len(mappings))
+	for _, mapping := range mappings {
+		mappingViews = append(mappingViews, forwardMappingView{ForwardMapping: mapping})
+	}
 	return printForwardOwner(w, forwardOwnerView{
 		Asset: status.Target.AssetName, Server: status.Target.Server.Name,
 		Account: status.Target.Account, Protocol: status.Target.Protocol,
-		PID: status.PID, Mappings: mappings,
-	})
+		PID: status.PID, Mappings: mappingViews,
+	}, false)
 }

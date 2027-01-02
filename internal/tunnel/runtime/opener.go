@@ -111,3 +111,12 @@ type ForwardOpener interface {
 	// returned stream is ready for arbitrary TCP bytes.
 	OpenForward(ctx context.Context, host string, port int) (ForwardStream, error)
 }
+
+// LinkProber is implemented by an established asset link that can perform a
+// short, observational helper round trip without establishing or rebuilding
+// the link. A failed probe must not alter authentication, tunnel state or idle
+// accounting. It is separate from Opener so test openers need not implement
+// probing.
+type LinkProber interface {
+	Probe(ctx context.Context) error
+}

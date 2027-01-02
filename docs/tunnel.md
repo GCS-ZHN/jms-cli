@@ -313,6 +313,41 @@ in [usage.md](usage.md). Invariants:
   `forward status`/`down` never log in, renew, open an asset session or reset idle. A same-wire-protocol owner from
   another build is visible (`compatible: false`) for stop; a different local wire protocol cannot be queried.
 
+### 8.1 Live telemetry
+
+`telemetry` is an optional in-memory owner snapshot; local protocol 2 and helper RPC 3 are unchanged. Older owners
+omit it, and the CLI reports it as unavailable rather than as zero latency or zero traffic. `status` only reads
+memory: it does not log in, renew, send a probe, reset idle or change peaks or cumulative counters.
+
+- `load.active_by_kind`/`peak_by_kind` and `peak_active` show current and lifetime peaks. Owner `forward` operations
+  enter the active count when the remote stream is ready; a mapping's own `active`/`peak_active` counts locally
+  accepted TCP connections, including ones still being established or that eventually fail.
+- `traffic.out` is local-to-asset and `traffic.in` is asset-to-local payload accepted by the next side. It excludes
+  RPC/SSH/TCP framing, retransmissions, control messages and helper probes. The owner's single sampler reads
+  per-connection atomic byte counters once per second and retains at most six samples (about five seconds).
+  `rate_window_seconds` is the actual covered interval and `sample_age_seconds` is the snapshot age; the window is
+  shorter just after startup. Cumulative bytes survive queries and quiet periods and reset when the owner restarts.
+- `latency.open` covers successful tunnel-operation and forward-connection setup, from owner admission to remote
+  readiness. It includes waiting for a link rebuild, permission validation, helper/remote startup and target TCP
+  connection, but excludes CLI-local negotiation, application setup and first-byte time. `link_setup` records only
+  attempts that actually establish or rebuild a link, not every caller waiting on the shared attempt. Both retain at
+  most 60 seconds and 128 successful samples; failures and cancellations contribute no latency sample. Percentiles
+  use nearest rank and include the sample count; an empty window is absent.
+- `probe` runs at most one in-flight PING every ten seconds while the link is already up, with a three-second
+  timeout. It reuses the existing RPC `ping` over the established SSH/direct-tcpip path but opens a short helper
+  connection, so the value includes channel setup and is neither pure network RTT nor a forwarded service's
+  application response time. Probing creates no token, logs in nowhere, calls no JumpServer API or `ensureLink`, and
+  changes no state, authentication, idle, logging or reconnection behavior. A failure updates only its own failure
+  status, consecutive count and last-success age. The field is absent for older owners and before the first probe.
+- After authenticating HELLO, the helper admits `ping` separately with one reserved slot outside its
+  `--max-connections` data-operation limit and allows at most one concurrent probe. A full data workload therefore
+  does not consume the probe slot, and probe queueing or failure never rewrites tunnel state.
+
+`forward status` attaches optional `telemetry` to each mapping in the same list snapshot: `peak_active`,
+`accepted_total`, recent `open` latency and that mapping's `traffic`. `forward up` output and mapping identity or
+configuration fields are unchanged. A `rate_window_seconds` below five means the owner or mapping started recently
+and the window is still filling; the rate is a recent average, not an instantaneous value.
+
 ## 9. `jms stat` audit snapshots
 
 `jms stat [server]` reads only the authenticated user's records: asset sessions from
