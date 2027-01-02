@@ -211,3 +211,31 @@ runtime probing of ACL/SID behavior (source-reviewed). Evidence:
 <https://github.com/GCS-ZHN/jms-cli/pull/12#issuecomment-8241337218>.
 CI compiles and runs the portable forward tests on `windows-latest`, but those
 are regression evidence, not acceptance.
+
+## Real-time forward telemetry and performance validation - 2027-01-02 (PARTIAL)
+
+Local owner/list integration verifies payload totals, mapping peak/accepted
+counts, open latency, sampler behavior and read-only snapshots. A real test
+against the configured JumpServer test server and matching helper is recorded
+in `benchmarks/tunnel-forward/REPORT-telemetry-20270102.md`.
+
+- [x] **FWD-11 live mapping telemetry - PASS for the observed telemetry path;
+  failure/removal subtests remain automated-only**: during a real candidate
+  run, 22 successful `forward status --json` observations contained
+  per-mapping `telemetry`. The last observed mapping reported
+  `peak_active=16`, `accepted_total=47`, open p50/p95/max
+  23.19/58.32/95.46 ms (n=47), and directional traffic. Load runs also
+  recorded 197 and 206 successful paired status queries. Failed-target
+  accounting, mapping removal statistics and old-owner absence were not
+  separately exercised live; local integration tests cover them.
+- [x] **FWD-12 live performance gate - PARTIAL**: baseline and candidate jms
+  forward paths were measured with raw/direct controls in the same runs.
+  Three-round connect latency, steady echo, parallel throughput, loaded probe,
+  sshping, six-round iperf and two candidate load runs with both status
+  commands polled about once per second were completed. No repeatable
+  jms-only regression remained; one first polling-run jms upload outlier
+  (1.18 s probe, one zero bin) did not reproduce and raw also had a zero bin
+  in that run. The detailed results and failure attempts are in the report.
+  The KoKo reference path was NOT RUN after configured direct-login
+  authentication was rejected; CPU was not captured and the pre/post builds
+  were separate runs rather than round-interleaved. These items are not PASS.

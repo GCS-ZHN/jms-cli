@@ -452,3 +452,38 @@ not be claimed as live-accepted:
   `stdin_overflow` failure and its fix over the real KoKo tunnel using a real
   rsync with a throttled-stdin remote wrapper on local ext4. Do not cite
   TUN-15 as NFS or full-scale acceptance.
+
+## Real-time telemetry and performance validation - 2027-01-02 (PARTIAL)
+
+Local fake-KoKo regression verifies the helper PING path, probe admission and
+status projections. A real benchmark on the configured JumpServer test server
+and Linux asset then compared a clean baseline build with the candidate worktree build. The detailed
+method, raw result locations, limitations and tables are in
+`benchmarks/tunnel-forward/REPORT-telemetry-20270102.md`.
+
+- [x] **TUN-18 live telemetry semantics - PASS for the forward-traffic scope;
+  other operation kinds and full helper saturation remain NOT RUN**: while
+  candidate forward traffic ran, 197 and then 206 successful paired `tunnel
+  status --json` / `forward status --json` queries reported live telemetry.
+  The first run had 83 nonzero-rate samples, monotonic peaks and cumulative
+  byte totals, probe data on every sample with zero probe failures, and 40
+  subsequent zero-rate samples with unchanged totals before shutdown. A
+  short run produced 22 per-mapping `telemetry` observations
+  (`peak_active=16`, `accepted_total=47`, open-latency p50/p95/max
+  23.19/58.32/95.46 ms, n=47). The 64-data-connection plus reserved-PING
+  saturation case was verified only by local admission tests, not live;
+  exec/PTY/SFTP telemetry and probe-failure behavior were not separately
+  exercised live.
+- [x] **TUN-19 live performance gate - PARTIAL**: clean pre-change and candidate worktree
+  builds each ran three rounds of connect, steady echo, parallel iperf,
+  loaded probe and sshping, plus six clean iperf rounds, with raw, direct and
+  jms paths in the same runs. Candidate jms p50/p95/max connection latency,
+  steady p50/p95, six-round iperf medians (upload 14.09 vs 13.39 MiB/s,
+  download 30.31 vs 25.78), parallel throughput, loaded probe and sshping
+  showed no repeatable jms-only regression. One of two polling-run load
+  outliers (1.18 s probe, one zero bin) did not reproduce and raw also had a
+  zero bin in that run; the report retains it. The official KoKo reference
+  path was NOT RUN because configured direct-login authentication was
+  rejected, CPU usage was not captured, and baseline/candidate builds were
+  measured in separate fresh runs (same window and rotated in-run path order,
+  not round-interleaved across builds). These unmeasured items are not PASS.
