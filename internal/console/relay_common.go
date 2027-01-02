@@ -50,17 +50,19 @@ type Remote interface {
 	Close() error
 }
 
-// ExitByteGuard may be implemented by a Remote whose incoming data can carry
-// arbitrary bytes, such as a terminal file-transfer protocol. While
-// SuppressExitByte returns true, Relay forwards the configured exit byte as
-// ordinary input instead of treating it as a disconnect request. The guard
-// must be safe to call from the input loop while the remote is active.
+// ExitByteGuard may be implemented by a Remote whose terminal stream has an
+// in-progress operation that must not be torn down immediately, such as a
+// terminal file transfer. When SuppressExitByte returns true, Relay consumes
+// the configured exit byte, records the exit request and stops forwarding the
+// rest of that input chunk. Once SuppressExitByte returns false, Relay
+// disconnects without requiring another keypress. The guard must be safe to
+// call from the input loop while the remote is active.
 type ExitByteGuard interface {
 	SuppressExitByte() bool
 }
 
-// suppressExitByte reports whether remote is currently carrying protocol data
-// that must not be scanned for the local disconnect byte.
+// suppressExitByte reports whether an exit request must be deferred until the
+// remote reports that its in-progress operation has finished.
 func suppressExitByte(remote Remote) bool {
 	guard, guarded := remote.(ExitByteGuard)
 	return guarded && guard.SuppressExitByte()

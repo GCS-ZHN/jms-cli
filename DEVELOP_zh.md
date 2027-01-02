@@ -83,7 +83,7 @@ flowchart TD
 | `internal/config/`、`internal/authcache/` | 平台路径、YAML v1/v2、`0600` 原子写、AES-256-GCM、系统钥匙串、v1→v2 与凭据迁移；Web 登录缓存（随机本地密钥、跨进程锁、清理代次） |
 | `internal/jumpserver/` | REST 重试、双重登录、MFA/TOTP、资产、账号/协议选择、token、脱敏；`handoff.go`（内存会话+续期凭据）、`audit.go`（只读分页）、`assets.go`（`RevalidateAsset`） |
 | `internal/transport/`、`internal/transport/{ssh,ws}/` | 终端契约、注册表、`auto`；KoKo SSH exec/PTY/keepalive/`Dial`；WebSocket 握手、marker、合并输出、PING |
-| `internal/console/`、`internal/terminaltransfer/` | 共享 raw mode、`Ctrl+]`（trzsz 期间暂停）、resize、输出转发、所有退出路径恢复；Unix poll/SIGWINCH 与 Windows 控制台句柄/VT 标志/DECCKM；在现有 PTY 内运行 trzsz-go 过滤器 |
+| `internal/console/`、`internal/terminaltransfer/` | 共享 raw mode、trzsz 传输期间延迟处理 `Ctrl+]`、resize、输出转发、所有退出路径恢复；Unix poll/SIGWINCH 与 Windows 控制台句柄/VT 标志/DECCKM；在现有 PTY 内运行 trzsz-go 过滤器 |
 | `internal/transfer/`、`internal/bridge/` | SFTP 直接/中继引擎（并行 worker、分块、MD5 校验/重试、split-files、chroot、取消）与 ssh-pipe 字节透明 stdio 桥；为 tunnel 复用保留进程/SFTP 连接缝 |
 | `internal/buildinfo/`、`internal/stat/` | 构建身份 `Version`+`Revision` 与严格比较；`stat` 窗口校验、完整分页证明、白名单脱敏、摘要/JSON |
 | `internal/tunnel/rpc/` | 有界版本化帧 RPC（`exec`/`pty`/`stdio`/`sftp`/`tcp`）、进程组清理、PTY 环境白名单、stdin credit 背压 |
@@ -101,8 +101,9 @@ flowchart TD
   可调用契约是 `Terminal`/`InteractiveTerminal` 接口。
 - `internal/console` 拥有 raw mode、`Ctrl+]`、resize、输出转发与恢复。`login` 成功/shell 关闭/
   `Ctrl+]` 退出码为 0，运行错误 1，用法错误 2。交互 SSH/tunnel 登录默认启用 trzsz；
-  `ExitByteGuard` 在传输期间暂停 `Ctrl+]` 扫描，避免把协议字节 `0x1d` 当作退出。
-  `--no-trzsz` 关闭，`--download-path` 跳过选择器；WS 与 ZMODEM 不支持；Linux 需要 `zenity`。
+  传输进行中，`ExitByteGuard` 会消费 `Ctrl+]`、记录退出请求，并在传输结束后断开；期间
+  `Ctrl+C` 仍可取消传输。`--no-trzsz` 关闭，`--download-path` 跳过选择器；WS 与 ZMODEM
+  不支持；Linux 需要 `zenity`。
 - Windows 交互式登录要求真实控制台 stdin/stdout，并明确拒绝重定向的交互 I/O；`Ctrl+C` 是远端
   字节，`Ctrl+Break` 只能本地取消。
 
