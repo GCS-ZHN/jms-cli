@@ -136,7 +136,7 @@ details.
   built from local CLI
   `/tmp/jms-opt-9d6bcf2/jms-darwin-arm64` + asset helper
   `/tmp/jms-opt-9d6bcf2/jms`).
-- Full Chinese post-optimization report (results, residual overhead,
+- Full post-optimization report (results, residual overhead,
   limitations and cleanup): [REPORT-post-opt.md](REPORT-post-opt.md). The
   original [REPORT.md](REPORT.md) is the pre-optimization v1.2.2 baseline.
 - Full retest on the optimized code (2027-01-01):

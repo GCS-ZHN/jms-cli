@@ -11,7 +11,7 @@ audit snapshots:
 Companion records: [e2e/README.md](../../e2e/README.md) (black-box harness and
 gates), [CHECKLIST.md](CHECKLIST.md) (P0), [P1_CHECKLIST.md](P1_CHECKLIST.md)
 (P1 terminal/transfer). Design and protocol details are in
-[docs/go-tunnel.md](../../docs/go-tunnel.md).
+[docs/tunnel.md](../../docs/tunnel.md).
 
 The runs below predate the persistent Web authentication cache. A later build
 may reuse cached Bearer/cookie state when `Login` creates a tunnel owner, so
@@ -99,7 +99,7 @@ TUN-16's new session-recovery checks.
   host; this record transcribes the lead's real runs and saved artifacts.
 - The current e2e harness has **no** `TestLiveTunnel*` or `TestLiveStat*`
   tests. Package-level tests are regression coverage; see
-  `docs/go-tunnel.md` §8 for their scope.
+  `docs/tunnel.md` §10 for their scope.
 
 ## Build and environment
 

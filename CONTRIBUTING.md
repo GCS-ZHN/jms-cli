@@ -1,53 +1,70 @@
-# 贡献与维护指南
+# CONTRIBUTING.md — Contribution and Maintainer Guide
 
-本文规定 `jms-cli` Go 主线上的开发、评审、发布与维护规则。架构与实现细节见
-[DEVELOP.md](DEVELOP.md)；自动化编码代理还必须遵守 [AGENTS.md](AGENTS.md)；
-tunnel/`serve`/`stat` 实现说明见 [docs/go-tunnel.md](docs/go-tunnel.md)；真机验收的夹具、
-门控与命令见 [e2e/README.md](e2e/README.md) 与
-[TUNNEL_CHECKLIST.md](testdata/acceptance/TUNNEL_CHECKLIST.md)。
+> Primary language: English. Chinese translation: [CONTRIBUTING_zh.md](CONTRIBUTING_zh.md).
+> Architecture/implementation: [DEVELOP.md](DEVELOP.md); agent rules: [AGENTS.md](AGENTS.md). User docs:
+> [README.md](README.md), [docs/usage.md](docs/usage.md); Go library: [docs/library.md](docs/library.md);
+> tunnel/`serve`/`forward`/`stat` design and protocols: [docs/tunnel.md](docs/tunnel.md); release
+> history/status: [docs/releases.md](docs/releases.md); acceptance: [e2e/README.md](e2e/README.md) and
+> [testdata/acceptance/](testdata/acceptance/).
 
-## 1. 基本原则
+## 1. Principles and scope
 
-- Go 主线（`v1.0.0` 起）的发布平台为 Linux/macOS（amd64/arm64）与 Windows amd64 客户端
-  （zip，client only）；Windows 资产机、Windows arm64 客户端与资产侧 Windows helper
-  不在范围内。真实 Windows 验收的未完成/待复测项仍需按 `testdata/acceptance/` 清单记录。
-  交互终端必须使用真实终端：Unix TTY 或支持 VT 输出的 Windows 控制台。
-- `main` 始终应可构建、可测试、可发布；不把未完成的实验性改动直接留在主线上。
-- Python v0.2.0 已归档到原有 `v0.1.0`/`v0.2.0` 标签，不再从 `main` 恢复或发布。
-- Tunnel 参与者（本地 CLI、本地 owner、资产 helper）必须为可验证的匹配构建
-  （`Version`+`Revision`）；不混用不同版本/revision 或 Python 实现，不自动上传 helper 或
-  修改服务端配置。`jms tunnel`/`serve`/`--via tunnel`/`jms stat` 随 **v1.1.0** 正式发布。
-- 优先修复真实问题，保持改动小而完整；不为了抽象而抽象，不引入没有明确用途的依赖。
-- 许可证为 **MIT + NO CLAUDE License (MITNC-1.0)**；许可证与发布约束见第 9 节。
+- The main line is Go (since **v1.0.0**); current release is **v1.2.3**. Released platforms are
+  **Linux/macOS** (amd64/arm64 tar.gz) and the **Windows amd64 client** (zip, since v1.2.0). Windows
+  assets, Windows arm64 and an asset-side Windows helper are out of scope. Real Windows acceptance still
+  has open/retest items in [WINDOWS_CHECKLIST.md](testdata/acceptance/WINDOWS_CHECKLIST.md),
+  [FORWARD_CHECKLIST.md](testdata/acceptance/FORWARD_CHECKLIST.md) and
+  [TRZSZ_CHECKLIST.md](testdata/acceptance/TRZSZ_CHECKLIST.md); released, compiling, CI unit tests or
+  partial pass are not full acceptance. Interactive login requires a real terminal.
+- `main` must always build, test and release cleanly; do not leave unfinished experiments on it. Python
+  v0.2.0 is archived under the `v0.1.0`/`v0.2.0` tags and is never restored or published from the main
+  line.
+- Tunnel participants (local CLI, local owner, asset helper) must be matching builds with a verifiable
+  `Version`+`Revision`; no mixed versions/revisions or Python interop. `jms` never uploads a helper or
+  changes server configuration. Fix real problems with small, complete changes; do not abstract for its
+  own sake or add dependencies without a clear purpose.
+- **v1.2.3 data-plane rule:** a healthy tunnel link is a pure data plane. Every `--via tunnel` operation
+  and every new forward TCP connection reuses it with zero asset revalidation, zero JumpServer API calls
+  and zero new tokens. Validation/token creation happen only on link establish/rebuild; concurrent
+  rebuilds share one in-flight attempt (including failure). Do not merge a change that reintroduces
+  per-connection or per-operation validation.
+- License: **MIT + NO CLAUDE License (MITNC-1.0)**; constraints are in section 9.
 
-## 2. 分支、提交与 Pull Request
+## 2. Branches, commits and pull requests
 
-- 非平凡改动使用生命周期短的分支（如 `feat/config-...`、`fix/ssh-...`、`docs/...`），
-  通过 Pull Request 合入 `main`。纯文档或小型维护改动可由维护者直接提交，但必须
-  通过同样的 CI。
-- 外部贡献必须经过维护者评审；涉及公开 API、CLI 契约、凭据、配置迁移或发布
-  流程的改动要特别说明兼容性与安全影响。
-- 不强制推送 `main`，不改写共享分支历史，不删除或移动已发布标签。合并策略可以使
-  用 merge commit 或 squash，但发布标签必须指向 `main` 历史上的提交。
-- 一个逻辑改动一个提交。提交信息一律用英文、带模块前缀，例如：
+- Use short-lived branches for non-trivial work (e.g. `feat/forward-...`, `fix/tunnel-...`, `docs/...`)
+  and merge via a pull request against `main`. Small docs/maintenance changes may be committed directly
+  by a maintainer but must pass the same CI; external contributions require maintainer review. Changes
+  touching public API, CLI contracts, credentials, config migration or the release process must describe
+  compatibility and security impact.
+- Never force-push `main` or rewrite shared branch history; never delete or move a published tag. Merge
+  commits or squash are fine, but release tags must point to a commit on `main` history.
+- One logical change per commit. Commit messages are English with a module prefix:
 
-  ```text
-  cli: add tunnel status command
-  transfer: retry corrupted chunks after md5 mismatch
-  docs: document config migration limits
-  ```
+```text
+cli: add tunnel status command
+transfer: retry corrupted chunks after md5 mismatch
+docs: document config migration limits
+```
 
-- PR 标题、描述、评审/回复评论、GitHub Release 说明、annotated tag 说明、发布公告与
-  changelog 一律使用英文；即使是内部中文文档或中文基准报告，PR/发布摘要也必须为英文。
-  PR 描述说明：改了什么、为什么、用户可见行为、测试与验收证据、已知限制。真实
-  测试输出必须脱敏；`SKIP`、未运行和 fake 结果不能写成通过。
-- 行为、配置、CLI 契约、兼容性或开发流程变化时，同步更新 README、
-  DEVELOP.md、AGENTS.md、相关验收记录与本文档；tunnel/stat 细节同步更新
-  `docs/go-tunnel.md` 与 `testdata/acceptance/TUNNEL_CHECKLIST.md`。
+- **All external communication is English:** commit messages, PR titles/bodies/comments/reviews, GitHub
+  Release notes, annotated tag messages, changelogs, announcements and issue replies. PR titles/bodies
+  must not contain Chinese paragraphs. A PR describes what changed, why, user-visible behavior, tests and
+  acceptance evidence, and known limitations. Real test output must be redacted; `SKIP`, `BLOCKED`, `NOT
+  RUN` and fake results must never be presented as passed.
+- Behavior, configuration, CLI contract, compatibility or process changes need synchronized docs: user
+  behavior → [docs/usage.md](docs/usage.md) + `docs/usage_zh.md`; library →
+  [docs/library.md](docs/library.md) + `docs/library_zh.md`; tunnel/forward/stat design →
+  [docs/tunnel.md](docs/tunnel.md) + `docs/tunnel_zh.md`; architecture/tests/engineering →
+  [DEVELOP.md](DEVELOP.md) + [DEVELOP_zh.md](DEVELOP_zh.md); workflow/release →
+  [CONTRIBUTING.md](CONTRIBUTING.md) + [CONTRIBUTING_zh.md](CONTRIBUTING_zh.md); release status →
+  [docs/releases.md](docs/releases.md) + `docs/releases_zh.md`; agent rules → [AGENTS.md](AGENTS.md).
+  Record acceptance in the matching `testdata/acceptance/*CHECKLIST.md`. Update each English main and its
+  `_zh` translation in the same change.
 
-## 3. 质量门禁
+## 3. Quality gates and acceptance rules
 
-本地提交前至少运行：
+Run before submitting:
 
 ```bash
 gofmt -l .
@@ -57,198 +74,231 @@ CI=1 go test -race ./...
 go build -o bin/jms ./cmd/jms
 ```
 
-或统一运行 `make check`。`CI=1` 让真实系统钥匙串测试在接触钥匙串前跳过；`e2e`
-包还需要 `JMS_E2E=1`，普通单测不会启动真实服务或加载用户配置。
+`make check` bundles format, vet, race and build. `CI=1` makes real system-keyring tests skip before
+touching the keyring; `e2e` is inert without `JMS_E2E=1`. Package tests must not depend on network, real
+accounts, real keyring, user config or user auth cache; cache tests inject temp dirs.
 
-Tunnel/stat 的本地自动化覆盖在 `internal/tunnel/{rpc,helper,runtime}`、
-`internal/stat` 与 `internal/cli`：使用真实本地 PTY、子进程、Unix socket 或 Windows
-命名管道、注入 opener 或 fake 会话/httptest；`internal/tunnel/runtime` 的本地 fake KoKo
-绑定 `127.0.0.1:2222`，端口不可用时 skip。Windows 目标必须另有真实 Windows 主机的
-`testdata/acceptance/WINDOWS_CHECKLIST.md` 验收；交叉编译、CI 单测、fake 和旧 Python
-issue 1 都不算 Windows 验收。它们都是协议/生命周期回归，**不是真机验收证据**；当前 `e2e/` 没有
-tunnel/stat live 测试。Tunnel 安全回归还包括 `internal/jumpserver/revalidate_test.go`
-（实时权限列表通过/撤销/空列表回退，`ResolveAsset` override 非证明）和
-`internal/tunnel/runtime/daemon_identity_test.go`（daemon 自身编译构建/协议不匹配时拒绝）；
-另有 `internal/jumpserver/handoff_test.go`、runtime/CLI 回归覆盖内存续期凭据交接与脱敏、
-401/明确认证 403 自动续期并重试原 REST 一次、续期失败返回认证错误并记录内部待刷新诊断
-（不进入 status）且保留 owner/forward 映射、下一次链路重建经 `RenewSession` 热替换会话后
-继续且不重建 owner/不丢 forward 映射；健康链路复用与并发重建失败 singleflight 也有独立
-回归，`ssh-pipe` 不交互、不重放已开始操作、`status`/`down` 不触发刷新。
+- CI (`.github/workflows/ci.yml`) runs on `main` pushes, pull requests and `workflow_dispatch`. `test`
+  matrix `ubuntu-latest` + `macos-15-intel` (Intel macOS avoids arm64 runner availability problems;
+  releases build both): `gofmt`, `go mod tidy` + `go.mod`/`go.sum` diff, `go vet`, `CI=1 go test -race
+  ./...`, build, `--version`/`--help` smoke. `windows-latest` (`CGO_ENABLED=0`, `CI=1`): vet, `go test
+  ./...`, build, smoke. No JumpServer credentials, real config or keyring access. Windows cross-compile
+  (`GOOS=windows GOARCH=amd64 CGO_ENABLED=0`) vet/build/test-package compile is a required local
+  regression (`make windows-compile-check`).
+- Tunnel/stat automated coverage is in `internal/tunnel/{rpc,helper,runtime}`, `internal/stat` and
+  `internal/cli` (real local PTY/subprocess/Unix socket; fake KoKo binds loopback `:2222` and skips if
+  busy). These are protocol/lifecycle regressions, **not acceptance evidence**; `e2e/` has no tunnel/stat
+  live tests. Security regression includes `internal/jumpserver/revalidate_test.go` (permission-list
+  pass/revoke/empty fallback; overrides are not proof), `internal/tunnel/runtime/daemon_identity_test.go`
+  (self-build/protocol mismatch rejected before any API/socket), `internal/jumpserver/handoff_test.go`
+  (memory-only refresh credentials, 401 bounded renewal, no Web cache), runtime/CLI renewal and
+  `RenewSession` tests, healthy-link reuse (zero asset API/token for `exec`/`pty`/`sftp`/`stdio` and
+  concurrent forward connections), changes observed only on rebuild, and single-flight rebuild failure
+  sharing.
+- Real evidence requires real authorized JumpServer/KoKo, real local PTY, real local files/rsync and,
+  where relevant, the real OS keyring in isolation; tunnel/stat also needs KoKo with
+  `ENABLE_VSCODE_SUPPORT` and `ENABLE_LOCAL_PORT_FORWARD`, a matching helper and authorized audit data.
+  Local fake servers, in-memory transports and injected fakes are for protocol regression only and must
+  never be recorded as PASS. `SKIP` is never `PASS`: missing credentials/keyring/desktop map to
+  BLOCKED/NOT RUN; real failures are FAIL with redacted errors. Remote tests use random exact names (e.g.
+  `jms-p1-xfer-*`) and clean only what they created; never scan, wildcard-delete or touch existing data,
+  user production config/keyring or installed CLI config. Interactive tests need bounded timeouts, kill
+  children on failure and restore the terminal on every exit. Fixed `stat` windows start after owner
+  setup and need complete pagination proof. Temporary tunnel helper paths and asset PATH installs are
+  test artifacts, verified absent before and cleaned after. Record runs in
+  `testdata/acceptance/*CHECKLIST.md` and update [e2e/README.md](e2e/README.md) when commands/gates
+  change. Real Windows console/Credential Manager/ACL/named-pipe/detach/forward/matrix checks need a real
+  Windows host per the checklists; cross-compilation, CI tests or the old Python issue 1 are not
+  acceptance. Never use Windows rsync (cwRsync/Cygwin) as `ssh-pipe -e`; use `jms sftp` or `--via
+  tunnel`.
+- **Tunnel/forward data-plane changes require a real benchmark regression (mandatory).** Any change
+  touching post-establishment tunnel/forward data paths, link reuse/rebuild, revalidation or
+  auth-recovery placement, `handleOpen`, `serveForwardConn`, `bridgeForward`, `ssh_opener`/
+  `direct-tcpip`, forward listener/mapping lifecycle, `RenewSession`, RPC
+  framing/handshake/half-close/stdin credit/backpressure, helper startup or TCP/stdio data paths, CLI
+  `--via tunnel`/`forward` transport/reuse/default windows, or other per-connection/per-operation
+  refactors must be measured against a real JumpServer/KoKo with a real asset and matching helper: same
+  targets/time window, strict serial, rotated path order, at least 3 rounds, comparing jms forward,
+  direct asset SSH forwarding, raw forwarding and official KoKo forwarding. Report
+  connection-to-peer-first-byte latency (sequential, 8-way, 16-way; p50/p95/max/errors) and steady-state
+  64 B echo RTT (p50/p95); add iperf3, parallel streams, loaded probe latency (or an equivalent strict
+  metric) and sshping when throughput, backpressure, concurrency or large transfers are involved. jms
+  must stay in direct SSH's latency class with no user-perceivable extra delay and no reintroduced
+  per-connection/per-operation validation, API or token cost; explain residual milliseconds. Unmeasured
+  items stay NOT RUN with redacted logs; never substitute old reports, fakes or guesses. Commit the
+  Markdown report (Version+Revision, commands, environment, results, gaps, NOT RUN, cleanup) and a
+  reproducible script (prefer `scripts/run_bench.py`) under `benchmarks/tunnel-forward/`; raw
+  results/logs stay in local gitignored `results/`; reports/scripts contain no secrets or real identities
+  and do not overwrite local `results/main/`.
 
-CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在 `main` 推送、Pull
-Request 和手动触发时运行，矩阵为 `ubuntu-latest` 与 `macos-15-intel`。使用
-Intel macOS runner 以避免 GitHub 托管 arm64 队列的容量波动；发布仍构建 amd64 与
-arm64，arm64 行为另需在本地 macOS 验证。每个矩阵任务
-执行：
+## 4. Compatibility and change control
 
-1. `gofmt` 检查；
-2. `go mod tidy` 后确认 `go.mod`/`go.sum` 无差异；
-3. `go vet ./...`；
-4. `CI=1 go test -race ./...`；
-5. 构建 `bin/jms` 并冒烟 `--version`、`--help`。
+Public contracts (changes need motivation, compatibility review, tests and docs): root package
+`github.com/GCS-ZHN/jms-cli` (`jms`) exported symbols/behavior; CLI commands, flags, defaults, exit
+codes, stdout/stderr semantics and target syntax; `tunnel up|status|down`, `forward up|status|down`,
+`serve`, `--via tunnel` (only `tunnel`) and `stat` arguments/windows/exit codes/output schemas; status
+JSON fields, `protocol_version` (local 2, including the backwards-compatible `RenewSession` request used
+only with a same-build owner) and `helper_protocol_version` (RPC 3), build-identity/capability checks,
+no-takeover/no-replay semantics, `state` limited to `ready`/`degraded`/`shutting_down` (no `auth` field,
+no `auth=...`; legacy `state=auth_expired` projects as `degraded`); config paths, v1/v2 YAML, backend
+selection, migration and safe deletion; SFTP/ssh-pipe semantics and `auto` fallback/no-retry boundary.
 
-CI 不配置任何 JumpServer 凭据、真实配置或系统钥匙串权限。真实 JumpServer、PTY、
-rsync 和 tunnel 验收由维护者在授权环境单独运行并记录到
-`testdata/acceptance/`（tunnel/`serve`/`stat` 记录到 `TUNNEL_CHECKLIST.md`）；本地 fake
-测试只用于协议回归，不是验收证据。Tunnel 真机验收还需要 KoKo 开启 VS Code 隧道/本地端口
-转发、真实本地 PTY/rsync/文件与匹配构建的资产 helper；`stat` 必须用固定窗口并在 owner
-setup 后测量，写明未运行项。
+- Semantic versioning: breaking changes need a new major version; Go v2+ modules need a `/v2` (or higher)
+  module path; compatible features are minor, fixes patch. Deprecations are announced and kept for at
+  least one minor release where feasible.
+- v1 configs stay readable; v1 → v2 is explicit migration only. Keyring configs must not silently
+  downgrade to AES. Do not change global `--config`, backend fallback, exit codes or CLI contracts
+  without reason.
+- Tunnel and `stat` are CLI-only; do not add them to the root package. Protocol versions, capability
+  sets, status fields and helper startup are compatibility-sensitive: evaluate old/new build rejection
+  and explicit-stop behavior; no silent mixed-version interop or automatic owner takeover. The v1.2.3
+  pure-data-plane rule is a hard compatibility/performance contract.
 
-测试规则、钥匙串红线与真实资源隔离要求以 [DEVELOP.md](DEVELOP.md) 和
-[AGENTS.md](AGENTS.md) 为准。任何新增测试都不得依赖用户真实配置、写入真实凭据进入
-仓库/日志，或静默跳过失败。
+## 5. Dependencies, toolchain and workflows
 
-## 4. 兼容性与变更控制
+- Go version comes from `go.mod` (currently 1.27.5); CI uses `setup-go` with `go-version-file: go.mod`.
+  Upgrade Go in a separate commit after full CI and a snapshot check.
+- Add dependencies only when necessary: `go get module@version`, then `go mod tidy`; commit
+  `go.mod`/`go.sum` together and explain purpose and license impact in the PR. Keep Windows-only
+  dependencies (e.g. `go-winio`) behind Windows build constraints.
+- Actions use explicit released major tags; GoReleaser is pinned to **v2.20.7** in the release workflow.
+  Upgrade them as separate maintenance changes with CI and `goreleaser check`/snapshot evidence.
+- No CI step may need real credentials, real keyring or personal config. New workflows use least
+  privilege and explicit permissions, with no arbitrary scripts in tag releases. CI has `contents: read`;
+  release has `contents: write` only for publishing.
 
-以下都属于公开契约，修改时需要明确动机、兼容性评估、测试和文档：
+## 6. Review checklist
 
-- 根包 `github.com/GCS-ZHN/jms-cli`（package `jms`）的导出符号及行为；
-- CLI 命令、参数、退出码、stdout/stderr 语义与目标语法；
-- `tunnel up|status|down`、`serve`、`--via tunnel`（仅 `tunnel`）、`jms stat` 的参数/窗口/
-  退出码/输出 schema；tunnel status JSON 字段、`protocol_version`（本地=2，含向后兼容的
-  `RenewSession` 请求，仅同构建 owner 使用）与 `helper_protocol_version`（RPC=3）、构建
-  身份/能力检查及不接管/不重放语义；`state` 仅 `ready`/`degraded`/`shutting_down`，状态
-  只展示隧道自身信息（不含 `auth` 字段，人类输出无 `auth=...`；认证续期失败仅作 owner
-  内部待刷新诊断与操作错误原因）；
-- 配置路径、v1/v2 YAML 结构、凭据后端选择、迁移与安全删除行为；
-- SFTP/ssh-pipe 传输语义及 `auto` 后端的回退/不重试边界。
+- Behavior meets the goal and covers errors, cancellation, timeouts, concurrency and resource closing;
+  public contracts, v1 config reading and security boundaries are preserved; no credentials, real
+  hostnames/IPs/accounts, log leaks or unredacted output; tests are real, stable and reproducible, with
+  skip/fake results not recorded as acceptance.
+- **Tunnel/forward:** verify the hard contracts in [DEVELOP.md](DEVELOP.md) §5–6. Build identity
+  (`Version`+`Revision`), RPC protocol 3 and required capabilities are checked before any token; helper
+  announces before receiving the private token; session/refresh credentials travel only via the inherited
+  stdin private pipe or owner-only local control endpoint, stay in memory and never appear in
+  files/argv/environment/status/logs/errors; the owner never reads config/keyring/Web auth cache. Check
+  401/explicit auth 403 bounded in-memory renewal and one REST retry; failure leaves only an internal
+  pending-refresh diagnostic (not in status) and keeps owner/listeners/mappings. `RenewSession` hot-swaps
+  a same-build owner over the owner-only endpoint without recreating the owner, losing mappings or
+  replaying started work; Open-based commands retry the pre-start rebuild/Open once; `forward up`/`tunnel
+  up` proactively handle a pending diagnostic; `ssh-pipe` never reads stdin; `status`/`down` never login
+  or refresh. The daemon checks its own compiled build; `RevalidateAsset` runs only on link
+  establish/rebuild (account in `permed_accounts`, protocol in `permed_protocols`; revocation →
+  `ErrIdentityChanged`, not auth expiry); a healthy link serves every operation and new forward
+  connection with zero asset API/token, including concurrency; concurrent rebuilds share one attempt
+  including failure; no per-connection revalidation; no replay. Local control is owner-only (Unix socket;
+  Windows current-user ACL named pipe + peer SID; no local TCP); helper binds loopback only, forwards
+  only the fixed terminal env allowlist and never resolves `sftp-server` through `PATH`/shell; Windows
+  readiness passes only a random non-secret pipe name via environment and validates parent/child PIDs;
+  status contains no token/cookie and no `auth` field; `state` is `ready`/`degraded`/`shutting_down` with
+  legacy `auth_expired` shown as `degraded`; pending opens block idle and failed setup does not reset it;
+  pending refresh keeps forward listeners/mappings; process groups and endpoints are cleaned on
+  cancel/down/helper death. Forward-specific: mapping bind/rollback, persistent vs foreground lifetime,
+  independent TCP half-close via helper RPC `tcp` + explicit EOF frames (KoKo channel EOF cannot express
+  it), helper protocol 3, mapping counts, explicit non-loopback warning.
+- **`stat`:** window/exit codes, upper bound captured before login, incomplete pagination returned as
+  error rather than 0, fixed window with complete query proof, whitelist redaction and unknown status
+  retention, control-character replacement in human labels.
+- **Data-plane benchmark:** for any change in the mandatory trigger scope, a real-environment comparison
+  was run per section 3 (same targets/window, strict serial, rotated order, ≥3 rounds, jms vs direct
+  asset SSH vs raw vs official KoKo; first-byte latency sequential/8/16 p50/p95/max/errors and steady 64
+  B echo RTT p50/p95; plus iperf3/parallel/loaded-probe/sshping when relevant). The Markdown report and
+  reproducible script are committed under `benchmarks/tunnel-forward/`; raw artifacts stay local and
+  gitignored; NOT RUN items are honest; no old report, unit test or fake data is cited as
+  latency/throughput proof.
+- **Redaction audit:** PR diff, body, code, scripts, reports, examples and commit messages contain no
+  real test/asset accounts, passwords, OTP secrets, Bearer/cookie/token values, private keys, real
+  hostnames/private IPs, SSH usernames, key paths or real config fragments. Benchmark scripts have no
+  personal defaults (inputs come from CLI args/env/local config at runtime). `results/`, `.work/`, raw
+  logs and similar artifacts are gitignored and absent from the PR. A mistaken commit is removed from the
+  branch working tree and history before merge (force-push if needed); a real credential leak is a
+  security incident requiring rotation and impact assessment.
+- CI checks pass; new workflows have least privilege.
 
-兼容性规则：
+## 7. Version and release process
 
-- 遵守语义化版本；破坏性变更只进入新的主版本。Go 的 v2 及以后模块必须使用
-  `/v2`（或更高）模块路径，不能在同一导入路径下静默破坏 API。
-- 可向后兼容的新功能进入次版本；向后兼容的修复进入补丁版本。
-- 废弃接口或行为应先在文档和发布说明中声明，尽可能保留至少一个次版本后再移除。
-- v1 配置必须继续可读；v1 → v2 只能显式迁移，不得静默升级或自动降级。
-  keyring 配置不得回退为 AES 明文/可解密凭据。
-- 不无理由改变全局 `--config`、后端回退、退出码和 CLI 契约。
-- Tunnel 与 `stat` 是 CLI-only 扩展；根包公开 API 不增加 tunnel/stat 能力。
-  修改 tunnel 协议版本、能力集合、status 字段或 helper 启动协议属于兼容性变更，
-  需评估新旧构建/owner 的拒绝与显式停止策略，不得引入静默混版本或自动接管。
-
-## 5. 依赖、工具链与工作流维护
-
-- Go 版本以 `go.mod` 为准（当前 1.27.5）；CI 使用 `setup-go` 的
-  `go-version-file: go.mod`。升级 Go 要单独提交，并在 Linux/macOS 上通过完整 CI
-  与一次发布快照验证。
-- 只添加必要依赖；使用 `go get module@version` 后运行 `go mod tidy`，同时提交
-  `go.mod`、`go.sum`，在 PR 中说明用途与许可证影响。
-- GitHub Actions 使用明确的已发布主版本标签；GoReleaser 在发布工作流中固定到
-  已验证版本（当前 `v2.20.7`）。升级 Actions/GoReleaser 作为独立维护改动，保留
-  CI 与 `goreleaser check`/snapshot 证据。
-- 不在 CI 中引入需要真实凭据、真实钥匙串或外部个人配置的步骤。新增工作流必须
-  设置最小权限、明确权限范围并避免在 tag 发布中执行任意脚本。
-
-## 6. 评审清单
-
-评审者重点确认：
-
-- 行为是否符合目标，是否覆盖错误、取消、超时、并发和资源关闭；
-- 是否破坏公开契约、配置 v1 读取或安全边界；
-- 是否包含凭据、真实主机信息、日志泄密或未脱敏输出；
-- 测试是否真实、稳定、可重复；是否误把 skip/fake 当作真实验收；
-- 涉及 tunnel 时：构建身份/RPC 协议/能力是否在发 token 前校验、会话是否只经私有管道交接且
-  续期凭据仅存内存且不落盘/不进 argv/env/status/日志、owner 是否不读配置/钥匙串/Web 缓存、
-  401/明确认证 403 是否用内存凭据有界续期并只重试原 REST 一次、续期失败后是否经
-  owner-only 本地控制端点 `RenewSession` 热替换而不重建 owner/不丢 forward 映射、
-  Open 型命令是否仅在操作开始前失败后重试 Open 一次、`forward up`/`tunnel up` 是否主动
-  检查内部待刷新诊断后刷新并继续（不调用/不重试 Open）、CLI `tunnelRenewState` 是否先以
-  `ListAssets(limit=1)` 轻量已认证 GET 验证新会话、交互命令可 MFA 而 `ssh-pipe` 不读
-  stdin、操作是否不重放、取消/down/helper 死亡是否清理
-  进程组与本地控制端点、本地控制是否
-  仅 owner-only 本地端点（Unix socket 或当前用户 ACL 命名管道+对端 SID，且无本地 TCP）、
-  Windows readiness 是否只传非秘密管道名并校验 PID、状态是否不含 token/cookie、helper 是否只绑定 loopback 且不转发
-  任意环境变量/不查 `PATH`、daemon 是否以自身编译构建核对请求的 owner/helper 构建与 RPC
-  协议、是否只在建立/重建资产链路时按实时 `permed_accounts`/`permed_protocols` 校验账号/
-  协议且把权限撤销映射为身份变更而非认证过期、健康链路下所有 `--via tunnel` 操作与
-  forward 新连接是否完全不访问 JumpServer API/不创建 token、`state`/`link` 投影（status
-  只展示隧道自身状态，不含
-  `auth` 字段）与续期失败后的内部待刷新/恢复语义是否正确（不是 tunnel 过期、不阻塞已有流、
-  有 forward listener 时不因 idle 退出）、旧 protocol-2 owner 遗留 `state=auth_expired` 是否
-  在展示层归一化为 `state=degraded`、
-  正在 setup 的 open 是否阻止 idle 抢跑且失败不重置 idle；
-  涉及 `stat` 时：窗口/退出码、登录前捕获上界、分页不完整是否报错而非 0、脱敏白名单与未知
-  状态是否保留、人类输出是否替换服务端标签控制字符；
-- 是否更新了文档、验收记录、许可证/依赖说明（如适用）；
-- 涉及 tunnel/forward 数据面、链路复用/重建、helper RPC/建连/背压或权限校验位置时，
-  是否按 [AGENTS.md](AGENTS.md) 的“Tunnel/forward 数据面变更强制基准回归”要求在真实
-  JumpServer/KoKo 环境完成对比基准，并把 Markdown 报告与可复现脚本随代码一起提交；
-  原始结果/日志只保存在本地并被 gitignore，不得提交；是否如实记录 NOT RUN，不得用单测、
-  旧报告或 fake 数据声称延迟/吞吐达标；
-- 是否完成公开记录脱敏审计：PR diff/正文、代码、脚本、报告、示例和提交信息中不得出现
-  真实测试账号/资产账号、密码、OTP/token/cookie/私钥、真实主机名/私有 IP、SSH 用户名、
-  密钥路径或真实 config 片段；基准脚本不得内置个人环境默认值；`results/`、`.work/`、
-  原始日志等过程文件必须被 gitignore 且不在 PR 中；误提交必须从分支历史清除，真实凭据
-  泄漏需按安全事件轮换；
-- CI 所需检查是否全部通过，新增工作流是否有最小权限。
-
-## 7. 版本与发布
-
-版本格式为 `vMAJOR.MINOR.PATCH`，必要时使用 `vX.Y.Z-rc.N` 预发布标签。所有正式
-发布使用 annotated tag，且只能从 `main` 上的提交创建：
+Versions are `vMAJOR.MINOR.PATCH`, optionally `vX.Y.Z-rc.N`. Formal releases use annotated tags on
+commits reachable from `main`:
 
 ```bash
-git tag -a v1.0.1 -m "v1.0.1"
+git tag -a v1.2.4 -m "v1.2.4"
 git push origin main
-git push origin v1.0.1
+git push origin v1.2.4
 ```
 
-发布工作流（[.github/workflows/release.yml](.github/workflows/release.yml)）
-会验证标签格式、annotated 类型和 `main` 可达性，然后运行单测并由 GoReleaser
-构建 Linux/macOS × amd64/arm64 四个 tar.gz 归档、Windows amd64 zip 归档与
-`checksums.txt`，创建 GitHub Release。Windows arm64 不在发布矩阵中。
-不发布 PyPI、npm、Homebrew、Scoop 或 WinGet。
+**Do not tag, push or release without explicit maintainer authorization.** The release workflow
+([.github/workflows/release.yml](.github/workflows/release.yml)) validates tag format, annotated type and
+`main` reachability, runs ordinary unit tests, then GoReleaser **v2.20.7** builds four Linux/macOS tar.gz
+archives (`jms-cli_<version>_<os>_<arch>`), one Windows amd64 zip and `checksums.txt`, and creates a
+GitHub Release. Windows arm64 is not in the matrix. Nothing is published to PyPI, npm, Homebrew, Scoop or
+WinGet. Published tags are never moved or reused; defects get a new patch release with an explanation.
+`v0.1.0`/`v0.2.0` are permanent Python-history tags. Release history and verification status live in
+[docs/releases.md](docs/releases.md).
 
-发布前检查：
+Pre-release checklist: (1) `main` synced/clean, `gofmt`/vet/unit/race and CI green; (2) real-environment
+changes recorded in checklists with unexecuted items still NOT RUN/BLOCKED; (3) `goreleaser check` and
+`goreleaser release --snapshot --clean --skip=publish` validate archives and version injection locally
+(never publishes); (4) update [README.md](README.md)/`README_zh.md`, the affected English + `_zh` docs,
+`DEVELOP.md`/`DEVELOP_zh.md`, `AGENTS.md`, [docs/releases.md](docs/releases.md)/`docs/releases_zh.md`,
+compatibility/limitations and acceptance records; for tunnel/forward/stat releases confirm artifacts
+carry a verifiable `Version`+`Revision` and review
+[TUNNEL_CHECKLIST.md](testdata/acceptance/TUNNEL_CHECKLIST.md) live results and NOT RUN limits; (5) with
+authorization create/push the annotated tag, monitor the Release workflow, verify all five archives,
+`checksums.txt`, archive contents (`jms`/`jms.exe`, `LICENSE`, `README.md`), `jms --version` and build
+identity.
 
-1. `main` 与远端同步、工作树干净，普通单元测试和 race 门禁通过；
-2. 需要真实环境的变更已完成真机验收并写入对应清单，未覆盖项明确记录；
-3. 运行 `goreleaser check` 并通过 `goreleaser release --snapshot --clean --skip=publish`
-   验证归档与版本注入；
-4. 更新 README 发布状态、兼容性/限制和验收记录；若发布包含 tunnel，确认发布产物带可验证的
-   `Version`+`Revision` 构建身份，并核对 `TUNNEL_CHECKLIST.md` 中真机复审结果
-   （TUN-12 在 `fb69299`、TUN-13 在 `2f03fb3`、TUN-14 在 `818e1a6` 上完成；`93a46dc`
-   的 helper ready 顺序修复以 stress/race 测试复核）与仍在范围内的 NOT RUN 限制；
-5. 创建并推送 annotated tag，监控 Release workflow，核对四个归档、
-   `checksums.txt` 和产物内 `jms --version`。
+## 8. Security and credentials
 
-已发布的 tag 不可移动或复用；发现缺陷时发布新的补丁版本，并在发布说明中解释。
-`v0.1.0`/`v0.2.0` 是 Python 历史标签，永久保留为历史。
+- Never write real passwords, OTP secrets, cookies, Bearer tokens, config files or private keys into the
+  repository, issues, PRs, logs, CI variables or release artifacts. Tests receive authorized credentials
+  only via environment variables or temp config; real output is redacted.
+- Real keyring operations happen only with real HOME, a unique test service/alias and exact recorded IDs.
+  **Never access the real system keyring with a temporary HOME**; never batch-delete or enumerate keyring
+  entries. CI/headless environments skip before touching the keyring; fake keyrings test error branches
+  only.
+- Report security problems privately via the repository's GitHub Security Advisories with minimal,
+  redacted reproduction; do not open a public issue for a vulnerability.
+- Least privilege for dependencies, workflows and release credentials. Do not commit `bin/`, `dist/`,
+  `config.yaml`, `.env`, coverage output or any real credentials.
+- Tunnel rules: the authenticated API session and in-memory refresh credentials (username/password/OTP
+  secret) go only over the inherited stdin private pipe to the local owner (memory only; never
+  disk/argv/env/status/logs). The owner may use them for bounded API bearer renewal but does not read
+  config/keyring/Web cache or persist anything. After renewal failure a fresh CLI `Login` is handed over
+  only via the owner-only local control endpoint's `RenewSession`, without recreating the owner, losing
+  forward mappings or replaying started work. The helper's private token never appears in
+  status/logs/errors; local control uses no TCP; the helper binds loopback only. The daemon checks its
+  own compiled `Version`+`Revision` against the requested build/RPC protocol; live permission checks run
+  only on link establish/rebuild, and revocation is `ErrIdentityChanged`, not auth expiry. Healthy-link
+  reuse and forward data connections never call the API or create tokens; 401/explicit auth 403 use
+  bounded renewal/CLI refresh; `status`/`down` never refresh.
+- Real tunnel acceptance uses the authorized config without copying credentials or host identity into
+  records. Temporary helper paths and asset PATH installs are test artifacts: confirm absence before
+  running and clean up afterwards. Never upload helpers automatically or modify server config.
 
-## 8. 安全与凭据
+## 9. License and documentation maintenance
 
-- 绝不把真实服务器密码、OTP secret、cookie、Bearer token、配置或私钥写入仓库、
-  issue、PR、日志、CI 变量或发布产物。测试只通过环境变量或临时配置提供授权凭据。
-- 真实钥匙串只能在真实 HOME、唯一测试服务和精确 ID 下操作；禁止在临时 HOME 下
-  访问真实系统钥匙串，禁止批量删除或枚举。CI 中必须跳过且不得先接触钥匙串。
-- 安全问题不要公开开 issue；使用仓库的 GitHub Security Advisories 私下报告，
-  并附最小化、脱敏的复现信息。
-- 处理依赖、工作流或发布凭据时遵循最小权限；不提交 `bin/`、`dist/`、
-  `config.yaml`、`.env`、覆盖率产物或任何真实凭据。
-- Tunnel 的已认证 API 会话与当前服务器内存续期凭据（username/password/OTP secret）只经
-  继承 stdin 私有管道交给本地 owner（仅存内存），不落盘、不进 argv/env/status/日志；owner
-  可持有内存凭据做有界 API 登录刷新 bearer，但不读配置/钥匙串/Web 缓存，也不持久化。
-  自动续期失败后 CLI 重新 `Login` 得到的新会话与凭据只经 owner-only 本地控制端点
-  `RenewSession` 热替换，不重建 owner、不丢 forward 映射、不重放已开始操作；helper 私有
-  token 不进入状态/日志/错误；本地控制不使用 TCP，helper 只绑定 loopback。
-  daemon 不信任父进程传入的构建身份，而以自身编译的 `Version`+`Revision` 核对请求的
-  owner/helper 构建和 RPC 协议；仅在建立/重建资产链路时用已认证 GET 重新校验实时资产权限，
-  权限撤销按 `ErrIdentityChanged` 处理而非认证过期；健康链路复用与 forward 数据连接不再
-  逐次校验或访问 API；401/明确认证 403 走自动续期/CLI 刷新路径，
-  `status`/`down` 不触发刷新。
-  真机验收使用用户真实配置时不复制凭据或主机身份到记录；临时 helper 路径/临时 PATH 安装
-  只是测试产物，验证前确认不存在、验证后清理；不自动上传 helper 或修改服务端配置。
-
-## 9. 许可证、文档与长期维护
-
-- 仓库根 [LICENSE](LICENSE) 为 MITNC-1.0（SPDX：
-  `LicenseRef-MITNC-1.0`）。源码分发和发布归档必须保留该许可证；不得删除、替换
-  或弱化其中的许可条件。
-- 除非明确声明，提交的贡献按相同的 MITNC-1.0 条款提供；项目不使用 CLA。
-  新增第三方依赖必须确认其许可证与再分发要求，并在文档或发布说明中如实记录。
-- 维护者负责保持 `main` 绿灯、及时响应安全报告、更新受支持的 Go 版本和工具链，
-  并在每个版本后核对 README 发布状态与验收记录。
-- 文档语言：README 用英文；DEVELOP.md、AGENTS.md、CONTRIBUTING.md 用中文；
-  源码注释和错误文本用英文；`docs/go-tunnel.md` 用中文，验收清单与 `e2e/README.md` 用英文；
-  commit message、PR 标题/正文/评论、GitHub Release 说明、tag 说明、changelog 与发布公告
-  一律用英文。内部文档可保留中文，但对外协作与发布材料不得使用中文。新增文档遵循同一分工。
+- Root [LICENSE](LICENSE) is MITNC-1.0 (SPDX: `LicenseRef-MITNC-1.0`). Source distributions and release
+  archives must retain it; never delete, replace or weaken its terms. Unless explicitly stated otherwise,
+  contributions are under the same MITNC-1.0 terms; the project uses no CLA. New third-party dependencies
+  require license/redistribution review and accurate documentation.
+- Maintainers keep `main` green, respond to security reports, update supported Go versions and
+  toolchains, and after each release verify README/release status and acceptance records.
+- **Documentation language policy:** primary documentation is English. Human-facing guides have Chinese
+  translations suffixed `_zh`: `README.md`/`README_zh.md`, `docs/usage.md`/`docs/usage_zh.md`,
+  `docs/library.md`/`docs/library_zh.md`, `docs/tunnel.md`/`docs/tunnel_zh.md`,
+  `docs/releases.md`/`docs/releases_zh.md`, `DEVELOP.md`/`DEVELOP_zh.md`,
+  `CONTRIBUTING.md`/`CONTRIBUTING_zh.md`. `AGENTS.md`, `skills/jms/*`, `e2e/README.md`,
+  `testdata/acceptance/*` checklists, `benchmarks/tunnel-forward/*` reports/scripts and `docs/history.md`
+  are English-only. Source comments and error text are English; all commits, PRs and release
+  communications are English. When behavior changes, update the English main and its `_zh` translation
+  together. The old `docs/go-tunnel.md`, `docs/go-p0.md`, `docs/go-p1.md` and
+  `docs/issue-10-tunnel-rsync-backpressure.md` were removed; old history was condensed into
+  [docs/history.md](docs/history.md), and tunnel/`serve`/`forward`/`stat` design now lives in
+  [docs/tunnel.md](docs/tunnel.md). Do not link to removed paths; update stale references you touch.
+- Document responsibilities: [README.md](README.md) is the concise landing page;
+  [docs/usage.md](docs/usage.md) is the user guide and full CLI reference;
+  [docs/library.md](docs/library.md) is the Go library guide; [docs/tunnel.md](docs/tunnel.md) owns
+  tunnel/`serve`/`forward`/`stat` design; [DEVELOP.md](DEVELOP.md) owns architecture/implementation;
+  [CONTRIBUTING.md](CONTRIBUTING.md) owns workflow/review/release; [docs/history.md](docs/history.md)
+  holds condensed engineering history; [docs/releases.md](docs/releases.md) holds release history/status.

@@ -1,149 +1,149 @@
-# jms tunnel / forward 优化后完整复测报告（2027-01-01）
+# jms tunnel / forward post-optimization full retest report (2027-01-01)
 
-测试时间：2027-01-01 10:43 – 11:19（Asia/Shanghai）<br>
-被测构建：`jms 1.2.3-dev`，revision `e2deedf30f1130b889dc943afef2c67b51f807f3`
-（commit `e2deedf`，工作树干净，`vcs.modified=false`）<br>
-本机 CLI 与资产侧 helper 使用同一源码 revision 的干净构建；本地协议 2，helper RPC 3。<br>
-测试构建来自当时 clean worktree 提交 `e2deedf`；其生产代码与随后经 PR #20 合入
-`origin/main`（merge `94bffa1`，优化代码提交 `2537f69`）完全相同（产品/测试代码仅有
-`auth_recovery_test.go` 后续 +7 行的差异）。本报告使用的是后续加固的基准脚本
-（`run_bench.py` 增加 ControlMaster、清理重试等），因此二进制内嵌 revision 与脚本/文档
-的最终提交 revision 不同；二进制内嵌 revision 仍是 `e2deedf`，本地 CLI 与 helper 两者
-一致。分支历史后来经过 rebase。
-测试对象：`<asset>`（`<asset-host>`）上的 JumpServer CE 4.10.18 / KoKo，
-资产本身也是 `<asset>`。<br>
-基线：优化前 `jms 1.2.2` 见 [REPORT.md](REPORT.md)；优化后首轮核心基准见
-[REPORT-post-opt.md](REPORT-post-opt.md)。本报告补齐首轮标为 **NOT RUN** 的吞吐、并行、
-满载延迟与 sshping，并重复验证新建连接/稳态延迟（4 流并行为单轮参考，见 3.4）。
+Test time: 2027-01-01 10:43 – 11:19 (Asia/Shanghai)<br>
+Build under test: `jms 1.2.3-dev`, revision `e2deedf30f1130b889dc943afef2c67b51f807f3`
+(commit `e2deedf`, clean worktree, `vcs.modified=false`)<br>
+Local CLI and asset-side helper are clean builds of the same source revision; local protocol 2, helper RPC 3.<br>
+The test build came from the clean worktree commit `e2deedf` at the time; its production code is fully
+identical to what was later merged into `origin/main` via PR #20 (merge `94bffa1`, optimization code commit `2537f69`)
+(the only product/test code difference is a later +7-line change in `auth_recovery_test.go`). This report uses the later-hardened benchmark scripts
+(`run_bench.py` gained ControlMaster, cleanup retries, etc.), so the revision embedded in the binaries differs from the final commit revision of the
+scripts/docs; the embedded revision is still `e2deedf`, and the local CLI and helper agree. The
+branch history was later rebased.
+Test target: JumpServer CE 4.10.18 / KoKo on `<asset>` (`<asset-host>`); the asset itself is also `<asset>`.<br>
+Baseline: pre-optimization `jms 1.2.2` in [REPORT.md](REPORT.md); first-round post-optimization core benchmark in
+[REPORT-post-opt.md](REPORT-post-opt.md). This report completes the throughput, parallel,
+loaded-latency and sshping items marked **NOT RUN** in the first round, and re-verifies new-connection/steady-state
+latency (4-stream parallel is a single-round reference, see 3.4).
 
-## 1. 结论
+## 1. Conclusions
 
-1. **优化效果再次得到确认。** 两次完整 3 轮 core 基准合并后，新建连接首字节 p50/p95：
-   - 顺序：jms **12.2 / 19.4 ms**（n=90），直连 8.6 / 16.3，KoKo 6.0 / 10.1，raw 9.0 / 15.6；
-   - 8 并发：jms **22.2 / 50.7 ms**（n=48），直连 11.7 / 29.0，KoKo 10.9 / 13.9，raw 13.3 / 84.3；
-   - 16 并发：jms **27.2 / 109.9 ms**（n=96；p95 被一轮网络离群拉高），直连 11.7 / 19.3，
-     KoKo 15.0 / 17.4，raw 19.5 / 32.0。
+1. **The optimization effect is confirmed again.** After merging two complete 3-round core benchmarks, new-connection first-byte p50/p95:
+   - Sequential: jms **12.2 / 19.4 ms** (n=90), direct 8.6 / 16.3, KoKo 6.0 / 10.1, raw 9.0 / 15.6;
+   - 8 concurrent: jms **22.2 / 50.7 ms** (n=48), direct 11.7 / 29.0, KoKo 10.9 / 13.9, raw 13.3 / 84.3;
+   - 16 concurrent: jms **27.2 / 109.9 ms** (n=96; p95 raised by one network outlier round), direct 11.7 / 19.3,
+     KoKo 15.0 / 17.4, raw 19.5 / 32.0.
 
-   旧版 v1.2.2 对应 jms p50 为 102.7 / 179.7 / 276.5 ms；现在顺序仅比直连高约 3.6 ms，
-   8/16 并发高约 10–15 ms，全部样本 0 错误。该残余来自每条连接固有的 `direct-tcpip` +
-   helper RPC 路径；旧版每连接两次串行资产 API 的 70–250 ms 延迟已消失。
-2. **稳态长连接延迟无退化。** 两次 core 合并 480 样本/路径：64 B echo p50/p95 为
-   raw 4.27/9.84、直连 5.27/12.84、KoKo 5.97/11.80、jms **6.58/14.28 ms**；jms 仅比直连高
-   约 1.3 ms p50，全部 >150 ms 样本为 0。`sshping 0.6.0` 同样显示 jms 交互回显与直连/KoKo
-   同量级（5.47 vs 5.15 / 5.88 ms）。
-3. **单流吞吐与升级前同量级，波动主要来自链路；4 流并行仅单轮参考。** iperf3 单流上行 3 轮中位：
-   raw 23.2、直连 22.3、KoKo 22.5、jms **21.7 MiB/s**；jms r0 有一次被网络/链路拉低的
-   16.0 MiB/s（含 3 个慢/零 1 s bin），r1/r2 为 22.5/21.7。单流下行：raw 21.7、直连 21.4、
-   KoKo 21.0、jms **17.7 MiB/s**（r1 所有路径同遇网络回落；jms r2 为 22.0）。4 流并行
-   仅 1 轮（偏离 AGENTS.md 至少 3 轮规则，仅作参考）：上行 jms 22.9 MiB/s（直连 22.7、
-   KoKo 24.1、raw 20.1）；下行 jms 17.0 MiB/s 低于同轮其他路径（21.0–22.2），单轮不能
-   判定是否退化，见 3.4。
-4. **满载延迟由共享 SSH/网络主导，jms 没有系统性劣化。** clean load 运行（`load-attempt5`）：
-   下载满载 probe p50/p95 为 raw 31.0/57.7、直连 82.6/147.4、KoKo 85.2/108.8、
-   jms **88.7/118.7 ms**，jms 无停顿；上传满载 probe p50/p95 为 raw 120.7/171.9、
-   直连 82.7/125.1、KoKo 82.9/110.3、jms **45.7/66.8 ms**（1 MiB 窗口主动限速、排队更少），
-   但 jms 上传在 3 轮中出现 3 个 250 ms 零吞吐 bin，最大间歇 **704 ms**、两个 probe >500 ms；
-   这是数据面已有的窗口/RTT 抖动残余，优化并未触及、也不算新的卡顿级回归。
-5. **此前 NOT RUN 的项目均已补齐（4 流并行为单轮参考），并有原始数据。** 本次所有正式阶段：
-   core（两次完整运行）、iperf、parallel、load（第 5 次尝试）、sshping（第 2 次尝试）
-   均 exit 0、清理干净；失败尝试均因资产控制面/Wi-Fi 瞬时超时或一次参数路径写错，保留在
-   结果目录中，没有被当作有效数据引用。正式结果无 **NOT RUN** 项；唯一偏离 3 轮规则的
-   是 4 流并行（仅 1 轮），结论边界见 3.4 与第 4 节。
+   Old v1.2.2 jms p50 was 102.7 / 179.7 / 276.5 ms; now sequential is only about 3.6 ms above direct, and
+   8/16 concurrency about 10–15 ms above, with 0 errors in all samples. This residual comes from the per-connection `direct-tcpip` +
+   helper RPC path; the old per-connection two serial asset API GETs (70–250 ms latency) are gone.
+2. **Steady-state long-connection latency did not regress.** Merged two core runs: 480 samples/path: 64 B echo p50/p95
+   raw 4.27/9.84, direct 5.27/12.84, KoKo 5.97/11.80, jms **6.58/14.28 ms**; jms is only about 1.3 ms p50 above direct,
+   with 0 samples >150 ms. `sshping 0.6.0` also shows jms interactive echo in the same range as direct/KoKo
+   (5.47 vs 5.15 / 5.88 ms).
+3. **Single-stream throughput is the same order as before the upgrade, with fluctuation mainly from the link; 4-stream parallel is a single-round reference only.** iperf3 single-stream upload 3-round medians:
+   raw 23.2, direct 22.3, KoKo 22.5, jms **21.7 MiB/s**; jms r0 had one 16.0 MiB/s pulled down by network/link
+   (with 3 slow/zero 1 s bins), r1/r2 were 22.5/21.7. Single-stream download: raw 21.7, direct 21.4,
+   KoKo 21.0, jms **17.7 MiB/s** (all paths encountered a network dip in r1; jms r2 was 22.0). 4-stream parallel
+   only 1 round (deviates from the AGENTS.md minimum of 3 rounds; reference only): upload jms 22.9 MiB/s (direct 22.7,
+   KoKo 24.1, raw 20.1); download jms 17.0 MiB/s below the other paths in the same round (21.0–22.2);
+   a single round cannot determine whether there is a regression, see 3.4.
+4. **Loaded latency is dominated by shared SSH/network; jms has no systematic degradation.** Clean load run (`load-attempt5`):
+   download-load probe p50/p95 raw 31.0/57.7, direct 82.6/147.4, KoKo 85.2/108.8,
+   jms **88.7/118.7 ms**, jms had no stalls; upload-load probe p50/p95 raw 120.7/171.9,
+   direct 82.7/125.1, KoKo 82.9/110.3, jms **45.7/66.8 ms** (the 1 MiB window actively throttles, less queueing),
+   but jms upload had 3 zero-throughput 250 ms bins in 3 rounds, max gap **704 ms**, and two probes >500 ms;
+   this is the existing data-plane window/RTT jitter residual, untouched by the optimization and not a new stutter-level regression.
+5. **All previously NOT RUN items are now completed (4-stream parallel is a single-round reference), with raw data.** All formal phases this run:
+   core (two complete runs), iperf, parallel, load (attempt 5), sshping (attempt 2)
+   all exited 0 and cleaned up cleanly; failed attempts were due to transient asset control-plane/Wi-Fi timeouts or one wrong parameter path
+   and are retained in the results directories without being cited as valid data. Formal results have no **NOT RUN** items; the only deviation from the 3-round rule
+   is 4-stream parallel (1 round only); conclusion boundary in 3.4 and Section 4.
 
-## 2. 构建、环境与基准方法
+## 2. Build, environment and benchmark method
 
-- **构建**：本地与资产 helper 均由 clean worktree `e2deedf` 构建，ldflags 注入
-  `Version=1.2.3-dev`；两者 `go version -m` 均显示
-  `vcs.revision=e2deedf30f1130b889dc943afef2c67b51f807f3`、`vcs.modified=false`。
-  `owner_up.json` 中 daemon/helper/client 版本与 revision 全部一致。
-- **环境**：macOS arm64（OpenSSH_10.6p1）、Linux x86_64 资产（16 vCPU）、Go 1.27.5；
-  iperf3 3.18、sshping 0.6.0；本机与资产均经 Wi-Fi。测试期间 ICMP RTT 在约 3.5–154 ms 间
-  大幅波动，资产控制面 SSH 多次出现 20–30 s 超时（详见第 5 节），与首轮环境一致。完整元数据
-  见各阶段 `environment.json` 和 `meta.json`。
-- **四条路径**：与基线相同：
-  - raw：本机直接 TCP 到资产 benchserver（5202）/iperf3（5201）；
-  - direct：stock OpenSSH `-N -T -L` 密钥认证直连资产 22；
-  - koko：stock OpenSSH 无 PTY 会话 + 官方三段直接登录名，等待 5 s 让 KoKo 注册隧道会话后 `-L`；
-  - jms：`jms tunnel up --serve-command <同构建 helper> --stdin-window 1MiB` + `jms forward up`。
-- **工具与统计**：iperf3 3.18（32 KiB 帧环境下的标准 TCP 基准）；sshping 0.6.0；
-  自定义 benchserver/benchclient 补齐逐请求 RTT、首字节建连延迟与满载 probe。所有测量严格
-  串行、按轮换路径顺序执行、每轮前健康检查。core 做了 **两次完整 3 轮**（`core`、
-  `core-attempt3`），下文合并呈现并单列离群；iperf3 与 load 各 3 轮、sshping 3 次/目标；
-  4 流并行仅 1 轮（`--parallel-rounds 1`，偏离 AGENTS.md 至少 3 轮要求，仅作参考）。
-- **本轮对基准脚本的加固**（仅基准脚本，不影响产品代码或被测数据面）：
-  修复了远端多 PID 清理用逗号拼接导致 `kill` 失效的问题；清理失败/残留会进入失败并传播为
-  非零退出码；清理命令瞬态失败重试，验证通过时不误报；健康检查增加最多 3 次短暂重试；
-  控制面 setup/cleanup 使用独立 ControlMaster（可通过 `JMS_BENCH_CONTROL_PATH` 复用已建
-  master），避免短时间内大量新建 SSH 连接触发失败；本地清理检查全部 bench/iperf/nested
-  端口；修正 sshping 摘要中的参数标注。详见 `scripts/run_bench.py` 与 `BENCH_RUNNER.md`。
+- **Build**: local and asset helper both built from clean worktree `e2deedf`, ldflags inject
+  `Version=1.2.3-dev`; both `go version -m` show
+  `vcs.revision=e2deedf30f1130b889dc943afef2c67b51f807f3`, `vcs.modified=false`.
+  `owner_up.json` shows daemon/helper/client version and revision all consistent.
+- **Environment**: macOS arm64 (OpenSSH_10.6p1), Linux x86_64 asset (16 vCPU), Go 1.27.5;
+  iperf3 3.18, sshping 0.6.0; both local and asset over Wi-Fi. During the test ICMP RTT varied widely between about 3.5–154 ms,
+  and the asset control-plane SSH repeatedly timed out for 20–30 s (see Section 5), consistent with the first-round environment. Full metadata
+  in each phase's `environment.json` and `meta.json`.
+- **Four paths**: same as baseline:
+  - raw: local direct TCP to asset benchserver (5202)/iperf3 (5201);
+  - direct: stock OpenSSH `-N -T -L` key authentication directly to asset 22;
+  - koko: stock OpenSSH no-PTY session + official three-part direct-login name, wait 5 s for KoKo to register the tunnel session then `-L`;
+  - jms: `jms tunnel up --serve-command <same-build helper> --stdin-window 1MiB` + `jms forward up`.
+- **Tools and statistics**: iperf3 3.18 (standard TCP benchmark in a 32 KiB frame environment); sshping 0.6.0;
+  custom benchserver/benchclient add per-request RTT, first-byte connection latency and loaded probe. All measurements strictly
+  serial, rotated path order, health check before each round. Core did **two complete 3-round runs** (`core`,
+  `core-attempt3`), presented merged below with outliers listed separately; iperf3 and load 3 rounds each, sshping 3/target;
+  4-stream parallel only 1 round (`--parallel-rounds 1`, deviating from the AGENTS.md minimum of 3 rounds, reference only).
+- **Benchmark-script hardening this round** (benchmark scripts only; does not affect product code or the measured data plane):
+  fixed remote multi-PID cleanup where comma concatenation made `kill` ineffective; cleanup failures/residuals enter failures and propagate as a
+  non-zero exit code; cleanup command transient failures retry, and verification success avoids false alarms; health checks add up to 3 short retries;
+  control-plane setup/cleanup uses a separate ControlMaster (can reuse an established master via
+  `JMS_BENCH_CONTROL_PATH`), avoiding failures from many new SSH connections in a short time; local cleanup checks all bench/iperf/nested
+  ports; fixed parameter labeling in sshping summaries. See `scripts/run_bench.py` and `BENCH_RUNNER.md`.
 
-## 3. 结果
+## 3. Results
 
-### 3.1 新建连接首字节延迟（两次完整 3 轮合并）
+### 3.1 New-connection first-byte latency (two complete 3-round runs merged)
 
-测量口径不变：本地应用 `connect()` 到目标服务 accept 后发回首字节。
+The measurement definition is unchanged: from local application `connect()` to the first byte returned after the target service accepts.
 
-| 场景（样本数/路径） | 路径 | mean ms | p50 ms | p95 ms | max ms | errors |
+| Scenario (samples/path) | Path | mean ms | p50 ms | p95 ms | max ms | errors |
 |---|---|---:|---:|---:|---:|---:|
-| 顺序 15 连接 ×6 轮（90） | raw | 9.7 | 9.0 | 15.6 | 23.2 | 0 |
+| Sequential 15 connections ×6 rounds (90) | raw | 9.7 | 9.0 | 15.6 | 23.2 | 0 |
 |  | direct | 9.8 | 8.6 | 16.3 | 25.0 | 0 |
 |  | koko | 6.8 | 6.0 | 10.1 | 20.7 | 0 |
 |  | **jms** | **13.0** | **12.2** | **19.4** | **24.7** | **0** |
-| 8 并发 ×6 轮（48） | raw | 24.9 | 13.3 | 84.3 | 85.5 | 0 |
+| 8 concurrent ×6 rounds (48) | raw | 24.9 | 13.3 | 84.3 | 85.5 | 0 |
 |  | direct | 14.0 | 11.7 | 29.0 | 29.1 | 0 |
 |  | koko | 10.8 | 10.9 | 13.9 | 14.0 | 0 |
 |  | **jms** | **26.5** | **22.2** | **50.7** | **50.8** | **0** |
-| 16 并发 ×6 轮（96） | raw | 19.8 | 19.5 | 32.0 | 32.3 | 0 |
+| 16 concurrent ×6 rounds (96) | raw | 19.8 | 19.5 | 32.0 | 32.3 | 0 |
 |  | direct | 13.0 | 11.7 | 19.3 | 19.8 | 0 |
 |  | koko | 13.9 | 15.0 | 17.4 | 17.9 | 0 |
 |  | **jms** | **40.4** | **27.2** | **109.9** | **110.6** | **0** |
 
-两次独立运行分解（p50 / p95 ms）：
+Breakdown of the two independent runs (p50 / p95 ms):
 
-| 场景 | 运行 | raw | direct | koko | jms |
+| Scenario | Run | raw | direct | koko | jms |
 |---|---|---:|---:|---:|---:|
-| 顺序 | Run A（`core`，10:50） | 8.1 / 13.0 | 7.6 / 15.3 | 5.8 / 9.8 | 11.3 / 16.5 |
-| 顺序 | Run B（`core-attempt3`，11:17） | 10.0 / 15.8 | 9.6 / 19.2 | 6.5 / 10.1 | 13.5 / 20.5 |
-| 8 并发 | Run A | 13.1 / 17.7 | 11.5 / 29.1 | 9.7 / 11.3 | 21.9 / 22.4 |
-| 8 并发 | Run B | 13.7 / 84.9 | 11.8 / 12.7 | 11.7 / 14.0 | 25.5 / 50.7 |
-| 16 并发 | Run A | 19.7 / 24.0 | 11.5 / 14.1 | 15.4 / 17.6 | 28.7 / 110.0 |
-| 16 并发 | Run B | 19.3 / 32.2 | 11.9 / 19.7 | 14.6 / 17.0 | 25.7 / 30.2 |
+| Sequential | Run A (`core`, 10:50) | 8.1 / 13.0 | 7.6 / 15.3 | 5.8 / 9.8 | 11.3 / 16.5 |
+| Sequential | Run B (`core-attempt3`, 11:17) | 10.0 / 15.8 | 9.6 / 19.2 | 6.5 / 10.1 | 13.5 / 20.5 |
+| 8 concurrent | Run A | 13.1 / 17.7 | 11.5 / 29.1 | 9.7 / 11.3 | 21.9 / 22.4 |
+| 8 concurrent | Run B | 13.7 / 84.9 | 11.8 / 12.7 | 11.7 / 14.0 | 25.5 / 50.7 |
+| 16 concurrent | Run A | 19.7 / 24.0 | 11.5 / 14.1 | 15.4 / 17.6 | 28.7 / 110.0 |
+| 16 concurrent | Run B | 19.3 / 32.2 | 11.9 / 19.7 | 14.6 / 17.0 | 25.7 / 30.2 |
 
-离群说明：
-- Run A 的 Round 2，16 并发 jms 整批 16 个样本均约 109–110 ms；同一轮 raw/direct/koko 为
-  19/11/17 ms。该轮所有样本高度一致，像一次短暂链路/调度停顿；没有证据表明重新引入了
-  每连接权限 API（生产代码与 `2537f69`/当前 `origin/main` 相同）。
-- Run B 的 8 并发 jms 有一轮整批约 50.5–50.8 ms；同次运行 raw 的 Round 0 整批约 80–85 ms。
-- Run B 的 16 并发 jms 干净：25.7 / 30.2 ms，与首轮优化后的 20.8 / 36.3 ms 同一量级。
-- 上述离群决定 p95 时不应忽略，但 p50、跨路径相对量级和两次重跑均支持“新建连接已从
-  100–280 ms 降至 10–30 ms 量级”的结论；与当前 Wi-Fi 抖动时的 raw/direct 偶发批量延迟
-  一致，属于环境残余。
+Outlier notes:
+- Run A Round 2, 16-concurrent jms: all 16 samples in the batch were about 109–110 ms; same-round raw/direct/koko were
+  19/11/17 ms. All samples in that round were highly consistent, like a brief link/scheduling pause; there is no evidence that
+  per-connection permission API calls were reintroduced (production code identical to `2537f69`/current `origin/main`).
+- Run B 8-concurrent jms had one batch of about 50.5–50.8 ms; in the same run raw Round 0 had a batch of about 80–85 ms.
+- Run B 16-concurrent jms is clean: 25.7 / 30.2 ms, same order as the first post-optimization round's 20.8 / 36.3 ms.
+- These outliers should not be ignored when interpreting p95, but p50, cross-path relative order and the two reruns all support
+  "new connections dropped from 100–280 ms to the 10–30 ms order"; consistent with occasional batch latency on raw/direct during
+  current Wi-Fi jitter, an environmental residual.
 
-与旧版基线/首轮优化对比（jms p50 ms）：
+Comparison with old baseline/first optimization round (jms p50 ms):
 
-| 场景 | v1.2.2 优化前 | 优化后首轮 `9d6bcf2` | 本次两次合并 |
+| Scenario | v1.2.2 pre-optimization | First post-opt round `9d6bcf2` | This run's merged two |
 |---|---:|---:|---:|
-| 顺序 | 102.7 | 12.4 | **12.2** |
-| 8 并发 | 179.7 | 18.3 | **22.2** |
-| 16 并发 | 276.5 | 20.8 | **27.2**（干净轮 25.7） |
+| Sequential | 102.7 | 12.4 | **12.2** |
+| 8 concurrent | 179.7 | 18.3 | **22.2** |
+| 16 concurrent | 276.5 | 20.8 | **27.2** (clean round 25.7) |
 
-### 3.2 稳态 echo RTT 与 burst（两次完整 3 轮合并，480 样本/路径）
+### 3.2 Steady-state echo RTT and burst (two complete 3-round runs merged, 480 samples/path)
 
-| 路径 | mean ms | p50 ms | p95 ms | p99 ms | max ms | >150 ms |
+| Path | mean ms | p50 ms | p95 ms | p99 ms | max ms | >150 ms |
 |---|---:|---:|---:|---:|---:|---:|
 | raw | 5.16 | 4.27 | 9.84 | 16.66 | 20.33 | 0 |
 | direct | 6.71 | 5.27 | 12.84 | 20.16 | 73.57 | 0 |
 | koko | 6.95 | 5.97 | 11.80 | 21.06 | 32.62 | 0 |
 | jms | 7.53 | 6.58 | 14.28 | 21.10 | 30.91 | 0 |
 
-- jms p50 相对 direct 仅 +1.31 ms、相对 koko +0.61 ms；p95 相对 direct +1.44 ms。
-  两次运行分别：jms 5.8/11.8 ms（Run A）与 7.2/16.2 ms（Run B），没有退化。
-- 50 连发 burst 总耗时中位：raw 6.4/7.6 ms、direct 10.2/10.2 ms、koko 7.4/7.6 ms、
-  jms **5.7/7.4 ms**（Run A/Run B）；jms 无连续小包异常。
+- jms p50 is only +1.31 ms vs direct and +0.61 ms vs koko; p95 is +1.44 ms vs direct.
+  The two runs separately: jms 5.8/11.8 ms (Run A) and 7.2/16.2 ms (Run B), no regression.
+- 50-burst total median: raw 6.4/7.6 ms, direct 10.2/10.2 ms, koko 7.4/7.6 ms,
+  jms **5.7/7.4 ms** (Run A/Run B); no consecutive small-packet anomaly for jms.
 
-### 3.3 iperf3 单流吞吐（10 s，3 轮，权威运行 `iperf`）
+### 3.3 iperf3 single-stream throughput (10 s, 3 rounds, authoritative run `iperf`)
 
-| 路径 | 方向 | 各轮 MiB/s | 中位 MiB/s | 最小–最大 | 1 s bin 最小/中位/最大 | slow 1 s bins |
+| Path | Direction | Per-round MiB/s | Median MiB/s | Min–Max | 1 s bin min/median/max | slow 1 s bins |
 |---|---|---:|---:|---:|---:|---:|
 | raw | upload | 24.0, 23.2, 22.9 | 23.2 | 22.9–24.0 | 21.2/23.4/26.3 | 0 |
 | direct | upload | 22.2, 23.4, 22.3 | 22.3 | 22.2–23.4 | 18.6/22.6/26.4 | 0 |
@@ -154,33 +154,34 @@
 | koko | download | 21.0, 16.8, 21.9 | 21.0 | 16.8–21.9 | 13.1/21.1/23.7 | 0 |
 | jms | download | 17.1, 17.7, 22.0 | **17.7** | 17.1–22.0 | 14.9/17.9/23.4 | 0 |
 
-- jms r0 上行 16.0 MiB/s 的 1 s bin 为
-  `24.3 24.0 22.9 23.1 22.6 23.4 2.6 0.0 5.8 14.1`：一次约 2–3 s 的链路/窗口停顿，
-  随后恢复；其余两轮 22.5/21.7 与直连/KoKo 相同。
-- 下载 r1 所有路径（含 raw 以外）都较低（直连 17.6、KoKo 16.8、jms 17.7），属于共同网络
-  回落；jms r2 为 22.0，与 raw/direct/KoKo 21.7–22.3 一致。r0 的 jms 17.1 略低于同轮
-  raw/direct/KoKo（21.0–21.6），本轮无法区分是 KoKo 路径还是 Wi-Fi 方向性波动。
-- 原始逐秒 bin 见 `results/retest-20270101/iperf/iperf_r*_*.json`。
+- jms r0 upload 16.0 MiB/s had 1 s bins
+  `24.3 24.0 22.9 23.1 22.6 23.4 2.6 0.0 5.8 14.1`: a ~2–3 s link/window stall,
+  then recovery; the other two rounds 22.5/21.7 matched direct/KoKo.
+- Download r1 all paths (other than raw) were low (direct 17.6, KoKo 16.8, jms 17.7), a shared network
+  dip; jms r2 was 22.0, matching raw/direct/KoKo 21.7–22.3. jms r0 17.1 was slightly below same-round
+  raw/direct/KoKo (21.0–21.6); this round cannot distinguish the KoKo path from Wi-Fi directional fluctuation.
+- Raw per-second bins are in `results/retest-20270101/iperf/iperf_r*_*.json`.
 
-### 3.4 iperf3 四流并行（`-P 4`，10 s，1 轮，`parallel`）
+### 3.4 iperf3 four-stream parallel (`-P 4`, 10 s, 1 round, `parallel`)
 
-| 路径 | 上传 MiB/s | 下载 MiB/s |
+| Path | Upload MiB/s | Download MiB/s |
 |---|---:|---:|
 | raw | 20.1 | 22.2 |
 | direct | 22.7 | 21.2 |
 | koko | 24.1 | 21.0 |
 | jms | **22.9** | **17.0** |
 
-jms 并行上传与标准 SSH 同级（22.9）；下载 17.0 低于同轮 raw/direct/KoKo（21.0–22.2），
-逐秒 bin 可见多处回落（13.9–14.1、16.4、末段 8.8）。这是本次唯一明显的 jms 吞吐劣势，
-方向为下载且与优化改动无关（下行无 RPC 信用窗口；生产数据代码未变），更可能是该次
-KoKo/Wi-Fi 窗口的随机回落；其结果只作参考，未重复 4 流下载。本节只有 1 轮，不满足
-AGENTS.md 的至少 3 轮要求，不能据此宣称并行吞吐无退化；后续若继续优化窗口/RPC 或需
-正式验收并行吞吐，应补足至少 3 轮。
+jms parallel upload is on par with standard SSH (22.9); download 17.0 is below same-round raw/direct/KoKo
+(21.0–22.2), with per-second bins showing multiple dips (13.9–14.1, 16.4, final segment 8.8). This is the only obvious
+jms throughput disadvantage in this run; the direction is download and is unrelated to the optimization changes
+(download has no RPC credit window; production data-plane code unchanged), more likely a random dip during that
+KoKo/Wi-Fi window; the result is reference only and 4-stream download was not repeated. This section has only 1 round, not
+satisfying the AGENTS.md minimum of 3 rounds, so no claim of no parallel throughput regression can be made from it; if
+window/RPC optimization continues or formal parallel throughput acceptance is needed, at least 3 rounds should be added.
 
-### 3.5 10 s 满载 + probe（权威运行 `load-attempt5`，3 轮）
+### 3.5 10 s full load + probe (authoritative run `load-attempt5`, 3 rounds)
 
-| 路径 | Load 方向 | probe n | p50 ms | p95 ms | p99 ms | max ms | >200 / >500 / >1000 ms | Load 各轮 MiB/s | min 250 ms bin | max gap ms | probe errors |
+| Path | Load direction | probe n | p50 ms | p95 ms | p99 ms | max ms | >200 / >500 / >1000 ms | Load per-round MiB/s | min 250 ms bin | max gap ms | probe errors |
 |---|---|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|
 | raw | upload | 198 | 120.7 | 171.9 | 193.0 | 428.6 | 2 / 0 / 0 | 23.5, 24.8, 24.1 | 17.6 | 109.0 | 0 |
 | raw | download | 585 | 31.0 | 57.7 | 79.8 | 91.7 | 0 / 0 / 0 | 22.1, 21.2, 21.9 | 15.5 | 51.5 | 0 |
@@ -191,97 +192,96 @@ AGENTS.md 的至少 3 轮要求，不能据此宣称并行吞吐无退化；后�
 | jms | upload | 435 | **45.7** | **66.8** | 76.9 | 736.6 | 2 / 2 / 0 | 18.7, 21.4, 20.7 | 0.0 | 704.2 | 0 |
 | jms | download | 255 | **88.7** | **118.7** | 139.4 | 154.9 | 0 / 0 / 0 | 21.4, 21.8, 21.4 | 10.9 | 47.0 | 0 |
 
-- **下载满载**：jms p50/p95 88.7/118.7 ms，与直连 82.6/147.4、KoKo 85.2/108.8 同量级，
-  明显低于 raw 的 31.0/57.7 ms；这是共享 SSH/TCP 队列的既有行为，不是 jms 独有。
-- **上传满载**：jms 的 1 MiB 窗口把它自身限速到约 19–21 MiB/s（直连/KoKo 约 23–24），
-  因此 probe 多数时候更快（p50 45.7 ms）；3 轮中有 3 个 250 ms 零吞吐 bin，
-  最大 gap 704 ms（r1 两次、r2 一次），r1 有 2 个 probe >500 ms。下载方向完全无停顿。
-  该残余与旧基线的偶发上传停顿性质相同，属于默认窗口/RTT 抖动下的数据面问题；优化没有
-  改动 RPC/窗口代码，但也说明“新建连接优化”不会自动消除满载上传的偶发停顿。
+- **Download under load**: jms p50/p95 88.7/118.7 ms, same order as direct 82.6/147.4, KoKo 85.2/108.8,
+  clearly above raw's 31.0/57.7 ms; this is existing shared SSH/TCP queue behavior, not jms-specific.
+- **Upload under load**: jms's 1 MiB window throttles itself to about 19–21 MiB/s (direct/KoKo about 23–24),
+  so the probe is faster most of the time (p50 45.7 ms); in 3 rounds there were 3 zero-throughput 250 ms bins,
+  max gap 704 ms (r1 twice, r2 once), and r1 had 2 probes >500 ms. Download had no stalls at all.
+  This residual is the same nature as the old baseline's occasional upload stalls, a data-plane issue under the default window/RTT jitter;
+  the optimization did not touch RPC/window code, but it also shows "new-connection optimization" does not automatically eliminate occasional stalls under full-load upload.
 
-**异常尝试 `load-attempt2`（保留为环境证据，不作正式结果）**：
-该次 24 个测量全部完成，但 koko/jms 上传负载吞吐异常低（koko 0.6/0.6/6.0 MiB/s、
-jms 2.8/2.6/2.8 MiB/s），而 raw/direct 上传约 24 MiB/s、各路径下载约 18–22 MiB/s。
-随后单轮重测 `recheck-load`（11:07）恢复正常：jms 上传 **22.7 MiB/s**、probe p50/p95
-44.5/69.9 ms，KoKo 上传 23.7 MiB/s，下载均约 21 MiB/s；正式 `load-attempt5` 也恢复
-正常（上表）。这证明 attempt2 是瞬时 KoKo/上行环境异常，而非优化引入的数据面回归。
+**Anomalous attempt `load-attempt2` (retained as environmental evidence, not a formal result)**:
+That run completed all 24 measurements, but koko/jms upload-load throughput was anomalously low (koko 0.6/0.6/6.0 MiB/s,
+jms 2.8/2.6/2.8 MiB/s), while raw/direct upload was about 24 MiB/s and each path's download about 18–22 MiB/s.
+A subsequent single-round rerun `recheck-load` (11:07) returned to normal: jms upload **22.7 MiB/s**, probe p50/p95
+44.5/69.9 ms, KoKo upload 23.7 MiB/s, downloads all about 21 MiB/s; formal `load-attempt5` also returned to
+normal (table above). This proves attempt2 was a transient KoKo/uplink environment anomaly, not a data-plane regression introduced by the optimization.
 
-### 3.6 sshping 0.6.0（权威运行 `sshping-attempt2`，3 次/目标）
+### 3.6 sshping 0.6.0 (authoritative run `sshping-attempt2`, 3/target)
 
-| 目标 | echo 中位 ms（范围） | echo p95 ms（范围） | 上传 MB/s | 下载 MB/s | 内层 SSH connect ms |
+| Target | echo median ms (range) | echo p95 ms (range) | Upload MB/s | Download MB/s | Inner SSH connect ms |
 |---|---:|---:|---:|---:|---:|
 | native_direct | 4.94 (4.94–5.14) | 9.03 (8.96–9.09) | 16.6 | 10.3 | 181 |
 | direct_forward_nested | 5.15 (5.11–5.32) | 9.52 (8.62–10.11) | 16.1 | 12.1 | 74 |
 | koko_forward_nested | 5.88 (5.70–5.97) | 9.98 (9.76–10.78) | 15.2 | 14.4 | 60 |
 | jms_forward_nested | **5.47 (5.45–5.54)** | **10.41 (9.94–11.66)** | 15.4 | 15.2 | **73** |
 
-jms 回显中位仅比 direct_forward_nested 高 0.32 ms，p95 高 0.89 ms；上传/下载均与
-直连转发/ KoKo 同量级；内层 SSH connect 73 ms 与直连 74 ms 一致（此前优化前核心
-测试中曾为 146 ms）。所有 12 次 sshping 运行成功。
+jms echo median is only 0.32 ms above direct_forward_nested, p95 0.89 ms higher; upload/download are in the same range as
+direct forward/KoKo; inner SSH connect 73 ms matches direct 74 ms (was 146 ms in the pre-optimization core
+test). All 12 sshping runs succeeded.
 
-## 4. 与首轮优化报告/旧基线的综合判断
+## 4. Overall judgment against the first optimization report/old baseline
 
-- **优化本身有效且符合预期**：在健康链路上，jms 新建 TCP 连接不再访问 JumpServer API
-  或创建 token；顺序/8/16 并发 p50 从 102.7/179.7/276.5 ms 降至 12.2/22.2/27.2 ms
-  （100% 样本无错误），稳态 RTT 与直连仅差约 1.3 ms，sshping 亦一致。
-- **残余毫秒级差距**：顺序约 3.6 ms、8/16 并发约 10–15 ms 来自每条连接固有的
-  `direct-tcpip` + helper RPC 建连路径；属于架构固定成本，不是权限验证。少数整批
-  50–110 ms 的离群与同轮 raw/direct 偶发批量停顿共同出现，属网络/调度抖动。
-- **单流吞吐与满载延迟未观察到系统性退化；4 流并行证据不足**：生产代码与
-  `2537f69`/当前 `origin/main` 相同；本次 iperf 单流上行中位与直连/KoKo 同一水平，
-  下行和满载延迟的波动在旧基线已有的网络/KoKo 波动范围内；jms 满载上传偶发 0.3–0.7 s
-  停顿是默认窗口与链路抖动的既有残余。4 流并行仅 1 轮，jms 上传与直连同级、下行
-  17.0 MiB/s 偏低，既不能证明也无证据判定并行吞吐退化；后续若要进一步优化应单独评估
-  `--stdin-window` 与 RPC/窗口设计，并按 AGENTS 基准规则至少跑 3 轮。
-- **DSH Web**：新建连接优化后，服务页面加载/重连不再承担旧版 100–280 ms 的额外 API
-  延迟；长连接稳态额外延迟约 1–2 ms。若真实 DSH Web 仍明显卡顿，应重点检查：
-  1) Wi-Fi/KoKo 偶发 20–30 s 控制面/链路超时与满载上传停顿（非 jms 新建连接逻辑）；
-  2) DSH 自身服务/连接模式与实际转发数据量；
-  3) 在真实 DSH 场景下比较直连/jms 的端到端表现，而不是只看 core 基准。
+- **The optimization itself is effective and as expected**: on a healthy link, new jms TCP connections no longer access the JumpServer API
+  or create tokens; sequential/8/16-concurrent p50 dropped from 102.7/179.7/276.5 ms to 12.2/22.2/27.2 ms
+  (100% samples error-free), steady-state RTT differs from direct by only about 1.3 ms, and sshping is consistent.
+- **Residual millisecond-scale gap**: about 3.6 ms sequential and 10–15 ms at 8/16 concurrency come from the per-connection
+  `direct-tcpip` + helper RPC connection path; an architectural fixed cost, not permission validation. The few batch outliers
+  of 50–110 ms co-occur with occasional same-round raw/direct batch pauses, a network/scheduling jitter.
+- **No systematic regression observed in single-stream throughput and loaded latency; 4-stream parallel evidence is insufficient**: production code is identical to
+  `2537f69`/current `origin/main`; this run's iperf single-stream upload median is at the same level as direct/KoKo,
+  and download/loaded-latency fluctuations are within the existing network/KoKo fluctuation range in the old baseline; jms full-load upload occasional
+  0.3–0.7 s stalls are the existing residual of the default window and link jitter. 4-stream parallel only 1 round: jms upload same order as direct, download
+  17.0 MiB/s low; neither proves nor provides evidence to judge parallel throughput regression; if further optimization is needed, evaluate
+  `--stdin-window` and RPC/window design separately, and follow AGENTS benchmark rules to run at least 3 rounds.
+- **DSH Web**: after the new-connection optimization, page loading/reconnects no longer carry the old 100–280 ms extra API
+  latency; long-connection steady-state extra latency is about 1–2 ms. If the real DSH Web still stutters noticeably, focus on:
+  1) Wi-Fi/KoKo occasional 20–30 s control-plane/link timeouts and full-load upload stalls (not jms new-connection logic);
+  2) DSH's own service/connection mode and actual forwarded data volume;
+  3) comparing direct/jms end-to-end in a real DSH scenario, not just the core benchmark.
 
-## 5. 失败尝试与异常记录（均已脱敏保留）
+## 5. Failed attempts and anomaly log (all retained after redaction)
 
-本次所有**正式**阶段均成功；以下为保留的失败/异常尝试，不得当作有效数据：
+All **formal** phases this run succeeded; the following are retained failed/anomalous attempts and must not be treated as valid data:
 
-| 目录 | 阶段/时间 | 结果与原因 | 处理 |
+| Directory | Phase/time | Result and reason | Handling |
 |---|---|---|---|
-| `.work/smoke-retest`（仅本地，未提交） | 10:43 smoke | 控制面短时间多次新建 SSH 连接，iperf3 启动步骤超时（旧 runner） | 修复 runner 多 PID 清理/退出码/健康重试，并改用 setup ControlMaster；重新 smoke 成功 |
-| `.work/smoke-retest2`（仅本地，未提交） | 10:47 smoke | 8 个 2 s iperf 测量成功；清理命令两次瞬态超时但第三次成功且验证干净 | 清理重试成功后不再误报失败；正式阶段全部 exit 0 |
-| `core-attempt2` | 11:16 core | KoKo 端点 setup 健康检查超时，尚未测量 | 保留日志；20 s 后 `core-attempt3` 完整成功 |
-| `load` | 10:57 load | r0 koko upload 之前网络超时，raw/direct 已完成部分作废 | 保留；后换新目录 |
-| `load-attempt2` | 11:00–11:05 load | 24 个测量全部完成但 KoKo/jms 上传吞吐异常低（见 3.5） | 保留为环境证据；`recheck-load` 单轮恢复正常；正式采用 `load-attempt5` |
-| `load-attempt3` | 11:08 load | KoKo 端点 setup 健康检查超时 | 保留日志 |
-| `load-attempt4` | 11:09 load | r0 raw download 出现连接超时（第 1 次）/探测超时（第 2 次） | 保留日志 |
-| `load-attempt5` | 11:11–11:16 load | **正式有效**，24 个测量全部一次成功、清理干净 | 采用 |
-| `sshping` | 11:05 sshping | 命令参数把 `--identity-file` 写成不存在的 `<identity-file>`，setup 立即失败 | 保留日志；改用正确 `<identity-file>` 的 `sshping-attempt2` 完整成功 |
-| `sshping-attempt2` | 11:05–11:06 sshping | **正式有效**，4 目标 × 3 次全部成功 | 采用 |
-| `recheck-load` | 11:07 load（单轮） | 针对 attempt2 异常的复测，jms/KoKo 上传与下载均恢复正常 | 作为环境异常证据保留 |
-| `core`、`core-attempt3` | 10:50 / 11:17 core | **均正式有效**（3 轮完整）；各有一次整批网络离群，详见 3.1 | 两者合并统计并单列离群 |
-| `parallel` | 10:55 parallel | 仅 1 轮（`--parallel-rounds 1`），不符合 AGENTS.md 至少 3 轮要求；jms 下行 17.0 MiB/s 低于同轮其他路径 | 结果仅作参考、未重复；不据此宣称并行吞吐无退化，后续需补测 |
+| `.work/smoke-retest` (local only, not committed) | 10:43 smoke | Control plane opened many new SSH connections in a short time; iperf3 startup step timed out (old runner) | Fixed runner multi-PID cleanup/exit codes/health retries and switched setup to ControlMaster; smoke succeeded again |
+| `.work/smoke-retest2` (local only, not committed) | 10:47 smoke | 8 × 2 s iperf measurements succeeded; cleanup command timed out transiently twice but succeeded the third time with clean verification | Cleanup retry success no longer reports failure; all formal phases exit 0 |
+| `core-attempt2` | 11:16 core | KoKo endpoint setup health check timed out, no measurement taken | Logs retained; `core-attempt3` fully succeeded 20 s later |
+| `load` | 10:57 load | Network timeout before r0 koko upload; raw/direct had partially completed and were discarded | Retained; switched to a new directory |
+| `load-attempt2` | 11:00–11:05 load | All 24 measurements completed but KoKo/jms upload throughput anomalously low (see 3.5) | Retained as environmental evidence; `recheck-load` single round returned to normal; formal uses `load-attempt5` |
+| `load-attempt3` | 11:08 load | KoKo endpoint setup health check timed out | Logs retained |
+| `load-attempt4` | 11:09 load | r0 raw download connection timeout (attempt 1) / probe timeout (attempt 2) | Logs retained |
+| `load-attempt5` | 11:11–11:16 load | **Formally valid**, all 24 measurements succeeded at once, clean cleanup | Adopted |
+| `sshping` | 11:05 sshping | Command argument set `--identity-file` to a nonexistent `<identity-file>`, setup failed immediately | Logs retained; `sshping-attempt2` with the correct `<identity-file>` fully succeeded |
+| `sshping-attempt2` | 11:05–11:06 sshping | **Formally valid**, 4 targets × 3 runs all succeeded | Adopted |
+| `recheck-load` | 11:07 load (single round) | Retest for the attempt2 anomaly; jms/KoKo upload and download returned to normal | Retained as environmental anomaly evidence |
+| `core`, `core-attempt3` | 10:50 / 11:17 core | **Both formally valid** (3 full rounds each); each had one batch network outlier, see 3.1 | Merged statistics with outliers listed separately |
+| `parallel` | 10:55 parallel | Only 1 round (`--parallel-rounds 1`), does not meet the AGENTS.md minimum of 3 rounds; jms download 17.0 MiB/s below other paths in the same round | Reference only, not repeated; no claim of no parallel throughput regression, needs further runs |
 
-**环境事实**：测试期间 asset 控制面 SSH（22 端口）和 KoKo 偶发 20–30 s 超时/连接重置，
-raw 端口/HTTP 也同样偶发超时；ICMP RTT 多次在 3.5–154 ms 间跳动。runner 的
-ControlMaster、组件重试与健康检查重试使正式阶段最终全部完成，但无法消除测量中的偶发
-批量停顿。未使用任何 fake/旧数据替代当前构建的结果；正式阶段没有 NOT RUN。
+**Environmental facts**: during the test, asset control-plane SSH (port 22) and KoKo occasionally had 20–30 s timeouts/connection resets,
+and raw ports/HTTP also occasionally timed out; ICMP RTT jumped between 3.5–154 ms many times. The runner's
+ControlMaster, component retries and health-check retries eventually let all formal phases complete, but could not eliminate occasional batch pauses during measurement.
+No fake/old data was used to replace current-build results; formal phases have no NOT RUN.
 
-## 6. 清理与产物
+## 6. Cleanup and artifacts
 
-- 权威结果（仅本地，位于被 `.gitignore` 忽略的 `results/retest-20270101/`，不随提交/发布分发）：
-  - `results/retest-20270101/core/`（Run A）与 `core-attempt3/`（Run B）
+- Authoritative results (local only, under the `.gitignore`-ignored `results/retest-20270101/`, not distributed with commits/releases):
+  - `results/retest-20270101/core/` (Run A) and `core-attempt3/` (Run B)
   - `results/retest-20270101/iperf/`
   - `results/retest-20270101/parallel/`
   - `results/retest-20270101/load-attempt5/`
   - `results/retest-20270101/sshping-attempt2/`
-  - `results/retest-20270101/recheck-load/`（attempt2 环境异常恢复证据）
-  失败尝试目录和 `*-console.log` 仅本地保留，见第 5 节；原始 JSON、日志与失败尝试不随提交/
-  发布分发。
-- 本轮结果 JSON 中 iperf3 的协议会话 `cookie` 字段已删除（非认证凭据；对测量值无影响），
-  其余文件未发现密码/OTP/token/凭据；提交入库的脱敏报告不含任何真实凭据或环境身份。
-- 轮次偏差：4 流并行仅 1 轮（见 3.4/第 5 节），其余正式阶段满足至少 3 轮要求。
-- 基准脚本修复见 `scripts/run_bench.py`；运行说明更新于 `BENCH_RUNNER.md`。
-- 清理：所有正式/失败尝试的本地 direct/KoKo SSH 进程、jms owner/forward、远端
-  benchserver/iperf3 均经 runner 精确清理并核对；预上传的临时资产 helper 已删除，
-  测试用 ControlMaster 已关闭并移除 socket；
-  远端无 `/tmp/jms-bench.*`、无 5201/5202 监听；本机无 tunnel owner/forward、无测试
-  端口监听。临时构建工具与 `.work` 已清理；基准报告与脚本随 v1.2.3 发布提交，原始结果仅
-  保留在本地。
+  - `results/retest-20270101/recheck-load/` (attempt2 environmental anomaly recovery evidence)
+  Failed-attempt directories and `*-console.log` are kept locally only, see Section 5; raw JSON, logs and failed attempts are not distributed with
+  commits/releases.
+- The iperf3 protocol-session `cookie` field was removed from this round's result JSON (not an authentication credential; no effect on measurements);
+  no passwords/OTP/tokens/credentials were found in the remaining files; the committed sanitized report contains no real credentials or environment identities.
+- Round deviation: 4-stream parallel only 1 round (see 3.4/Section 5); other formal phases meet the minimum 3 rounds.
+- Benchmark script fixes in `scripts/run_bench.py`; run instructions updated in `BENCH_RUNNER.md`.
+- Cleanup: all formal/failed-attempt local direct/KoKo SSH processes, jms owner/forward, remote
+  benchserver/iperf3 were precisely cleaned by the runner and verified; the pre-uploaded temporary asset helper was deleted,
+  the test ControlMaster was closed and its socket removed;
+  no remote `/tmp/jms-bench.*`, no 5201/5202 listeners; no local tunnel owner/forward or test-port listeners. Temporary build tools and `.work` were cleaned; the benchmark report and scripts are committed with the v1.2.3 release, raw results remain
+  local only.
