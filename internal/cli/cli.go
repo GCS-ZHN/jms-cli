@@ -25,6 +25,7 @@ import (
 	"github.com/GCS-ZHN/jms-cli/internal/transfer"
 	"github.com/GCS-ZHN/jms-cli/internal/transport"
 	transportssh "github.com/GCS-ZHN/jms-cli/internal/transport/ssh"
+	"github.com/GCS-ZHN/jms-cli/internal/update"
 )
 
 // Exit codes returned by Run.
@@ -84,6 +85,9 @@ type Deps struct {
 	// Now returns the current time for commands that capture a snapshot
 	// bound. Defaults to time.Now. Tests inject a deterministic clock.
 	Now func() time.Time
+	// Update checks or installs a newer signed release. Defaults to
+	// update.Run. Tests inject a fake so no download or file replacement runs.
+	Update func(context.Context, update.Options) (update.Result, error)
 }
 
 // DefaultDeps returns the production dependencies.
@@ -102,6 +106,7 @@ func DefaultDeps() Deps {
 		Dial:          dialSSH,
 		RelayBridge:   bridge.Relay,
 		Now:           time.Now,
+		Update:        update.Run,
 	}
 }
 
@@ -144,6 +149,9 @@ func (d Deps) withDefaults() Deps {
 	}
 	if d.Now == nil {
 		d.Now = time.Now
+	}
+	if d.Update == nil {
+		d.Update = update.Run
 	}
 	return d
 }
@@ -357,7 +365,8 @@ Examples:
   jms login -b ssh web-01@prod
   jms sftp ./report.pdf web-01@prod:/reports/report.pdf
   rsync -avz -e 'jms ssh-pipe' ./project/ web-01@prod:/data/
-  jms stat @prod --since 2026-01-01 --json`,
+  jms stat @prod --since 2026-01-01 --json
+  jms update --check`,
 		SilenceUsage:      true,
 		SilenceErrors:     true,
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
@@ -396,6 +405,7 @@ Examples:
 		newTunnelCommand(deps, opts),
 		newForwardCommand(deps, opts),
 		newServeCommand(deps),
+		newUpdateCommand(deps),
 	)
 	return root, opts
 }

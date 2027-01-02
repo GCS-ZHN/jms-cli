@@ -77,6 +77,19 @@ jobs:
       - name: Install and smoke test jms via install.sh (non-root)
         run: |
           set -euo pipefail
+          # New installers intentionally reject unsigned releases. Before the
+          # first signed stable release exists, the latest published release
+          # has no manifest; the release workflow exercises the signed case.
+          status=$(curl -sSL -o /dev/null -w '%{http_code}' \
+            https://github.com/GCS-ZHN/jms-cli/releases/latest/download/release.manifest) || status=000
+          if [ "$status" = 404 ]; then
+            echo "::notice::latest release has no signed manifest yet; skipping installer smoke test"
+            exit 0
+          fi
+          if [ "$status" != 200 ]; then
+            echo "could not check latest release manifest (HTTP $status)" >&2
+            exit 1
+          fi
           sh scripts/install.sh
           bin="$HOME/.local/bin"
           test -x "$bin/jms"
@@ -93,6 +106,16 @@ jobs:
       - name: Install and smoke test jms via install.sh (root)
         run: |
           set -euo pipefail
+          status=$(curl -sSL -o /dev/null -w '%{http_code}' \
+            https://github.com/GCS-ZHN/jms-cli/releases/latest/download/release.manifest) || status=000
+          if [ "$status" = 404 ]; then
+            echo "::notice::latest release has no signed manifest yet; skipping root installer smoke test"
+            exit 0
+          fi
+          if [ "$status" != 200 ]; then
+            echo "could not check latest release manifest (HTTP $status)" >&2
+            exit 1
+          fi
           sudo sh scripts/install.sh
           bin=/usr/local/bin
           test -x "$bin/jms"
@@ -144,6 +167,17 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
+          try {
+            Invoke-WebRequest -Uri 'https://github.com/GCS-ZHN/jms-cli/releases/latest/download/release.manifest' -UseBasicParsing -ErrorAction Stop | Out-Null
+          } catch {
+            $status = $null
+            if ($null -ne $_.Exception.Response) { $status = [int]$_.Exception.Response.StatusCode }
+            if ($status -eq 404) {
+              Write-Host '::notice::latest release has no signed manifest yet; skipping installer smoke test'
+              exit 0
+            }
+            throw
+          }
           foreach ($shell in @('powershell', 'pwsh')) {
             Write-Host "Running scripts/install.ps1 with $shell"
             & $shell -NoProfile -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\scripts\install.ps1"

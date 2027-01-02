@@ -56,9 +56,10 @@ Go **1.27.5 or newer** is required to build from source (see `go.mod`).
 
 ### curl installer
 
-Install the latest GitHub Release on Linux or macOS (amd64/arm64). The script
-verifies the archive against the release's `checksums.txt`, installs `jms`,
-and creates `jumpserver` as a relative symlink to it.
+Install the latest signed GitHub Release on Linux or macOS (amd64/arm64). The
+script requires OpenSSL, verifies the release manifest with a pinned ECDSA
+P-384 key, checks the archive and executable hashes, installs `jms`, and
+creates `jumpserver` as a relative symlink to it.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/GCS-ZHN/jms-cli/main/scripts/install.sh | sh
@@ -69,12 +70,21 @@ curl -fsSL https://raw.githubusercontent.com/GCS-ZHN/jms-cli/main/scripts/instal
 A non-root install goes to `~/.local/bin` without `sudo`. The installer never
 edits shell configuration; it prints the `PATH` line to add if needed.
 
+Both installers and `jms update` accept an HTTPS mirror through
+`JMS_RELEASE_BASE`. The mirror must serve the same release paths and stable
+"latest" pointer as GitHub; an absolute GitHub URL can also be used as the
+base for a URL-prefix proxy. The mirror speeds up the manifest, signatures and
+archive only. Fetch the installer itself from the official source or a copy
+you already trust: a mirror that replaces both the script and its embedded key
+can authorize anything. See [updates and mirrors](docs/usage.md#jms-update).
+
 ### PowerShell installer (Windows)
 
-Install the latest GitHub Release on Windows amd64. The script verifies the
-archive against the release's `checksums.txt`, installs `jms.exe`, and creates
-`jumpserver.exe` as a copy of it. Run it in Windows PowerShell 5.1+ or
-PowerShell 7+:
+Install the latest signed GitHub Release on Windows amd64. The script verifies
+the release manifest with the pinned ECDSA P-384 key using Windows
+cryptography, checks the archive and executable hashes, installs `jms.exe`,
+and creates `jumpserver.exe` as a copy of it. It requires no OpenSSL install.
+Run it in Windows PowerShell 5.1+ or PowerShell 7+:
 
 ```powershell
 irm https://raw.githubusercontent.com/GCS-ZHN/jms-cli/main/scripts/install.ps1 | iex
@@ -104,6 +114,11 @@ sudo ln -sfn jms /usr/local/bin/jumpserver
 go install github.com/GCS-ZHN/jms-cli/cmd/jms@latest
 go install github.com/GCS-ZHN/jms-cli/cmd/jms@v1.2.3   # pin a release
 ```
+
+`go install` binaries are not release-marked and refuse `jms update`; update
+them with `go install`. The official installers and archive installations
+carry the marker. Self-update replaces only the local `jms` executable and
+does not update asset-side helpers; see [`jms update`](docs/usage.md#jms-update).
 
 ### Build from source
 

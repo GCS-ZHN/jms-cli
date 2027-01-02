@@ -86,6 +86,7 @@ flowchart TD
 | `internal/console/`、`internal/terminaltransfer/` | 共享 raw mode、`Ctrl+]`（trzsz 期间暂停）、resize、输出转发、所有退出路径恢复；Unix poll/SIGWINCH 与 Windows 控制台句柄/VT 标志/DECCKM；在现有 PTY 内运行 trzsz-go 过滤器 |
 | `internal/transfer/`、`internal/bridge/` | SFTP 直接/中继引擎（并行 worker、分块、MD5 校验/重试、split-files、chroot、取消）与 ssh-pipe 字节透明 stdio 桥；为 tunnel 复用保留进程/SFTP 连接缝 |
 | `internal/buildinfo/`、`internal/stat/` | 构建身份 `Version`+`Revision` 与严格比较；`stat` 窗口校验、完整分页证明、白名单脱敏、摘要/JSON |
+| `internal/release/`、`internal/update/` | 固定 ECDSA P-384 信任列表与严格签名清单语法；发布产物哈希；HTTPS 发布来源、镜像回退和完整性校验；安装归属记录、Unix 原子替换及 Windows 延迟事务/回滚；普通命令启动只做 Windows 待处理更新检查 |
 | `internal/tunnel/rpc/` | 有界版本化帧 RPC（`exec`/`pty`/`stdio`/`sftp`/`tcp`）、进程组清理、PTY 环境白名单、stdin credit 背压 |
 | `internal/tunnel/helper/` | 资产侧 `jms serve`：announce→token→ready 启动、loopback 监听、并发上限、关闭；先在内存发布 ready 状态再写 ready 行 |
 | `internal/tunnel/runtime/` | 本地 owner：目标锁、owner-only 本地控制端点（Unix socket / Windows 命名管道 + 对端 SID）、idle/pending-open、自身构建校验（`RunDaemon(version)`）、仅建链/重建时 revalidation、健康链路复用、内存续期 + `RenewSession`、forward 监听与 helper TCP RPC |
@@ -336,13 +337,19 @@ SKIP 永远不等于 PASS：缺凭据、无钥匙串或无桌面会话记为 BLO
 - **发布机制。** 只在 `main` 上使用 annotated `vMAJOR.MINOR.PATCH` tag。
   `.github/workflows/release.yml` 由 `v*` 触发，校验合法 semver、annotated 类型与从
   `origin/main` 可达；checkout 完整历史，按 `go.mod` 安装 Go，以 `CI=1` 跑普通单测，再用
-  GoReleaser **v2.20.7** `release --clean`（`GITHUB_TOKEN`、`contents: write`）。只发布 GitHub
-  Releases：四个 Linux/macOS tar.gz 归档（`jms-cli_<version>_<os>_<arch>`）、一个 Windows amd64
-  zip 与 `checksums.txt`；不接 PyPI/Homebrew/Scoop/WinGet/npm。已发布 tag 不可移动或复用；缺陷
-  修复发新补丁版本。**未经维护者明确授权，绝不 tag、push 或发布。** Python `v0.1.0`/`v0.2.0`
-  仅为历史标签。
+  GoReleaser **v2.20.7** `release --clean`（`GITHUB_TOKEN`、`contents: write`）创建**草稿**
+  GitHub Release：四个 Linux/macOS tar.gz 归档（`jms-cli_<version>_<os>_<arch>`）、一个
+  Windows amd64 zip 与 `checksums.txt`；不接 PyPI/Homebrew/Scoop/WinGet/npm。稳定 tag 的发布
+  作业运行在受保护的 `release` 环境中，读取 `JMS_RELEASE_SIGNING_KEY`（轮换时另加旧密钥），
+  生成并核对由 P-384 签名的 `release.manifest`，上传后公开草稿。未签名或格式错误的元数据不会
+  成为最新版。预发布不带更新元数据。已发布 tag 不可移动或复用；缺陷修复发新补丁版本。
+  **未经维护者明确授权，绝不 tag、push 或发布。** Python `v0.1.0`/`v0.2.0` 仅为历史标签。
 - **安装脚本。** `scripts/install.sh`（Linux/macOS）与 `scripts/install.ps1`（Windows amd64，
-  PowerShell 5.1+）会先用 `checksums.txt` 校验，再安装最新 GitHub Release。二者都不修改
+  PowerShell 5.1+）会先验证签名清单及其中的哈希，再安装最新 GitHub Release。两个安装脚本和
+  `jms update` 都用 `JMS_RELEASE_BASE` 替换官方 HTTPS 发布来源；值可以含路径，以支持静态镜像
+  或 URL 前缀转发。Unix 安装脚本需要 OpenSSL，使用自己的 PEM 公钥副本；Windows 使用同一 P-384
+  公钥的 CNG 表示。测试会比较这两个副本与 Go 信任列表。安装脚本本身不受该机制签名，必须从
+  可信渠道取得。二者都不修改
   `PATH` 或 shell 配置；安装目录不在 `PATH` 中时打印需要添加的内容。Unix 脚本创建
   `jumpserver` 软链；Windows 脚本安装 `jms.exe`，并复制出 `jumpserver.exe`；提权时安装到
   `%ProgramFiles%\jms`，否则安装到 `%LOCALAPPDATA%\Programs\jms`。CI 在 Ubuntu 与 macOS 上
@@ -365,9 +372,10 @@ SKIP 永远不等于 PASS：缺凭据、无钥匙串或无桌面会话记为 BLO
   `testdata/acceptance/`。
 - **GoReleaser。** `.goreleaser.yaml` v2：`CGO_ENABLED=0`、`-trimpath`、main `./cmd/jms`、
   binary `jms`；linux/darwin/windows × amd64/arm64 并忽略 `windows/arm64`；ldflags
-  `-s -w -X github.com/GCS-ZHN/jms-cli.Version={{ .Version }}`；归档 `tar.gz`（Windows 用 zip
+  `-s -w -X github.com/GCS-ZHN/jms-cli.Version={{ .Version }} -X
+  github.com/GCS-ZHN/jms-cli/internal/update.BuildChannel=release`；归档 `tar.gz`（Windows 用 zip
   覆盖），名 `jms-cli_<version>_<os>_<arch>`，包含 `LICENSE` 与 `README.md`；`checksums.txt`
-  SHA256；`draft: false`、`prerelease: auto`；changelog 排除 Merge/docs/test/ci/chore。本地校验：
+  SHA256；`draft: true`、`prerelease: auto`；changelog 排除 Merge/docs/test/ci/chore。本地校验：
   `goreleaser check` 与 `goreleaser release --snapshot --clean --skip=publish`（不发布）；检查
   归档内容、`jms --version` 与构建身份。不要提交 `bin/`、`dist/`、覆盖率、`config.yaml`、
   `.env` 或凭据。

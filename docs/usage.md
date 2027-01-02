@@ -720,6 +720,69 @@ jms stat @prod --since 2026-12-27 --until 2026-12-28 --json
 jms stat --timezone Asia/Shanghai --since '2026-12-27 10:00:00'
 ```
 
+### `jms update`
+
+```bash
+jms update
+jms update --check
+jms update --source https://mirror.example/github.com/GCS-ZHN/jms-cli --check
+JMS_RELEASE_BASE=https://mirror.example/github.com/GCS-ZHN/jms-cli jms update
+```
+
+`jms update` checks the configured release source and, unless `--check` is set, installs the newest
+stable release. `--check` verifies the metadata but downloads no archive and changes no file. `--source`
+is repeatable and replaces the complete source order; `github` is shorthand for the official origin.
+Without `--source`, `JMS_RELEASE_BASE` replaces the official origin, and an unset variable selects only
+GitHub. Exit status follows the normal CLI contract: a successful check, including one that found an
+update, is 0; network, integrity, ownership or replacement failures are 1; invalid flags are 2.
+
+Only stable release builds produced by the signed release pipeline participate. `jms update` refuses
+development and prerelease versions, binaries built by `go install`, and package-manager-owned
+installations. It never downgrades, pins an arbitrary version, installs from an arbitrary URL, triggers
+a check on normal command startup, or elevates privileges. Use `go install` or the original package
+manager for those installations.
+
+The release description is a versioned ASCII manifest authenticated by ECDSA P-384 with SHA-384.
+Public keys are pinned in the program and installers; keys named by a manifest or mirror are never
+trusted. At least one signature from a trusted key must verify before fields are parsed. The signed
+description fixes the version, commit, platform archive, archive and executable SHA-256 values and
+sizes. Download size and both hashes are checked, and extraction accepts only the named regular
+executable. HTTP is rejected, including on redirects, and no option disables certificate verification.
+The legacy `checksums.txt` is retained for old installers but is not a trust root.
+
+A source must serve the GitHub release layout under an HTTPS origin, including
+`/releases/latest/download/release.manifest`, one signature asset per trusted key, and
+`/releases/download/<tag>/<archive>`. A URL-prefix proxy can be used by putting the full GitHub repository
+URL in `JMS_RELEASE_BASE`. A static mirror must finish copying the manifest, signatures and archives
+before switching its latest pointer. A valid but stale mirror can delay an update; it cannot force a
+downgrade. Transport failures may advance to the next explicitly listed source. An unsupported key,
+invalid signature, malformed manifest, or content hash mismatch stops the attempt without changing the
+installation; files from different attempts are never combined. The request carries no JumpServer
+credentials, cookies, user configuration or GitHub token, and needs no login. System proxy and custom
+CA settings still apply. Mirrors can observe which versions were requested.
+
+The official installer writes `jms-install.receipt` beside the executable. On Unix it records the
+binary and relative `jumpserver` symlink; updates atomically replace the real executable and preserve
+the symlink. On Windows it records the executable and copied alias; a verified temporary helper waits
+for the updating process to exit, replaces every listed file, verifies the result and rolls back on
+failure. The next `jms` invocation waits for an unfinished transaction and reports the outcome. Files
+held by other processes or directories without permission can make replacement fail safely; `jms`
+does not terminate other processes or elevate. Archive extraction without a receipt updates only the
+current real executable.
+
+Update is refused while a persistent local tunnel or forward owner is running, because owners and
+clients require matching build identity. Stop them with the corresponding `jms tunnel down` or
+`jms forward down` first. Updating never restarts a link, ends a session or uploads a new helper to an
+asset. Existing processes and asset-side helpers remain on their old build; update helpers separately
+using the asset-side procedure before establishing new tunnel links.
+
+The installer scripts apply the same signed-manifest and mirror rules and record the receipt after a
+successful install. Linux/macOS require OpenSSL in addition to curl, tar and a SHA-256 tool; Windows
+PowerShell 5.1+ uses the built-in cryptography API. A missing verifier is a hard failure, never a
+fallback to checksums. The installer script executes before it can verify anything, so obtain that
+script itself from the official repository or an already trusted copy. A mirror controls availability,
+not whether changed content is accepted.
+
 ## Known limitations
 
 - **Platform scope:** Linux/macOS (amd64/arm64) and the Windows amd64 client are released; Windows assets, Windows arm64
@@ -741,6 +804,9 @@ jms stat --timezone Asia/Shanghai --since '2026-12-27 10:00:00'
   separately verified; CI/headless runs skip keyring tests. A skip is not a pass.
 - **Not implemented:** JumpServer management/admin APIs, a server-side service or management daemon, and package-manager
   distribution (Homebrew, Scoop, WinGet, PyPI, npm). Releases are GitHub Releases only.
+- **Self-update scope:** `jms update` replaces only a release-marked local executable. It cannot update
+  `go install` or package-manager installations, running tunnel/forward owners, or asset-side helpers.
+  Windows replacement completes after the updating process exits; see [`jms update`](#jms-update).
 
 Related: [README](../README.md), [tunnel design](tunnel.md), [Go library](library.md), [release history](releases.md),
 [DEVELOP](../DEVELOP.md), [CONTRIBUTING](../CONTRIBUTING.md).

@@ -51,8 +51,9 @@ Tunnel 功能会在工作站按目标启动本地 owner 进程，并在资产侧
 
 ### curl 安装脚本
 
-在 Linux 或 macOS（amd64/arm64）上安装最新 GitHub Release。脚本会用发布中的
-`checksums.txt` 校验归档，安装 `jms`，并创建指向它的 `jumpserver` 相对软链。
+在 Linux 或 macOS（amd64/arm64）上安装最新签名 GitHub Release。脚本需要
+OpenSSL，用固定 ECDSA P-384 公钥验证发布描述，再核对归档和程序哈希，安装
+`jms`，并创建指向它的 `jumpserver` 相对软链。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/GCS-ZHN/jms-cli/main/scripts/install.sh | sh
@@ -63,10 +64,17 @@ curl -fsSL https://raw.githubusercontent.com/GCS-ZHN/jms-cli/main/scripts/instal
 非 root 安装到 `~/.local/bin`，不使用 `sudo`。安装脚本从不修改 shell 配置；
 如果安装目录不在 `PATH` 中，会打印需要添加的 `PATH` 行。
 
+两个安装脚本和 `jms update` 都支持通过 `JMS_RELEASE_BASE` 使用 HTTPS 镜像。
+镜像必须提供与 GitHub 相同的发布路径和稳定的“最新稳定版”入口；完整 GitHub
+地址也可以作为 URL 前缀转发的基址。镜像只加速描述、签名和归档。安装脚本
+本身仍应从官方来源或已经信任的副本取得：能同时替换脚本和其中公钥的镜像
+可以授权任何内容。详见[更新与镜像](docs/usage_zh.md#jms-update)。
+
 ### PowerShell 安装脚本（Windows）
 
-在 Windows amd64 上安装最新 GitHub Release。脚本会用发布中的 `checksums.txt`
-校验归档，安装 `jms.exe`，并将其复制为 `jumpserver.exe` 作为别名。在
+在 Windows amd64 上安装最新签名 GitHub Release。脚本使用 Windows 密码学
+接口和固定 ECDSA P-384 公钥验证发布描述，再核对归档和程序哈希，安装
+`jms.exe`，并将其复制为 `jumpserver.exe` 作为别名。不要求安装 OpenSSL。在
 Windows PowerShell 5.1+ 或 PowerShell 7+ 中运行：
 
 ```powershell
@@ -96,6 +104,10 @@ sudo ln -sfn jms /usr/local/bin/jumpserver
 go install github.com/GCS-ZHN/jms-cli/cmd/jms@latest
 go install github.com/GCS-ZHN/jms-cli/cmd/jms@v1.2.3   # 固定版本
 ```
+
+`go install` 产物没有发布标记，会拒绝 `jms update`，应继续用 `go install`
+更新。官方安装脚本和归档安装带有该标记。自更新只替换本机 `jms` 程序，不更新
+资产端 helper；详见 [`jms update`](docs/usage_zh.md#jms-update)。
 
 ### 从源码构建
 

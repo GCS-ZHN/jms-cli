@@ -17,6 +17,7 @@ jobs:
     name: GoReleaser
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    environment: release
 
     steps:
       - name: Check out repository (full history for changelog)
@@ -29,8 +30,8 @@ jobs:
         run: |
           set -euo pipefail
           tag="${GITHUB_REF_NAME}"
-          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::release tag '$tag' must be vMAJOR.MINOR.PATCH[-prerelease]"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::release tag '$tag' must be vMAJOR.MINOR.PATCH[-prerelease] without build metadata"
             exit 1
           fi
           if [[ "$(git cat-file -t "$GITHUB_REF")" != "tag" ]]; then
@@ -64,6 +65,44 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Sign release metadata
+        if: ${{ !contains(github.ref_name, '-') }}
+        env:
+          JMS_RELEASE_SIGNING_KEY: ${{ secrets.JMS_RELEASE_SIGNING_KEY }}
+          JMS_RELEASE_SIGNING_KEY_PREVIOUS: ${{ secrets.JMS_RELEASE_SIGNING_KEY_PREVIOUS }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${JMS_RELEASE_SIGNING_KEY:-}" ]; then
+            echo "::error::JMS_RELEASE_SIGNING_KEY is not configured in the protected release environment"
+            exit 1
+          fi
+          key="$RUNNER_TEMP/jms-release-signing-key.pem"
+          trap 'rm -f "$key"' EXIT
+          (umask 077; printf '%s\n' "$JMS_RELEASE_SIGNING_KEY" > "$key")
+          key_args=(--key-file "$key")
+          if [ -n "${JMS_RELEASE_SIGNING_KEY_PREVIOUS:-}" ]; then
+            previous="$RUNNER_TEMP/jms-release-signing-key-previous.pem"
+            trap 'rm -f "$key" "$previous"' EXIT
+            (umask 077; printf '%s\n' "$JMS_RELEASE_SIGNING_KEY_PREVIOUS" > "$previous")
+            key_args+=(--key-file "$previous")
+          fi
+          version="${GITHUB_REF_NAME#v}"
+          go run ./cmd/jms-release-manifest \
+            --version "$version" \
+            --commit "$(git rev-parse HEAD)" \
+            --dist dist \
+            --out dist/signed \
+            "${key_args[@]}"
+          gh release upload "$GITHUB_REF_NAME" dist/signed/* --repo "$GITHUB_REPOSITORY"
+          gh release edit "$GITHUB_REF_NAME" --draft=false --repo "$GITHUB_REPOSITORY"
+
+      - name: Publish prerelease without update metadata
+        if: ${{ contains(github.ref_name, '-') }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false --repo "$GITHUB_REPOSITORY"
 
   installer-windows:
     name: Windows installer smoke test

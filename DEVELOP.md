@@ -89,6 +89,7 @@ registration (edges omitted).
 | `internal/console/`, `internal/terminaltransfer/` | Shared raw mode, `Ctrl+]` (paused during trzsz), resize, relay, restore on every exit; Unix poll/SIGWINCH and Windows console handles/VT flags/DECCKM; trzsz-go filter in the existing PTY |
 | `internal/transfer/`, `internal/bridge/` | SFTP direct/relay engine (workers, chunking, MD5 verify/retry, split-files, chroot, cancellation) and ssh-pipe byte-transparent stdio bridge; process/SFTP seams for tunnel reuse |
 | `internal/buildinfo/`, `internal/stat/` | Build identity `Version`+`Revision` with strict comparison; `stat` window validation, complete-pagination proof, whitelist redaction, summary/JSON |
+| `internal/release/`, `internal/update/` | Pinned ECDSA P-384 trust store and strict signed-manifest grammar; release artifact hashing; HTTPS release sources, mirror fallback and integrity checks; ownership receipts, Unix atomic replacement and Windows deferred transaction/rollback; normal command startup only performs the Windows pending-update check |
 | `internal/tunnel/rpc/` | Bounded versioned frame RPC (`exec`/`pty`/`stdio`/`sftp`/`tcp`), process-group cleanup, PTY env allowlist, stdin credit backpressure |
 | `internal/tunnel/helper/` | Asset-side `jms serve`: announce→token→ready startup, loopback listener, limits, shutdown; ready state published in memory before the ready line |
 | `internal/tunnel/runtime/` | Local owner: target locks, owner-only control endpoint (Unix socket / Windows named pipe + peer SID), idle/pending-open, own-build check (`RunDaemon(version)`), build/rebuild-only revalidation, healthy-link reuse, in-memory renewal + `RenewSession`, forward listeners and helper TCP RPC |
@@ -366,12 +367,22 @@ fake runs as acceptance.
   `.github/workflows/release.yml` triggers on `v*`, validates legal semver, annotated type and
   reachability from `origin/main`, checks out full history, sets up Go from `go.mod`, runs ordinary unit
   tests with `CI=1`, then GoReleaser **v2.20.7** `release --clean` with `GITHUB_TOKEN`/`contents: write`.
-  It publishes only GitHub Releases: four Linux/macOS tar.gz archives (`jms-cli_<version>_<os>_<arch>`),
-  one Windows amd64 zip and `checksums.txt`; no PyPI/Homebrew/Scoop/WinGet/npm. Published tags are never
-  moved/reused; fixes get a new patch release. **Never tag, push or publish without explicit maintainer
+  It creates a draft GitHub Release containing four Linux/macOS tar.gz archives
+  (`jms-cli_<version>_<os>_<arch>`), one Windows amd64 zip and `checksums.txt`; no
+  PyPI/Homebrew/Scoop/WinGet/npm distribution exists. For stable tags, the release job runs in the
+  protected `release` environment, reads `JMS_RELEASE_SIGNING_KEY` (and the optional previous key
+  during rotation), builds and verifies a P-384-signed `release.manifest` against the checked-in
+  trust store, uploads it and publishes the draft. Unsigned or malformed metadata never becomes
+  latest. Prereleases are published without update metadata. Published tags are never moved/reused;
+  fixes get a new patch release. **Never tag, push or publish without explicit maintainer
   authorization.** Python `v0.1.0`/`v0.2.0` are historical.
 - **Installers.** `scripts/install.sh` (Linux/macOS) and `scripts/install.ps1` (Windows amd64,
-  PowerShell 5.1+) install the latest GitHub Release after verifying it against `checksums.txt`.
+  PowerShell 5.1+) install the latest GitHub Release after verifying its signed manifest and hashes.
+  `JMS_RELEASE_BASE` replaces the official HTTPS release origin in both installers and `jms update`;
+  the value may include a path for a static mirror or URL-prefix proxy. The Unix installer requires
+  OpenSSL and uses its own PEM trust copy; Windows uses the CNG equivalent of the same P-384 key.
+  Tests compare both copies with the Go trust store. The installer scripts themselves are not signed
+  by this mechanism and must be obtained from a trusted channel.
   Neither edits `PATH` or shell configuration; both print what to add when the install directory is
   missing from `PATH`. The Unix script creates a `jumpserver` symlink, while the Windows script
   installs `jms.exe` and a `jumpserver.exe` copy into `%ProgramFiles%\jms` when elevated or
@@ -395,9 +406,10 @@ fake runs as acceptance.
   JumpServer/PTY/rsync/tunnel/forward/Windows-device acceptance stays manual.
 - **GoReleaser.** `.goreleaser.yaml` v2: `CGO_ENABLED=0`, `-trimpath`, main `./cmd/jms`, binary `jms`;
   linux/darwin/windows × amd64/arm64 ignoring `windows/arm64`; ldflags `-s -w -X
-  github.com/GCS-ZHN/jms-cli.Version={{ .Version }}`; archives `tar.gz` (zip override for Windows), name
+  github.com/GCS-ZHN/jms-cli.Version={{ .Version }} -X
+  github.com/GCS-ZHN/jms-cli/internal/update.BuildChannel=release`; archives `tar.gz` (zip override for Windows), name
   `jms-cli_<version>_<os>_<arch>`, containing `LICENSE` and `README.md`; `checksums.txt` SHA256; `draft:
-  false`, `prerelease: auto`; changelog excludes Merge/docs/test/ci/chore. Validate with `goreleaser
+  true`, `prerelease: auto`; changelog excludes Merge/docs/test/ci/chore. Validate with `goreleaser
   check` and `goreleaser release --snapshot --clean --skip=publish` (never publishes); inspect archive
   contents, `jms --version` and build identity. Do not commit `bin/`, `dist/`, coverage, `config.yaml`,
   `.env` or credentials.

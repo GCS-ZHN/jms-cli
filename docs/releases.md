@@ -13,6 +13,12 @@ the GoReleaser workflow. Each release publishes Linux/macOS `amd64`/`arm64`
 `tar.gz` archives, a Windows `amd64` client `zip` (since v1.2.0), and
 `checksums.txt`. The project is released on GitHub Releases only.
 
+Stable releases produced with the signed updater publish an additional
+`release.manifest` and detached ECDSA P-384 signatures. The manifest is the
+trusted source for installers and `jms update`; `checksums.txt` remains for
+legacy installers and manual inspection. The update mechanism was not present
+in v1.2.3 and earlier, so those binaries cannot update themselves.
+
 ## Versions at a glance
 
 | Version | Type | Summary |

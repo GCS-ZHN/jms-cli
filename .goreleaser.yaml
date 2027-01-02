@@ -28,7 +28,7 @@ builds:
       - -trimpath
     # The public root package variable jms.Version backs `jms --version`.
     ldflags:
-      - "-s -w -X github.com/GCS-ZHN/jms-cli.Version={{ .Version }}"
+      - "-s -w -X github.com/GCS-ZHN/jms-cli.Version={{ .Version }} -X github.com/GCS-ZHN/jms-cli/internal/update.BuildChannel=release"
 
 archives:
   - id: jms
@@ -61,5 +61,7 @@ changelog:
       - "^chore:"
 
 release:
-  draft: false
+  # The release job signs the generated artifacts and publishes the draft only
+  # after the signed manifest and signatures have been uploaded.
+  draft: true
   prerelease: auto
