@@ -54,6 +54,7 @@ func TestPowerShellVerifierAcceptsPaddedDerScalars(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	script = bytes.ReplaceAll(script, []byte("\r\n"), []byte("\n"))
 	const startMarker = "Add-Type -TypeDefinition @'\n"
 	start := bytes.Index(script, []byte(startMarker))
 	if start < 0 {
