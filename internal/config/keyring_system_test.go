@@ -37,9 +37,12 @@ import (
 // Migrate(BackendAES) [old keyring accounts removed] -> Resolve from AES ->
 // Migrate(BackendKeyring) [fresh opaque ID, YAML metadata-only again, real
 // keyring Resolve returns the original dummy credentials, new exact accounts
-// tracked] -> Remove [new keyring accounts deleted] -> separate keyring-backed
-// Add + Remove. Both migration directions are exercised against the real OS
-// keyring.
+// tracked] -> Update(keyring) [metadata and both secrets replaced under a
+// fresh ID, superseded exact accounts removed] -> Update(clear OTP) [password
+// kept under a fresh ID, OTP account removed] -> Remove [final keyring
+// accounts deleted] -> separate keyring-backed Add + Remove. Both migration
+// directions and the keyring Update staging/cleanup path are exercised against
+// the real OS keyring.
 func TestSystemKeyringIntegration(t *testing.T) {
 	if name, ok := ciMarkerEnv(); ok {
 		t.Skipf("real OS keyring integration skipped under CI/CD (%s is set); no keychain access attempted", name)
@@ -268,7 +271,128 @@ func TestSystemKeyringIntegration(t *testing.T) {
 		t.Errorf("new generated OTP account is not readable from the unique test service after AES->keyring Migrate (err=%v)", err)
 	}
 
-	// 5) Remove the now keyring-backed server (migrated back from AES):
+	// 5) Update the keyring-backed server in place: a fresh opaque ID is staged
+	// in the real keyring, metadata and both secrets change, and the
+	// superseded exact accounts are deleted only after the config commits.
+	updatedPassword := "dummy-keyring-updated-password-" + testHex(t, 8)
+	updatedOTP := "dummy-keyring-updated-otp-" + testHex(t, 8)
+	report, err = store.Update(alias, ServerUpdate{
+		Host:      "keyring-it-updated.invalid",
+		Username:  "keyring-it-updated-user",
+		Password:  updatedPassword,
+		OTPSecret: updatedOTP,
+	})
+	if err != nil {
+		t.Fatalf("Store.Update(keyring): %v", err)
+	}
+	if got := report.Backends[alias]; got != BackendKeyring {
+		t.Errorf("Update report backend = %q, want %q", got, BackendKeyring)
+	}
+	if len(report.Warnings) != 0 {
+		t.Errorf("Update warnings = %v, want none", report.Warnings)
+	}
+	if got := filePerm(t, cfgPath); got != 0o600 {
+		t.Errorf("config mode after Update = %o, want 0600", got)
+	}
+	rawAfterUpdate := readDiskForTest(t, cfgPath)
+	updated := rawAfterUpdate.Servers[alias]
+	if updated == nil {
+		t.Fatalf("server %q missing from config after Update", alias)
+	}
+	if updated.ID == "" || updated.ID == roundTripped.ID || updated.ID == migrated.ID || updated.ID == serverID {
+		t.Errorf("Update did not issue a fresh opaque id (previous=%q new=%q)", roundTripped.ID, updated.ID)
+	}
+	if updated.Host != "keyring-it-updated.invalid" || updated.Username != "keyring-it-updated-user" ||
+		updated.CredentialBackend != BackendKeyring || updated.Password != "" || updated.OTPSecret != "" {
+		t.Errorf("Update disk record mismatch: backend=%q host_changed=%v user_changed=%v inline_password=%v inline_otp=%v",
+			updated.CredentialBackend, updated.Host == "keyring-it-updated.invalid", updated.Username == "keyring-it-updated-user",
+			updated.Password != "", updated.OTPSecret != "")
+	}
+	rawText = readText(t, cfgPath)
+	for _, secret := range []string{dummyPassword, dummyOTP, updatedPassword, updatedOTP} {
+		if strings.Contains(rawText, secret) {
+			t.Errorf("keyring-backed YAML after Update contains a plaintext secret")
+		}
+	}
+	if strings.Contains(rawText, "password:") || strings.Contains(rawText, "otp_secret:") || strings.Contains(rawText, "enc:v1:") {
+		t.Errorf("keyring-backed YAML after Update unexpectedly contains credential material")
+	}
+	for _, account := range []string{roundTripPasswordAccount, roundTripOTPAccount} {
+		if value, err := keyring.Get(account); !errors.Is(err, ErrSecretNotFound) {
+			t.Errorf("superseded keyring account %q was not removed by Update (value length %d, err=%v)", account, len(value), err)
+		}
+	}
+	updatedPasswordAccount := secretAccount(updated.ID, "password")
+	updatedOTPAccount := secretAccount(updated.ID, "otp")
+	own(updatedPasswordAccount)
+	own(updatedOTPAccount)
+	if value, err := keyring.Get(updatedPasswordAccount); err != nil || value != updatedPassword {
+		t.Errorf("updated password account is not readable from the unique test service (err=%v)", err)
+	}
+	if value, err := keyring.Get(updatedOTPAccount); err != nil || value != updatedOTP {
+		t.Errorf("updated OTP account is not readable from the unique test service (err=%v)", err)
+	}
+	resolvedUpdate, err := store.Resolve(alias)
+	if err != nil {
+		t.Fatalf("Store.Resolve after keyring Update: %v", err)
+	}
+	if resolvedUpdate.Backend != BackendKeyring || resolvedUpdate.ID != updated.ID ||
+		resolvedUpdate.Host != "keyring-it-updated.invalid" || resolvedUpdate.Username != "keyring-it-updated-user" ||
+		resolvedUpdate.Password != updatedPassword || resolvedUpdate.OTPSecret != updatedOTP || !resolvedUpdate.HasOTPSecret {
+		t.Errorf("keyring-backed server after Update does not resolve from the real test keyring to the updated credentials")
+	}
+
+	// Clearing the OTP secret while keeping the password rotates the ID once
+	// more and removes the OTP account from the superseded record.
+	report, err = store.Update(alias, ServerUpdate{ClearOTPSecret: true})
+	if err != nil {
+		t.Fatalf("Store.Update(clear OTP): %v", err)
+	}
+	if got := report.Backends[alias]; got != BackendKeyring {
+		t.Errorf("clear-OTP Update report backend = %q, want %q", got, BackendKeyring)
+	}
+	if len(report.Warnings) != 0 {
+		t.Errorf("clear-OTP Update warnings = %v, want none", report.Warnings)
+	}
+	if got := filePerm(t, cfgPath); got != 0o600 {
+		t.Errorf("config mode after clear-OTP Update = %o, want 0600", got)
+	}
+	rawAfterClear := readDiskForTest(t, cfgPath)
+	cleared := rawAfterClear.Servers[alias]
+	if cleared == nil || cleared.ID == "" || cleared.ID == updated.ID || cleared.CredentialBackend != BackendKeyring {
+		t.Fatalf("clear-OTP Update did not persist a fresh keyring record")
+	}
+	if cleared.Host != "keyring-it-updated.invalid" || cleared.Username != "keyring-it-updated-user" ||
+		cleared.Password != "" || cleared.OTPSecret != "" {
+		t.Errorf("clear-OTP Update disk record mismatch: backend=%q inline_password=%v inline_otp=%v",
+			cleared.CredentialBackend, cleared.Password != "", cleared.OTPSecret != "")
+	}
+	for _, account := range []string{updatedPasswordAccount, updatedOTPAccount} {
+		if value, err := keyring.Get(account); !errors.Is(err, ErrSecretNotFound) {
+			t.Errorf("superseded keyring account %q was not removed by clear-OTP Update (value length %d, err=%v)", account, len(value), err)
+		}
+	}
+	finalPasswordAccount := secretAccount(cleared.ID, "password")
+	finalOTPAccount := secretAccount(cleared.ID, "otp")
+	own(finalPasswordAccount)
+	own(finalOTPAccount)
+	if value, err := keyring.Get(finalPasswordAccount); err != nil || value != updatedPassword {
+		t.Errorf("kept password account is not readable from the unique test service after clear-OTP Update (err=%v)", err)
+	}
+	if _, err := keyring.Get(finalOTPAccount); !errors.Is(err, ErrSecretNotFound) {
+		t.Errorf("cleared OTP account unexpectedly exists after clear-OTP Update (err=%v)", err)
+	}
+	resolvedClear, err := store.Resolve(alias)
+	if err != nil {
+		t.Fatalf("Store.Resolve after clear-OTP Update: %v", err)
+	}
+	if resolvedClear.Backend != BackendKeyring || resolvedClear.ID != cleared.ID ||
+		resolvedClear.Password != updatedPassword || resolvedClear.OTPSecret != "" || resolvedClear.HasOTPSecret ||
+		resolvedClear.Host != "keyring-it-updated.invalid" || resolvedClear.Username != "keyring-it-updated-user" {
+		t.Errorf("keyring-backed server after clear-OTP Update does not resolve from the real test keyring as expected")
+	}
+
+	// 6) Remove the now keyring-backed server:
 	// metadata is removed and the newly generated exact accounts are deleted.
 	report, err = store.Remove(alias)
 	if err != nil {
@@ -283,13 +407,13 @@ func TestSystemKeyringIntegration(t *testing.T) {
 	if got := filePerm(t, cfgPath); got != 0o600 {
 		t.Errorf("config mode after Remove = %o, want 0600", got)
 	}
-	for _, account := range []string{roundTripPasswordAccount, roundTripOTPAccount} {
+	for _, account := range []string{finalPasswordAccount, finalOTPAccount} {
 		if value, err := keyring.Get(account); !errors.Is(err, ErrSecretNotFound) {
-			t.Errorf("new keyring account %q (AES->keyring migrated) was not removed by Remove (value length %d, err=%v)", account, len(value), err)
+			t.Errorf("final keyring account %q was not removed by Remove (value length %d, err=%v)", account, len(value), err)
 		}
 	}
 
-	// 6) Also exercise Remove on a keyring-backed server so the real keyring
+	// 7) Also exercise Remove on a keyring-backed server so the real keyring
 	// deletion path (exact <id>:password and <id>:otp) is covered.
 	alias2 := "keyring-remove-it"
 	dummyPassword2 := "dummy-keyring-remove-password-" + testHex(t, 8)

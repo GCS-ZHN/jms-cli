@@ -764,8 +764,9 @@ jms stat --timezone Asia/Shanghai --since '2026-12-27 10:00:00'
 - **Authentication cache protection:** cached Bearer/cookie values use a random per-user local key, not the OS keyring.
   Permissions and encryption protect state at rest, not against same-user malicious processes; clearing the cache or
   revoking a server session does not close an open connection.
-- **Keyring coverage:** Linux Secret Service, the CLI-level real AES→keyring `config migrate`, and a real-keyring
-  `config update` have not been separately verified; CI/headless runs skip keyring tests. A skip is not a pass.
+- **Keyring coverage:** Linux Secret Service and the CLI-level real AES→keyring `config migrate` have not been
+  separately verified; macOS Keychain real-keyring `config update` and the config create/remove flows are covered by
+  the package integration and gated CLI keychain tests. CI/headless runs skip keyring tests. A skip is not a pass.
 - **Not implemented:** JumpServer management/admin APIs, a server-side service or management daemon, and package-manager
   distribution (Homebrew, Scoop, WinGet, PyPI, npm). Releases are GitHub Releases only.
 

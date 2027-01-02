@@ -769,8 +769,9 @@ jms stat --timezone Asia/Shanghai --since '2026-12-27 10:00:00'
 - **认证缓存保护：** 缓存的 Bearer 与 cookie 值使用随机每用户本地密钥加密，而非操作系统
   钥匙串。文件权限与加密只保护静态状态，不能抵御以同一用户运行的恶意进程。吊销服务器会话
   或清理本地缓存不会终止已经打开的连接。
-- **钥匙串覆盖：** Linux Secret Service、CLI 级真实 AES 到 keyring 的 `config migrate` 与
-  真实钥匙串的 `config update` 未单独验证；CI/无头运行会跳过钥匙串测试。跳过不是通过。
+- **钥匙串覆盖：** Linux Secret Service 与 CLI 级真实 AES 到 keyring 的 `config migrate` 未单独验证；
+  macOS Keychain 的真实钥匙串 `config update` 与配置创建/删除流程已由包集成测试和 gated CLI
+  钥匙串测试覆盖；CI/无头运行会跳过钥匙串测试。跳过不是通过。
 - **未实现：** JumpServer 管理/管理 API（资产/用户/权限 CRUD）、服务端服务或管理 daemon，
   以及包管理器分发（Homebrew、Scoop、WinGet、PyPI、npm）。发布仅通过 GitHub Releases。
 
