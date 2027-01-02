@@ -83,9 +83,11 @@ reject `--via tunnel` with explicit `-b/--backend`. See [tunnels and forwarding]
   may prompt for MFA. Do not guess aliases or asset names.
 - Never ask the user to paste passwords, OTP secrets, cookies, or tokens into
   chat, and never put secrets in argv, environment variables, logs, or
-  repository files. `jms config add` is interactive and validates credentials
-  before saving; leave it and any MFA prompt to the user at a real TTY.
-- Do not modify configuration (`config add`, `config remove`,
+  repository files. `jms config add` and `jms config update <alias>` are
+  interactive and validate credentials before saving; leave them and any MFA
+  prompt to the user at a real TTY. `config update` edits an existing alias in
+  place; do not run it for the user or without their explicit request.
+- Do not modify configuration (`config add`, `config update`, `config remove`,
   `config set-default`, `config migrate`) unless the user asks. Confirm before
   destructive remote commands, overwriting remote files, or `--no-verify`
   transfers.

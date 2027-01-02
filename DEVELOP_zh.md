@@ -174,8 +174,8 @@ flowchart TD
   用户 profile/ACL 边界，而非 POSIX mode。
 - **Schema v2。** `version: 2.0`，每服务器含随机持久 `id`、`host`、`username`、
   `credential_backend: keyring|aes`。keyring 模式不写密钥字段；AES 模式写 `enc:v1:` 密文。v1
-  仍可读，`config migrate` 显式迁移。**Python v0.2.0 读不了 v2 keyring 配置**；迁移不可随意
-  回退。
+  仍可读，`config add`/`config update` 在写入时升级文件，`config migrate` 显式迁移。**Python
+  v0.2.0 读不了 v2 keyring 配置**；迁移不可随意回退。
 - **后端。** `auto` 只是写入偏好：钥匙串优先，失败回退 AES 并给非敏感 warning；`keyring` 强制
   失败而不回退；`aes` 强制文件加密。读取严格按记录的 backend，不自动降级。`Load`/`config list`
   只读元数据，绝不碰钥匙串。
@@ -183,6 +183,15 @@ flowchart TD
   无关。更新时先写新 ID、原子提交 YAML 后再删旧 ID；清理失败只 warning。**只精确删除当前记录
   的这两个 ID**；禁止 `DeleteAll`、按服务枚举、按 alias/host 匹配或批量删除。`config remove`
   一次一个 alias，默认确认（`-y/--yes` 跳过）。
+- **Update 路径。** `config update` 保留 alias、默认服务器与记录的 backend（keyring 仍为
+  keyring，aes 仍为 aes；旧 v1 条目升级到 v2 时使用 AES）；需要更改后端/默认服务器请用
+  `config migrate`/`config set-default`。它可修改 host/username/密码/OTP 的任意子集（留空保留，
+  OTP 输入 `-` 删除），只解析被保留的凭据，host/username 变化时用新值重新加密被保留的 AES
+  密钥，以新 id 暂存，且只在提交后才删除被取代的钥匙串条目（清理失败为 warning）。写入前校验
+  属于 CLI 层：CLI 先经内部只读的 `ResolveUpdate` 合并（返回不透明状态快照），再执行完整双重
+  认证（含 MFA）校验，之后才调用内部 `UpdateIfUnchanged`；若校验期间目标条目或被保留凭据发生
+  变化，提交会被拒绝。库 `Store.Update` 不联系 JumpServer，但仍强制 alias、必填字段、OTP
+  设置/清除互斥与 backend 约束。显式 keyring 写入失败绝不降级到 AES。
 - **真实钥匙串红线。** 绝不在临时 `HOME` 下调用真实系统钥匙串（macOS 会弹钥匙串对话框）。真实
   测试保留真实 HOME，使用临时 `--config` 与唯一测试服务/alias，只删除记录的精确账户；在
   CI/CD、无桌面 Linux、不支持 OS 或预检失败时，在接触钥匙串之前 Skip。
@@ -249,10 +258,12 @@ flowchart TD
   `errors.go`。导出符号必须有文档注释；导出签名不得暴露 `internal/` 类型；错误哨兵/类型必须支持
   `errors.Is/As`。
 - **配置：** `OpenStore`、`OpenStoreWithKeyring`、`LoadConfig`、`Store` 方法
-  `Path`/`Load`/`Resolve`/`Add`/`Remove`/`SetDefault`/`Migrate`，类型
-  `AppConfig`/`ServerConfig`/`SaveReport`/`CredentialBackend`/`Keyring`，常量
-  `KeyringService`。`Store` 方法同步且不接收 context。`Load` 不碰钥匙串；只有 `Resolve` 严格
-  按记录的 backend 取凭据。自定义 `Keyring` 对缺失账户返回 `ErrSecretNotFound`。
+  `Path`/`Load`/`Resolve`/`Add`/`Update`/`Remove`/`SetDefault`/`Migrate`，类型
+  `AppConfig`/`ServerConfig`/`ServerUpdate`/`SaveReport`/`CredentialBackend`/`Keyring`，常量
+  `KeyringService`。`Store` 方法同步且不接收 context。`Load` 不碰钥匙串；只有 `Resolve` 与
+  `Update` 解析被保留凭据时严格按记录的 backend 取凭据。`Update` 保留 alias/默认服务器/记录的
+  backend，以新 id 暂存，并且只校验非空的必填字段（完整登录校验属于 CLI 层）。自定义
+  `Keyring` 对缺失账户返回 `ErrSecretNotFound`。
 - **认证/资产：** `Login`、`Session`、`LoginOptions`、`MFAProvider`、`Asset`、`Token`。`Login`
   context-first（nil ctx 视为 background），不读 stdin、不打印，支持 `DisableAuthCache`、
   `AuthCacheDir`、`HTTPClient`、`RequestTimeout`。`Session` 并发安全：`BaseURL`、`SessionID`、

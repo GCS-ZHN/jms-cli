@@ -214,6 +214,55 @@ func TestLiveConfigAddInteractiveAES(t *testing.T) {
 	requireFileMode(t, e.configPath, 0o600)
 	e.secrets = append(e.secrets, srv.Password, srv.OTPSecret)
 
+	// Interactive config update in place: keep host/username, re-enter the
+	// same credentials, and verify the AES entry is rewritten under a fresh id
+	// and remains usable against the real server.
+	previousID := srv.ID
+	updateRes := runInteractiveCLI(t, e.dir, e.env, jmsBin,
+		[]string{"config", "update", "live", "--config", e.configPath},
+		configUpdateSteps(lv), e.secrets, 60*time.Second)
+	e.assertNoSecrets("live config update", updateRes.output)
+	assertNoCredentialPatterns(t, "live config update", updateRes.output)
+	if updateRes.exitCode != 0 {
+		t.Fatalf("live config update exited %d; output (redacted):\n%s",
+			updateRes.exitCode, redact(updateRes.output, e.secrets))
+	}
+	updatedRaw := readFileString(t, e.configPath)
+	updatedCfg := parseConfigText(t, updatedRaw)
+	updatedSrv, ok := updatedCfg.Servers["live"]
+	if !ok {
+		t.Fatalf("live config update lost alias 'live'")
+	}
+	if updatedSrv.ID == "" || updatedSrv.ID == previousID {
+		t.Errorf("live config update did not rotate the server id")
+	}
+	if updatedSrv.CredentialBackend != "aes" {
+		t.Errorf("credential_backend after live update = %q, want aes preserved", updatedSrv.CredentialBackend)
+	}
+	if updatedSrv.Host != lv.host || updatedSrv.Username != lv.username {
+		t.Errorf("updated host/username do not match the supplied values")
+	}
+	if updatedCfg.Default != "live" {
+		t.Errorf("default after live update = %q, want live preserved", updatedCfg.Default)
+	}
+	if strings.Contains(updatedRaw, lv.password) || (lv.otp != "" && strings.Contains(updatedRaw, lv.otp)) {
+		t.Errorf("live config update wrote a plaintext credential to config.yaml")
+	}
+	if !strings.HasPrefix(updatedSrv.Password, encPrefix) {
+		t.Errorf("updated password is not enc:v1 encrypted")
+	}
+	if got, err := decryptV1(t, updatedSrv.Password, updatedSrv.Host, updatedSrv.Username); err != nil || got != lv.password {
+		t.Errorf("updated password failed independent v1 decryption (err=%v, match=%v)", err, got == lv.password)
+	}
+	if lv.otp != "" {
+		got, err := decryptV1(t, updatedSrv.OTPSecret, updatedSrv.Host, updatedSrv.Username)
+		if err != nil || got != lv.otp {
+			t.Errorf("updated OTP secret failed independent v1 decryption (err=%v, match=%v)", err, got == lv.otp)
+		}
+	}
+	requireFileMode(t, e.configPath, 0o600)
+	e.secrets = append(e.secrets, updatedSrv.Password, updatedSrv.OTPSecret)
+
 	list := e.run("config", "list", "--config", e.configPath)
 	assertExit(t, list, 0, e.secrets)
 	e.assertNoSecrets("live config list", list.stdout, list.stderr)

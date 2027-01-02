@@ -38,7 +38,8 @@ import (
 //     the generated ID captured from this test's temp config (validated as 32
 //     lowercase hex), using go-keyring directly on service `jms-cli`.
 //   - The test never calls `security` (no -w, no enumeration); verification
-//     uses CLI calls (`config list`, `ls`, `exec`, `config remove`).
+//     uses CLI calls (`config add`, `config update`, `config list`, `ls`,
+//     `exec`, `config remove`).
 //   - Do not run this test routinely; the lead/owner runs it once on a desktop
 //     with transient JMS_TEST_* credentials. It skips cleanly without creds,
 //     under CI, or when the unique-service preflight fails.
@@ -292,9 +293,9 @@ func TestLiveConfigAddInteractiveKeyring(t *testing.T) {
 			t.Logf("cleanup: `config remove -y` succeeded for the unique test alias")
 			return
 		}
-		id := generatedID
+		id := captureIDFromConfig()
 		if id == "" {
-			id = captureIDFromConfig()
+			id = generatedID
 		}
 		if id != "" {
 			t.Logf("cleanup: `config remove -y` did not complete cleanly (ok=%v exit=%d); attempting exact-account fallback for this test's generated server id only", ok, rem.exitCode)
@@ -341,6 +342,52 @@ func TestLiveConfigAddInteractiveKeyring(t *testing.T) {
 	}
 	if cfg.Default != alias {
 		t.Errorf("default = %q, want unique alias after --set-default", cfg.Default)
+	}
+	requireFileMode(t, e.configPath, 0o600)
+
+	// Interactive config update in place: keep host/username, re-enter the
+	// same credentials, and verify a fresh keyring id is committed and usable.
+	previousID := generatedID
+	updateRes := runInteractiveCLI(t, e.dir, e.env, jmsBin,
+		[]string{"config", "update", alias, "--config", e.configPath},
+		configUpdateSteps(lv), e.secrets, 120*time.Second)
+	e.assertNoSecrets("live keyring update", updateRes.output)
+	assertNoCredentialPatterns(t, "live keyring update", updateRes.output)
+	if updateRes.exitCode != 0 {
+		t.Fatalf("live keyring config update exited %d; output (redacted):\n%s",
+			updateRes.exitCode, redact(updateRes.output, e.secrets))
+	}
+	if strings.Contains(updateRes.output, "Warning:") || keychainCleanupWarning(updateRes.output) {
+		t.Errorf("live keyring config update reported a warning/keyring cleanup issue:\n%s",
+			redact(updateRes.output, e.secrets))
+	}
+	updatedRaw := readFileString(t, e.configPath)
+	updatedCfg := parseConfigText(t, updatedRaw)
+	updatedSrv, ok := updatedCfg.Servers[alias]
+	if !ok {
+		t.Fatalf("live keyring config update lost the unique test alias")
+	}
+	generatedID = updatedSrv.ID
+	if generatedID == "" || generatedID == previousID {
+		t.Errorf("live keyring config update did not rotate the server id")
+	}
+	if !isGeneratedServerID(generatedID) {
+		t.Errorf("updated keyring-backed server id is not the expected generated 32-hex shape (len=%d)", len(generatedID))
+	}
+	if updatedSrv.CredentialBackend != "keyring" {
+		t.Errorf("credential_backend after update = %q, want keyring preserved", updatedSrv.CredentialBackend)
+	}
+	if updatedSrv.Host != lv.host || updatedSrv.Username != lv.username {
+		t.Errorf("updated host/username do not match the supplied values")
+	}
+	if updatedSrv.Password != "" || updatedSrv.OTPSecret != "" {
+		t.Errorf("keyring-backed temp config contains secret fields after update")
+	}
+	if strings.Contains(updatedRaw, lv.password) || strings.Contains(updatedRaw, lv.otp) || strings.Contains(updatedRaw, encPrefix) {
+		t.Errorf("keyring-backed temp config contains plaintext/ciphertext credential material after update")
+	}
+	if updatedCfg.Default != alias {
+		t.Errorf("default after keyring update = %q, want unique alias preserved", updatedCfg.Default)
 	}
 	requireFileMode(t, e.configPath, 0o600)
 

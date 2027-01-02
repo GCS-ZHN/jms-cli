@@ -329,7 +329,11 @@ type testHarness struct {
 	interactive *fakeInteractiveTerminal
 
 	// configurable fake behaviour
-	loginErr       error
+	loginErr error
+	// onLogin, when set, runs during the injected Login call, after the
+	// server being validated is recorded and before authentication completes.
+	// Tests use it to model concurrent config or keyring changes.
+	onLogin        func()
 	openBackendErr error
 	requireMFA     bool
 	authEvent      *jumpserver.AuthEvent
@@ -413,6 +417,9 @@ func (h *testHarness) deps() Deps {
 			}
 			if _, statErr := os.Stat(h.configPath); statErr == nil {
 				h.configExistedAtLogin = true
+			}
+			if h.onLogin != nil {
+				h.onLogin()
 			}
 			if h.requireMFA {
 				h.mfaCalls++

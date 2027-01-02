@@ -18,9 +18,10 @@ var (
 	// ErrSecretNotFound is the credential-backend sentinel for a missing
 	// account. Custom Keyring implementations must return it from Get when the
 	// account does not exist; the built-in keyring maps the platform's
-	// not-found error to it, and Store.Migrate uses it to distinguish an absent
-	// OTP entry. Note that Store.Resolve reports a missing recorded password as
-	// a descriptive error that does not wrap ErrSecretNotFound.
+	// not-found error to it, and Store.Migrate and Store.Update use it to
+	// distinguish an absent OTP entry. Note that Store.Resolve reports a
+	// missing recorded password as a descriptive error that does not wrap
+	// ErrSecretNotFound.
 	ErrSecretNotFound = config.ErrSecretNotFound
 )
 

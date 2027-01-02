@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // SaveReport describes a successful mutation. It never contains secrets.
@@ -119,9 +120,10 @@ func (s *Store) resolveRaw(alias string, raw *diskConfig) (Server, error) {
 	return server, nil
 }
 
-// Add creates or replaces a server. Metadata and untouched credentials are
-// preserved; the target's credentials are written to the preferred backend
-// before the config file is atomically replaced.
+// Add creates or replaces a server. Other servers are left unchanged; the
+// target entry's metadata and credentials are replaced with the supplied
+// values and written to the preferred backend before the config file is
+// atomically replaced.
 func (s *Store) Add(server Server, setDefault bool, preferred CredentialBackend) (SaveReport, error) {
 	report := SaveReport{Path: s.path, Backends: make(map[string]CredentialBackend)}
 	alias := server.Name
@@ -293,7 +295,11 @@ func (s *Store) prepareRecord(server Server, preferred CredentialBackend, taken 
 
 	record, warnings, keyringErr := s.tryKeyringRecord(server, id)
 	if keyringErr != nil {
-		return nil, "", nil, fmt.Errorf("config: store credentials for server %q in the system keyring: %w", server.Name, keyringErr)
+		err := fmt.Errorf("config: store credentials for server %q in the system keyring: %w", server.Name, keyringErr)
+		if len(warnings) > 0 {
+			err = fmt.Errorf("%w (%s)", err, strings.Join(warnings, "; "))
+		}
+		return nil, "", warnings, err
 	}
 	return record, BackendKeyring, warnings, nil
 }

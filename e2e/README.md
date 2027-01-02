@@ -12,8 +12,11 @@ architecture and repository-wide test rules are in [DEVELOP.md](../DEVELOP.md).
 ## Scope and evidence rules
 
 - The harness covers the **P0/P1 command surface only** (P0/P1 are the
-  historical migration phases): `config add|list|remove|set-default|migrate`,
+  historical migration phases): `config add|update|list|remove|set-default|migrate`,
   `ls`, `exec`, interactive `login`, `sftp`, and `ssh-pipe` (through rsync).
+  `config update` is exercised by the opt-in live config tests
+  (`TestLiveConfigAddInteractiveAES` and `TestLiveConfigAddInteractiveKeyring`);
+  local fake/unit coverage lives in the `internal/cli` regression tests.
 - Acceptance evidence must come from **real resources with isolation**: a real
   authorized JumpServer/KoKo, a real local PTY, real local files/rsync and,
   where relevant, the real OS keyring. Local fake backends are protocol and
@@ -33,7 +36,7 @@ architecture and repository-wide test rules are in [DEVELOP.md](../DEVELOP.md).
 | **P0 live (conditional real acceptance)** | `TestLiveLS`, `TestLiveMFAWithOTP`, `TestLiveConfigAddInteractiveAES`, `TestLiveExecSSH` | Real dual login, MFA/TOTP, asset listing, interactive AES config add, real login → resolve → token → KoKo SSH exec (output, exit codes, timeout, unknown asset). | Anything when `JMS_TEST_*` prerequisites are absent: those tests **SKIP**. |
 | **P1 terminal/backend live (conditional real acceptance)** | `TestLiveExecWS`, `TestLiveLoginSSH`, `TestLiveLoginWS` | Real `exec -b ws` against KoKo's WebSocket terminal and real interactive `login -b ssh`/`-b ws` under a real local PTY (shell marker, clean exit, Ctrl+] exit, bounded timeouts). | Anything when `JMS_E2E=1` + `JMS_TEST_*` (including OTP and asset) are absent. No fake WebSocket or login terminal exists; those paths are live-only. |
 | **P1 transfer live (conditional real acceptance)** | `TestLiveSFTPDirectRoundTrip`, `TestLiveSFTPRecursiveSkipHidden`, `TestLiveSFTPRelay`, `TestLiveSSHPipeRsyncUpload` | Real SFTP upload/download with default md5, recursive `--skip-hidden`, same-asset relay, and real local rsync upload via `jms ssh-pipe`. Cleanup removes only exact generated `jms-p1-xfer-*` paths. | Anything when prerequisites are absent, or when local rsync/`ssh-pipe`/CLI relay is unavailable (clean skip = BLOCKED). No fake transfer backend exists. Cross-server relay and rsync download are out of scope. |
-| **Real OS keyring (conditional real integration)** | `internal/config TestSystemKeyringIntegration`; `TestLiveConfigAddInteractiveKeyring` | Real OS keyring Store workflow (unique test service) and real CLI keychain flow (real HOME, temp config, unique alias). | Anything under CI/CD or without a usable desktop keyring: these **SKIP** before touching the keychain. |
+| **Real OS keyring (conditional real integration)** | `internal/config TestSystemKeyringIntegration`; `TestLiveConfigAddInteractiveKeyring` | Real OS keyring Store workflow including `Update` (unique test service) and real CLI keychain add/update flow (real HOME, temp config, unique alias). | Anything under CI/CD or without a usable desktop keyring: these **SKIP** before touching the keychain. |
 
 The fake accepts only the documented protocol, records protocol deviations as
 failures, and tracks every credential it sees for leak scanning. It is
@@ -212,20 +215,25 @@ password/OTP, `0600`) and `Resolve` returns the dummy credentials;
 `Migrate(BackendAES)` writes a fresh ID + `enc:v1:` and removes the old keyring
 accounts; `Migrate(BackendKeyring)` returns to metadata-only YAML with a fresh
 ID whose exact `<id>:password`/`<id>:otp` accounts resolve to the original
-values; `Remove` (plus a separate keyring-backed `Add` + `Remove`) deletes
-metadata and the exact accounts. `t.Cleanup` deletes only accounts this run
-created (best-effort): no `DeleteAll`, no service enumeration, no alias/host
-selectors; the user's real config is untouched (temp `--config`).
+values; `Update` replaces host/username/password/OTP under a fresh ID and
+removes the superseded exact accounts; `Update(ClearOTPSecret)` rotates the ID
+again while keeping the password and removing the OTP account; `Remove` (plus
+a separate keyring-backed `Add` + `Remove`) deletes metadata and the exact
+accounts. `t.Cleanup` deletes only accounts this run created (best-effort): no
+`DeleteAll`, no service enumeration, no alias/host selectors; the user's real
+config is untouched (temp `--config`).
 
 ```bash
 go test ./internal/config -run '^TestSystemKeyringIntegration$' -v -count=1
 CI=1 go test ./internal/config -run '^TestSystemKeyringIntegration$' -v -count=1  # CI gate: no keychain access
 ```
 
-Last recorded result (2026-12-27, macOS desktop, extended run): **PASS** in
-0.73s; 7 exact accounts tracked; no cleanup errors; both Store migration
-directions passed; `CI=1` skipped before any keychain access. Linux Secret
-Service remains **NOT RUN / blocked**. Evidence:
+Last recorded result (2027-01-02, macOS desktop, extended with `Update`):
+**PASS** in 1.12s; 11 exact accounts tracked; no cleanup errors; both Store
+migration directions and keyring `Update` (rotate secrets/host, then clear
+OTP) passed; `CI=1` skipped before any keychain access. The previous
+2026-12-27 run (7 accounts, no `Update`) also passed. Linux Secret Service
+remains **NOT RUN / blocked**. Evidence:
 [CHECKLIST.md](../testdata/acceptance/CHECKLIST.md) item A5.
 
 ### 3b. CLI live keychain test: `TestLiveConfigAddInteractiveKeyring`
@@ -236,7 +244,8 @@ CI/CD marker is set (checked first); `JMS_E2E=1` and
 (Linux also needs a D-Bus session bus); and a unique-service preflight
 (`jms-cli-e2e-test-<pid>-<nanos>`, exact probe `Set`/`Get`/`Delete`) succeeds.
 `JMS_TEST_ASSET` enables the extra SSH-exec sub-check; otherwise it still
-verifies `config list` + `ls`.
+verifies interactive `config add`, interactive in-place `config update` (fresh
+generated ID, backend/default preserved), `config list` and `ls`.
 
 Isolation and cleanup:
 
@@ -245,7 +254,8 @@ Isolation and cleanup:
   enter only via PTY prompts.
 - Unique alias `e2e-kr-<hex>`; the Store generates a random 32-hex opaque ID.
   Only that generated ID's exact `<id>:password`/`<id>:otp` accounts are
-  created/deleted. Verification is **CLI-only** (`config list`, `ls`, optional
+  created/deleted (the update step rotates the generated ID). Verification is
+  **CLI-only** (`config add`, `config update`, `config list`, `ls`, optional
   `exec`, `config remove`): never the `security` CLI (no `-w`), enumeration or
   `DeleteAll`.
 - Cleanup always runs in `t.Cleanup` via `config remove -y` on this alias/temp
@@ -260,12 +270,13 @@ JMS_TEST_OTP=... JMS_TEST_ASSET=... \
 go test ./e2e -run '^TestLiveConfigAddInteractiveKeyring$' -v -count=1
 ```
 
-Last recorded: the lead ran it once on 2026-12-27, **PASSED** (5.28s, unique
-alias/generated ID, cleanup via `config remove -y`, no warning); the verifier
-never ran it. With credentials absent it skips at the missing-variable gate;
-under `CI=1` it skips at the CI gate. CLI-level real **migration** is not
-covered here (Store-level migration both ways is covered by 3a); see
-[CHECKLIST.md](../testdata/acceptance/CHECKLIST.md) item C5.
+Last recorded: 2027-01-02, **PASSED** (3.15s, unique alias/generated ID,
+interactive add followed by in-place update, cleanup via `config remove -y`, no
+warning). The earlier 2026-12-27 run (add-only) also passed. With credentials
+absent it skips at the missing-variable gate; under `CI=1` it skips at the CI
+gate. CLI-level real **migration** is not covered here (Store-level migration
+both ways is covered by 3a); see
+[CHECKLIST.md](../testdata/acceptance/CHECKLIST.md) items C5 and C9.
 
 ### Keyring naming and manual checks
 
@@ -304,7 +315,7 @@ means a known credential appeared verbatim in CLI output.
 
 ### CLI contract exercised
 
-- **Commands/flags:** `config add|list|remove|set-default|migrate`, `ls`,
+- **Commands/flags:** `config add|update|list|remove|set-default|migrate`, `ls`,
   `exec`, `login`, `sftp`, `ssh-pipe` (via rsync) with hidden `--config`,
   `-l debug`, and `--set-default`, `--credential-backend`, `-y`, `-q`, `-n`,
   `-b`, `-t`, `--account`, `-R`, `--skip-hidden`. Flags for `exec`/`login`
@@ -313,7 +324,9 @@ means a known credential appeared verbatim in CLI output.
   `<asset>[@server]`; the last `@` splits, `@server`/`server` for `ls`,
   leading/trailing `@` treated as asset text. Not every current flag is
   exercised (`--via`, `--protocol`, `--trzsz`/`--no-trzsz`, `--download-path`);
-  [docs/usage.md](../docs/usage.md) is the complete reference.
+  [docs/usage.md](../docs/usage.md) is the complete reference. `config update`
+  is exercised only by the opt-in live config tests (AES/keyring), plus the
+  `internal/cli` regression tests; the local fake tests do not cover it.
 - **Exit codes:** success `0`; runtime/auth/config/connection errors `1`;
   usage/unknown flag/subcommand `2`; remote non-zero exit `N` propagated as `N`
   (tested with 42, 7 and shell-missing 127). Timeout -> `1` and prompt return.

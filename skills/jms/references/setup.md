@@ -8,16 +8,31 @@ or assets.
 
 ```bash
 jms config add <alias> [--set-default] [--credential-backend auto|keyring|aes]
+jms config update <alias>
 jms config list
 jms config remove <alias> [-y|--yes]
 jms config set-default <alias>
 jms config migrate [alias] [--credential-backend auto|keyring|aes]
 ```
 
-- `config add` is interactive: host, username, hidden password (twice), optional
-  hidden OTP secret; validates the full login (including MFA) before writing.
-  The first server becomes the default; failure saves nothing. Do not run it or
-  answer its prompts; ask the user to run it in their own terminal.
+- `config add` creates or replaces an alias and is interactive: host, username,
+  hidden password (twice), optional hidden OTP secret; validates the full login
+  (including MFA) before writing. The first server becomes the default; failure
+  saves nothing. Do not run it or answer its prompts; ask the user to run it in
+  their own terminal.
+- `config update <alias>` edits an existing alias in place and is interactive
+  only, with no flags. It shows the current host/username as defaults; empty
+  host, username, password, or OTP secret keeps the current value. A non-empty
+  password asks for confirmation; a mismatch aborts without writing. Entering
+  `-` for the OTP secret removes the stored secret (later logins fall back to
+  manual MFA codes unless a new secret is set). It validates the full login
+  (including MFA) before writing and writes nothing on failure. It keeps the
+  alias, default-server selection, and recorded credential backend (`keyring`
+  stays keyring, `aes` stays aes; a legacy v1 entry is upgraded to v2 using
+  AES); use `config migrate` to change the backend and `config set-default` to
+  change the default. Do not run it or answer its prompts; ask the user to run
+  it in their own terminal. A missing or malformed config or unknown alias
+  fails before prompting; an unknown alias error lists the available aliases.
 - `config list` prints alias, host, username, and default marker from metadata
   only; it never resolves/decrypts secrets or touches the OS keyring, so it is
   safe for agents.
@@ -39,8 +54,9 @@ jms config migrate [alias] [--credential-backend auto|keyring|aes]
   keyring entry fails instead of falling back to AES.
 - Never copy, print, commit, or transmit config files, passwords, OTP secrets,
   tokens, cookies, or keyring material; never put a credential on a command
-  line. The Go CLI reads v2 and legacy v1 files; `config add`/`migrate` upgrade
-  v1 to v2 (not a freely reversible downgrade for the archived Python CLI).
+  line. The Go CLI reads v2 and legacy v1 files; `config add`/`config
+  update`/`config migrate` upgrade v1 to v2 (not a freely reversible downgrade
+  for the archived Python CLI).
 
 ## Authentication, MFA, and cache
 
