@@ -46,9 +46,11 @@ Local fake-service tests are regression only, never acceptance evidence.
   were measured on clean `1.2.3-dev` builds `9d6bcf2` and `e2deedf`, whose
   production code equals `2537f69`; the final release artifacts were not
   re-benchmarked and Windows real-machine acceptance was not re-run for this
-  optimization. Live acceptance still leaves FWD-9 (cross-host/LAN scope),
-  live permission-revocation rebuild, and several tunnel session-expiry
-  sub-items NOT RUN. Raw results/logs are local-only (`results/` ignored).
+  optimization. Live acceptance still leaves FWD-8 (exposure; cross-host/LAN
+  reachability) PARTIAL, FWD-9 (authorization changes; forward data-plane 401
+  auto-renewal) NOT RUN, and live permission-revocation rebuild plus several
+  tunnel session-expiry sub-items NOT RUN. Raw results/logs are local-only
+  (`results/` ignored).
   Local and asset-side installations were not updated as part of this release.
 - **v1.2.2** — annotated tag `v1.2.2` → `65e7b05` (PR #19 merge commit,
   including `8962a4d` and release-state docs `d485996`); Release workflow

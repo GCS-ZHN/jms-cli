@@ -25,7 +25,7 @@ func newServeCommand(deps Deps) *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "serve",
-		Short: "Run the asset-side helper used by jms tunnel",
+		Short: "Run the internal asset-side helper used by jms tunnel",
 		Long: `Run the asset-side helper inside a tunnel's registered shell.
 
 This command is started automatically by a local tunnel owner. It is not a

@@ -12,10 +12,11 @@
 - The main line is Go (since **v1.0.0**); current release is **v1.2.3**. Released platforms are
   **Linux/macOS** (amd64/arm64 tar.gz) and the **Windows amd64 client** (zip, since v1.2.0). Windows
   assets, Windows arm64 and an asset-side Windows helper are out of scope. Real Windows acceptance still
-  has open/retest items in [WINDOWS_CHECKLIST.md](testdata/acceptance/WINDOWS_CHECKLIST.md),
-  [FORWARD_CHECKLIST.md](testdata/acceptance/FORWARD_CHECKLIST.md) and
-  [TRZSZ_CHECKLIST.md](testdata/acceptance/TRZSZ_CHECKLIST.md); released, compiling, CI unit tests or
-  partial pass are not full acceptance. Interactive login requires a real terminal.
+  has open/retest items in [WINDOWS_CHECKLIST.md](testdata/acceptance/WINDOWS_CHECKLIST.md) and
+  [TRZSZ_CHECKLIST.md](testdata/acceptance/TRZSZ_CHECKLIST.md). [FORWARD_CHECKLIST.md](testdata/acceptance/FORWARD_CHECKLIST.md)
+  records all nine WIN-FWD rows PASS (with stated scope exclusions); its remaining FWD-5/FWD-8
+  PARTIAL and FWD-9 NOT RUN are non-Windows items. Released, compiling, CI unit tests or partial pass
+  are not full acceptance. Interactive login requires a real terminal.
 - `main` must always build, test and release cleanly; do not leave unfinished experiments on it. Python
   v0.2.0 is archived under the `v0.1.0`/`v0.2.0` tags and is never restored or published from the main
   line.
@@ -52,7 +53,8 @@ docs: document config migration limits
   must not contain Chinese paragraphs. A PR describes what changed, why, user-visible behavior, tests and
   acceptance evidence, and known limitations. Real test output must be redacted; `SKIP`, `BLOCKED`, `NOT
   RUN` and fake results must never be presented as passed.
-- Behavior, configuration, CLI contract, compatibility or process changes need synchronized docs: user
+- Behavior, configuration, CLI contract, compatibility or process changes need synchronized docs:
+  landing/install/limitations → [README.md](README.md) + `README_zh.md`; user
   behavior → [docs/usage.md](docs/usage.md) + `docs/usage_zh.md`; library →
   [docs/library.md](docs/library.md) + `docs/library_zh.md`; tunnel/forward/stat design →
   [docs/tunnel.md](docs/tunnel.md) + `docs/tunnel_zh.md`; architecture/tests/engineering →
@@ -111,18 +113,24 @@ accounts, real keyring, user config or user auth cache; cache tests inject temp 
   Windows host per the checklists; cross-compilation, CI tests or the old Python issue 1 are not
   acceptance. Never use Windows rsync (cwRsync/Cygwin) as `ssh-pipe -e`; use `jms sftp` or `--via
   tunnel`.
-- **Tunnel/forward data-plane changes require a real benchmark regression (mandatory).** Any change
-  touching post-establishment tunnel/forward data paths, link reuse/rebuild, revalidation or
+- **Tunnel/forward data-plane changes require a real benchmark regression (mandatory). This section is
+  the sole authoritative definition of the gate; AGENTS.md and DEVELOP.md only summarize the gate.**
+  Any change touching post-establishment tunnel/forward data paths, link reuse/rebuild, revalidation or
   auth-recovery placement, `handleOpen`, `serveForwardConn`, `bridgeForward`, `ssh_opener`/
   `direct-tcpip`, forward listener/mapping lifecycle, `RenewSession`, RPC
   framing/handshake/half-close/stdin credit/backpressure, helper startup or TCP/stdio data paths, CLI
   `--via tunnel`/`forward` transport/reuse/default windows, or other per-connection/per-operation
   refactors must be measured against a real JumpServer/KoKo with a real asset and matching helper: same
-  targets/time window, strict serial, rotated path order, at least 3 rounds, comparing jms forward,
-  direct asset SSH forwarding, raw forwarding and official KoKo forwarding. Report
-  connection-to-peer-first-byte latency (sequential, 8-way, 16-way; p50/p95/max/errors) and steady-state
-  64 B echo RTT (p50/p95); add iperf3, parallel streams, loaded probe latency (or an equivalent strict
-  metric) and sshping when throughput, backpressure, concurrency or large transfers are involved. jms
+  targets/time window, strict serial, rotated path order, comparing jms forward, direct asset SSH
+  forwarding, raw forwarding and official KoKo forwarding. **Every formal phase requires at least 3
+  rounds:** the four-path comparison, new-connection first-byte latency (sequential, 8-way, 16-way;
+  p50/p95/max/errors), steady-state 64 B echo RTT (p50/p95), and each add-on phase required by the
+  change (iperf3, parallel streams, loaded probe latency or an equivalent strict metric, and sshping
+  when throughput, backpressure, concurrency or large transfers are involved). A single-round
+  measurement may be recorded only as an explicitly labelled **reference-only supplement**; it does not
+  satisfy a required formal phase, cannot support a pass/no-regression claim, and leaves that item
+  unresolved. The 4-stream parallel result in `REPORT-retest-20270101.md` is such a reference-only
+  supplement (parallel throughput remains unresolved); all other formal phases there meet 3 rounds. jms
   must stay in direct SSH's latency class with no user-perceivable extra delay and no reintroduced
   per-connection/per-operation validation, API or token cost; explain residual milliseconds. Unmeasured
   items stay NOT RUN with redacted logs; never substitute old reports, fakes or guesses. Commit the
@@ -200,20 +208,19 @@ selection, migration and safe deletion; SFTP/ssh-pipe semantics and `auto` fallb
 - **`stat`:** window/exit codes, upper bound captured before login, incomplete pagination returned as
   error rather than 0, fixed window with complete query proof, whitelist redaction and unknown status
   retention, control-character replacement in human labels.
-- **Data-plane benchmark:** for any change in the mandatory trigger scope, a real-environment comparison
-  was run per section 3 (same targets/window, strict serial, rotated order, ≥3 rounds, jms vs direct
-  asset SSH vs raw vs official KoKo; first-byte latency sequential/8/16 p50/p95/max/errors and steady 64
-  B echo RTT p50/p95; plus iperf3/parallel/loaded-probe/sshping when relevant). The Markdown report and
-  reproducible script are committed under `benchmarks/tunnel-forward/`; raw artifacts stay local and
-  gitignored; NOT RUN items are honest; no old report, unit test or fake data is cited as
-  latency/throughput proof.
+- **Data-plane benchmark:** for any change in the §3 mandatory trigger scope, verify the committed
+  report and script satisfy §3: every required formal phase uses at least 3 rounds, any single-round
+  measurement is explicitly labelled reference-only and is not counted as a completed formal phase, raw
+  artifacts stay local and gitignored, NOT RUN items are honest, and no old report, unit test or fake
+  data is cited as latency/throughput proof.
 - **Redaction audit:** PR diff, body, code, scripts, reports, examples and commit messages contain no
   real test/asset accounts, passwords, OTP secrets, Bearer/cookie/token values, private keys, real
   hostnames/private IPs, SSH usernames, key paths or real config fragments. Benchmark scripts have no
   personal defaults (inputs come from CLI args/env/local config at runtime). `results/`, `.work/`, raw
   logs and similar artifacts are gitignored and absent from the PR. A mistaken commit is removed from the
-  branch working tree and history before merge (force-push if needed); a real credential leak is a
-  security incident requiring rotation and impact assessment.
+  branch working tree and history before merge (force-push that unmerged branch if needed; never
+  force-push `main` or a published tag); a real credential leak is a security incident requiring
+  rotation and impact assessment.
 - CI checks pass; new workflows have least privilege.
 
 ## 7. Version and release process
@@ -252,7 +259,9 @@ identity.
 
 - Never write real passwords, OTP secrets, cookies, Bearer tokens, config files or private keys into the
   repository, issues, PRs, logs, CI variables or release artifacts. Tests receive authorized credentials
-  only via environment variables or temp config; real output is redacted.
+  only via environment variables or temp config; real output is redacted. If such content reaches a
+  commit, follow §6: remove it from the unmerged branch history before merge (force-push that branch if
+  needed; never force-push `main` or a published tag), rotate the exposed credential and assess impact.
 - Real keyring operations happen only with real HOME, a unique test service/alias and exact recorded IDs.
   **Never access the real system keyring with a temporary HOME**; never batch-delete or enumerate keyring
   entries. CI/headless environments skip before touching the keyring; fake keyrings test error branches

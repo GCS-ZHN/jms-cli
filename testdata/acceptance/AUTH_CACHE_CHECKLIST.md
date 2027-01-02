@@ -36,10 +36,10 @@ asset helper built from clean commit `30a2f9b` with the same version and
 embedded revision `30a2f9b7429beed9f7e15b3b7a979b8748f178f4`. No credentials
 or tokens were printed.
 
-1. First independent process: `jms ls @home -n 1` completed successfully from
+1. First independent process: `jms ls @<server> -n 1` completed successfully from
    an empty cache and created one encrypted authentication record.
-2. Later independent processes: `jms ls` and `jms stat home --json` completed
-   successfully using the same isolated cache. `jms cache status home` reported
+2. Later independent processes: `jms ls` and `jms stat <server> --json` completed
+   successfully using the same isolated cache. `jms cache status <server>` reported
    both `cookie` and `api` state for the account.
 3. A direct warm `jms exec` returned remote `Linux x86_64` output and the
    expected marker, confirming the cached API state is also used by a command
@@ -67,18 +67,18 @@ at 20:28:27 occurred before the window.
   `Version=1.1.0-dev` and revision `30a2f9b...`; `tunnel status --json`
   reported `compatible: true`, `auth: "valid"`, local wire protocol 1 and
   helper RPC protocol 2.
-- `jms tunnel up home_server@home` with a warm Web cache succeeded. A fixed
+- `jms tunnel up <asset>@<server>` with a warm Web cache succeeded. A fixed
   server-audit window `[2026-12-28T20:31:31+08:00,
   2026-12-28T20:31:35+08:00)` covering owner creation returned one tunnel asset
   session and zero platform logins. This is the expected interaction: the
   cached Web login avoids a new platform login while owner creation still
   creates its asset shell session.
-- Two independent `jms-go exec --via tunnel home_server@home` processes printed
+- Two independent `jms-go exec --via tunnel <asset>@<server>` processes printed
   their distinct markers with empty stderr. The fixed window
   `[2026-12-28T20:31:43+08:00, 2026-12-28T20:31:46+08:00)` returned zero
   asset sessions and zero platform logins; both queries were complete. This
   exercises the in-memory owner handoff after a cached Web login.
-- The generated test owner was stopped with `tunnel down home_server@home`.
+- The generated test owner was stopped with `tunnel down <asset>@<server>`.
   A pre-existing user-owned owner from the older `2f03fb3` build was left
   untouched; it is not evidence for this revision.
 - The initial isolated candidate attempt encountered a transient asset KoKo
@@ -136,15 +136,15 @@ sessions (command/normal/SFTP); both queries had `boundary_complete: true` and
   `[2026-12-28T22:09:08+08:00, 2026-12-28T22:09:10+08:00)` also contained
   exactly two login rows (types `U` and `W`), with no asset sessions and
   complete queries. Thus all four processes shared one login/MFA sequence.
-- With a warm isolated cache, `cache clear home` reported clearing one record;
-  `cache status home` then reported no cached state; the next `ls` succeeded
+- With a warm isolated cache, `cache clear <server>` reported clearing one record;
+  `cache status <server>` then reported no cached state; the next `ls` succeeded
   and recreated one record.
 
 ### Authentication logging
 
 With the logging fix in commit `4f13410`, a cold `ls` against an empty isolated
 cache exited 0 and wrote exactly one default-level authentication line:
-`Authenticating to JumpServer server=home api_login=true web_login=true`.
+`Authenticating to JumpServer server=<server> api_login=true web_login=true`.
 The next `ls` used the cache, exited 0, and wrote no authentication line at
 all (its stderr was empty). Unit regressions also verify that API and
 WebSocket recovery emit `Reauthenticating JumpServer session` with their

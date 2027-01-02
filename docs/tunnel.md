@@ -1,9 +1,10 @@
 # Tunnel, serve, forward and stat design
 
 > Primary language: English. Chinese translation: [tunnel_zh.md](tunnel_zh.md).
-> Design/protocol/acceptance reference for `jms tunnel`, asset-side `jms serve`, `jms forward` and `jms stat` as of
-> **v1.2.3** (maintainers/advanced users). Commands, flags, exit codes, the full status field table and
-> user-facing limitations: [usage.md](usage.md). Architecture/credential model: [DEVELOP.md](../DEVELOP.md).
+> Design/protocol/acceptance reference for `jms tunnel`, asset-side `jms serve`, `jms forward` and `jms stat` as of the
+> current tree (v1.2.3 plus post-release CLI clarifications; maintainers/advanced users). Commands, flags, exit codes,
+> the full status field table and user-facing limitations: [usage.md](usage.md). Architecture/credential model:
+> [DEVELOP.md](../DEVELOP.md).
 > Acceptance: [TUNNEL_CHECKLIST.md](../testdata/acceptance/TUNNEL_CHECKLIST.md),
 > [FORWARD_CHECKLIST.md](../testdata/acceptance/FORWARD_CHECKLIST.md). Benchmarks:
 > [REPORT-post-opt.md](../benchmarks/tunnel-forward/REPORT-post-opt.md),
@@ -244,11 +245,17 @@ reboot; nothing restores them and a re-run may require login/MFA.
   mappings belong to the control attachment and are removed when it ends (CLI exit, kill or terminal disconnect).
 - Removal closes the listener and that mapping's accepted connections immediately without stopping the owner;
   `tunnel down` stops the owner and all mappings. `forward status`/`down` never log in, renew or open an asset
-  session; incompatible owners are never taken over (selector syntax and effective endpoints: usage.md).
+  session; incompatible owners are never taken over. `forward down` has three modes: `--local ADDR:PORT TARGET`
+  removes one mapping by its effective endpoint, a bare `TARGET` removes every mapping for that target, and `--all`
+  removes mappings on all compatible owners without stopping them. `--account`/`--protocol` are valid only with a
+  target; targetless `forward status`/`tunnel status` and the `--all` forms reject them, and `forward down --all`
+  also rejects a target and `--local`. If any incompatible owner exists, `forward down --all` fails as a whole and
+  removes nothing; it does not skip incompatible owners. Selector syntax and effective endpoints: usage.md.
 - A mapping holds the owner out of idle expiry even while its session awaits CLI refresh. Mappings are not
   business operations; accepted forwarded connections are active kind `forward`; `forward_count` counts successful
   `forward up` requests, not TCP connections. Each mapping enforces `--max-connections` (default 64, range
-  1–4096) and pauses accepting beyond it; the server can impose lower limits.
+  1–4096) and pauses accepting beyond it; the server can impose lower limits. An explicit `--max-connections 0`
+  is rejected as a usage error rather than treated as the default.
 
 ### 7.2 Data path and half-close
 
@@ -379,159 +386,31 @@ a platform login but never recreates the owner or adds an asset session. Clear t
 after owner setup around reused operations, and check `queries`; TUN-16 observed seven login records without precise
 attribution and one result proves only its window.
 
-## 10. Code and test locations
+## 10. Implementation, tests, acceptance and architecture pointers
 
-| Path | Responsibility |
-|---|---|
-| `internal/buildinfo/`, `internal/jumpserver/{handoff,audit,assets,errors}.go` | Build identity; session/refresh-credential handoff, audit pagination, `ResolveAsset`/`RevalidateAsset`, `ErrAssetPermission` |
-| `internal/tunnel/rpc/`, `internal/tunnel/helper/` | Frame codec and exec/pty/stdio/sftp/tcp sessions, stdin credit, cleanup, PTY env allowlist; asset-side startup, loopback helper, limits, shutdown |
-| `internal/tunnel/runtime/` | Owner lifecycle, self-build check, owner-only control, locks, idle/pending opens, link single-flight, build/rebuild revalidation, renewal, `RenewSession` hot swap, SSH/helper link, forward listeners, helper TCP RPC |
-| `internal/stat/`, `internal/cli/{tunnel,tunnel_ops,tunnel_sftp,forward,serve,stat}.go` | Audit snapshot validation/pagination/sanitization; Cobra commands, flags, projection, output and adapters |
-| `internal/cli/sshpipe.go`, `internal/bridge/`, `internal/transfer/`, `e2e/` | `--via tunnel` parsing and process/SFTP seams; black-box harness (**no** live tunnel/stat e2e tests) |
+Module responsibilities and package/test rules are in [DEVELOP.md](../DEVELOP.md); the offline harness is in
+[e2e/README.md](../e2e/README.md). Package tests are protocol/lifecycle regression only, never acceptance evidence,
+and never touch a real JumpServer, keyring or network.
 
-Package tests are offline **protocol/lifecycle regression, not acceptance evidence**:
+Real acceptance requires an authorised JumpServer/KoKo with the tunnel prerequisites enabled, a real local
+terminal/PTY, rsync/files and a matching asset helper; fake/in-memory tests are regression only, and SKIP is NOT RUN.
+Dated row-level evidence is in [TUNNEL_CHECKLIST.md](../testdata/acceptance/TUNNEL_CHECKLIST.md) and
+[FORWARD_CHECKLIST.md](../testdata/acceptance/FORWARD_CHECKLIST.md); release-level verification is in
+[releases.md](releases.md), and benchmark reports are under [benchmarks/tunnel-forward/](../benchmarks/tunnel-forward/).
 
-- `internal/tunnel/rpc` (frames, handshake, exec/pty/stdio/sftp/tcp with real local PTY, TCP half-close, cleanup;
-  `stdin_*_test.go` cover credit, bounded queues and EOF ordering) and `internal/tunnel/helper` (startup order,
-  version/capability/token rejection, loopback, concurrency, shutdown; stress/race passed after the ready fix).
-- `internal/tunnel/runtime`: real subprocess daemon + Unix socket/Windows named pipe + injected opener;
-  `daemon_identity_test.go` rejects build/protocol mismatch before API/socket; `runtime_unit_test.go` maps revoked
-  permission to `ErrIdentityChanged`; `auth_recovery_test.go` covers renewal, pending diagnostic, `RenewSession`,
-  non-interactive `ssh-pipe`, no replay and no refresh on `status`/`down`; healthy-link tests cover zero API/token
-  for `exec`/`pty`/`sftp`/`stdio` and sequential/concurrent forward connections, permission changes ignored until
-  rebuild, and shared failed rebuild; `forward_test.go` covers mapping lifecycle and independent TCP half-close;
-  `ssh_e2e_test.go` uses fake KoKo on `127.0.0.1:2222` and verifies helper TCP RPC.
-- `internal/jumpserver/{handoff,revalidate}_test.go` cover handoff/renewal/redaction/no Web cache and permission
-  accept/revoke/empty-list fallback (overrides are not proof); `internal/stat` and `internal/cli` cover stat output
-  and CLI `--via`/ssh-pipe parsing, PTY env, status projection, forward parsing, exit codes and renewal wiring.
+Current acceptance status (dated details in those checklists): live tunnel evidence covers TUN-1..TUN-17; TUN-12's
+per-operation revalidation is historical because v1.2.3 validates only on rebuild. Forward acceptance is
+**PARTIAL — 7 PASS, 2 PARTIAL, 1 NOT RUN**: FWD-5 (foreground; SIGTERM only) and FWD-8 (exposure; cross-host/LAN
+reachability) are PARTIAL, and FWD-9 (authorization changes; forward data-plane 401 auto-renewal) is NOT RUN. Still
+NOT RUN or not live-verified (among other items): live revoked-permission rebuild, natural 24 h/30 min expiry, interactive MFA without
+OTP, `ssh-pipe --via tunnel` real 401, proactive refresh for `forward up`/`tunnel up`, forward data-plane 401 and
+streams across expiry, cross-server `sftp --via tunnel` relay, custom helper-path auto-start, Linux local
+desktop/keyring, `stat` multi-page/incomplete-pagination/unknown-status cases, and Windows v1.2.3 real-machine
+acceptance. Windows assets/arm64/helper remain unsupported.
 
-These tests never touch a real JumpServer, keyring or network. Real evidence:
-[TUNNEL_CHECKLIST.md](../testdata/acceptance/TUNNEL_CHECKLIST.md),
-[FORWARD_CHECKLIST.md](../testdata/acceptance/FORWARD_CHECKLIST.md); `e2e/README.md` lists existing harness tests.
-
-## 11. Acceptance scope and NOT RUN
-
-Real acceptance requires an authorised JumpServer/KoKo with the tunnel prerequisites enabled, real local
-terminal/PTY, rsync/files and a matching asset helper; fake/in-memory tests are regression only, and a SKIP is NOT RUN.
-
-- **Live evidence:** TUN-1..TUN-11 (`27f72d4`: pre-created/auto-started helper, reused `exec`, fixed-window `stat`,
-  PTY login, rsync/SFTP, same-asset relay, mismatch rejection, clean down, secret hygiene); TUN-12 (`fb69299`: full
-  flow with then-current per-operation live permission revalidation, historical since v1.2.3 validates only on
-  rebuild); TUN-13/14 (`2f03fb3`/`818e1a6`: counters, host-only `ssh-pipe` alias); TUN-15 (v1.1.1 stdin backpressure + `--stdin-window` with real slow rsync consumer on local ext4; NFS NOT RUN);
-  TUN-16 (PASS, `1.2.0-dev-authfix` + `242fef8`: real 401 owner auto-renewal, CLI `Login` + `RenewSession` hot swap,
-  unchanged PIDs, preserved forward mapping, no `auth` in status, legacy normalization); TUN-17 (PASS,
-  `1.2.2-dev-pathfix` + `a96f47e`: bare-name helper lookup). The `93a46dc` ready fix was stress/race tested only.
-  `stat` live evidence: TUN-3/TUN-12 fixed windows, complete page chains, zero records inside, each command's login
-  after `snapshot_at`.
-- **v1.2.3:** no new live TUN functional row. Healthy-link reuse and single-flight rebuild are covered by offline
-  regression and the real benchmarks [post-opt](../benchmarks/tunnel-forward/REPORT-post-opt.md) /
-  [retest](../benchmarks/tunnel-forward/REPORT-retest-20270101.md) on clean `1.2.3-dev` builds `9d6bcf2`/`e2deedf`
-  (production code identical to `2537f69`); live coverage is the `forward` TCP data plane only (first-byte p50
-  12.2/22.2/27.2 ms sequential/8/16-way vs 102.7/179.7/276.5 ms on v1.2.2, 0 errors; 64 B echo p50 6.58 ms). The
-  4-stream run is single-round; final artifacts and Windows were not separately accepted.
-- **Forward:** [FORWARD_CHECKLIST.md](../testdata/acceptance/FORWARD_CHECKLIST.md) is **PARTIAL — 7 PASS, 2 PARTIAL,
-  1 NOT RUN** on `1.2.0-dev2` + `94cf0bd`; FWD-5 foreground (SIGTERM only) and FWD-8 exposure (LAN listener timed
-  out) are PARTIAL, FWD-9 is NOT RUN.
-  Windows round-2 `0f906b48` passed all nine WIN-FWD rows except LAN/cross-host reachability and adversarial ACL/SID
-  probing (source-reviewed); KoKo tears down an EOF SSH channel, hence helper TCP RPC.
-- **NOT RUN / not live-verified (not accepted):** TUN-16 sub-items (natural 24 h TTL; interactive MFA without OTP;
-  `ssh-pipe` real 401; proactive refresh for `forward up`/`tunnel up`; forward data-plane 401/FWD-9; streams across
-  expiry; precise single-login attribution); live revoked permission/revocation-plus-rebuild; live swapped-daemon
-  rejection; natural 30-minute idle; `down --all` with live Python owners; `ssh-pipe` new owner against interactive
-  MFA; custom helper-path auto-start; cross-server `sftp --via tunnel` relay; Linux local CLI/desktop terminal; real
-  NFS/68 GiB tree; per-command live benchmarks; `stat` multi-page/incomplete-pagination/unknown-status cases; Windows
-  v1.2.3 acceptance. Windows assets/arm64/helper remain unsupported.
-
-## 12. Architecture and auth recovery
-
-> Diagrams show current v1.2.3 semantics without real hostnames or credential values. The SSH tunnel path and
-> the Web/API authentication path are independent; Web-session expiry is not tunnel expiry. `state` is only
-> `ready`/`degraded`/`shutting_down` and status has no `auth` field; renewal failure is an internal diagnostic and
-> operation error that preserves the owner/listeners/mappings and leaves the link `degraded` until a fresh rebuild.
-> Local `protocol_version` stays 2 and helper RPC stays 3. Credentials travel only via owner-creation stdin handoff
-> and the owner-only endpoint's `RenewSession`; the owner never reads config/keyring/Web cache, never recreates the
-> owner or drops mappings, and never replays started work.
-
-### 12.1 Components and trust boundaries
-
-```mermaid
-flowchart LR
-  subgraph WS["Workstation (current OS user)"]
-    CMD["CLI commands<br/>exec / login / sftp / ssh-pipe<br/>forward / tunnel"]
-    CTRL["owner-only local control endpoint<br/>Unix socket / Windows named pipe"]
-    subgraph OWNER["Local tunnel owner (hidden __tunnel-daemon)"]
-      SLOT[("In-memory session slot<br/>Bearer / cookie / CSRF<br/>+ memory-only refresh credentials")]
-      CHECK["Link dispatcher<br/>healthy: reuse, no API<br/>down: RevalidateAsset + CreateConnectionToken<br/>+ bounded API renewal with retry once"]
-      FWD["Forward manager and explicit local TCP listeners<br/>forward up only, default loopback"]
-      LINK["One reused KoKo SSH transport<br/>port 2222, one one-time token"]
-      CTRL --> CHECK
-      CTRL --> FWD
-      CTRL --> SLOT
-      FWD --> CHECK
-      CHECK -->|"up (data plane)"| LINK
-      SLOT --> CHECK
-      CHECK -->|"renewed Bearer / session"| SLOT
-    end
-  end
-  subgraph ASSET["Asset side"]
-    HELPER["jms serve helper<br/>asset loopback + helper RPC 3<br/>exec / pty / stdio / sftp / tcp"]
-    TARGET["Asset-side target service"]
-  end
-  API["JumpServer REST API<br/>auth / assets / connection-token"]
-  CMD -->|"Login + stdin handoff: SessionState<br/>+ memory-only refresh credentials"| SLOT
-  CMD -->|"local control open / status / down / forward / renew"| CTRL
-  CMD -->|"HTTPS (CLI Login; config/keyring/Web cache)"| API
-  CHECK -->|"HTTPS (in-memory credentials refresh bearer)"| API
-  CMD -->|"owner-only endpoint only:<br/>new SessionState + refresh credentials"| CTRL
-  LINK -->|"SSH 2222 / direct-tcpip"| HELPER
-  HELPER -->|"operation / target connection"| TARGET
-  FWD -->|"helper RPC tcp (no CLI present)"| HELPER
-```
-
-### 12.2 Owner creation, automatic renewal and `RenewSession` hot swap
-
-```mermaid
-sequenceDiagram
-    autonumber
-    actor User as User
-    participant CLI as CLI command
-    participant API as JumpServer REST API
-    participant Owner as Local tunnel owner
-    participant Ctrl as Owner-only local endpoint
-    participant SSH as Reused KoKo SSH 2222
-    participant Helper as Asset-side jms serve (RPC 3)
-
-    Note over CLI,Helper: A. Create owner: foreground Login (config/keyring/Web cache, MFA as needed) + stdin handoff
-    User->>CLI: tunnel up or first --via tunnel command
-    CLI->>API: Login
-    API-->>CLI: Bearer + cookie / CSRF
-    CLI->>Owner: start daemon; SessionState over inherited stdin pipe<br/>Bearer / cookie / CSRF + memory-only refresh credentials
-    Owner->>Owner: verify own compiled build; store session; discard handoff copy
-    Owner->>API: RevalidateAsset + CreateConnectionToken (link setup only)
-    Owner->>SSH: open one reused SSH transport with one one-time token
-    SSH->>Helper: start jms serve in a no-PTY login shell; verify announcement, then token
-    Helper-->>Owner: ready (build, RPC 3, capabilities)
-
-    Note over CLI,Owner: C1. Rebuild needs auth: Open fails before start; CLI refreshes the session and retries the pre-start rebuild/Open once
-    CLI->>Owner: open while the link is down (owner-only endpoint)
-    Owner->>API: RevalidateAsset + CreateConnectionToken (rebuild only)
-    API-->>Owner: 401/auth 403; bounded renewal fails (interactive MFA without OTP, or password changed)
-    Note over Owner: internal pending-refresh diagnostic (not in tunnel status)<br/>owner, listeners and mappings stay; link degraded until a fresh rebuild
-    Owner-->>Ctrl: ErrAuthExpired (this Open started no operation)
-    Note over CLI: interactive commands (exec/login/sftp) may prompt MFA; ssh-pipe uses OTP/cache only, never reads stdin
-    CLI->>API: tunnelRenewState: Login + lightweight authenticated GET ListAssets(limit=1)
-    API-->>CLI: verification succeeds (stale warm-cache Bearer recovers here)
-    CLI->>Ctrl: RenewSession with new SessionState + refresh credentials
-    Ctrl->>Owner: verify same build, then dispatch
-    Owner->>API: restore without login; RevalidateAsset once with the replacement session
-    API-->>Owner: validation succeeds
-    Owner->>Owner: atomically replace session slot; clear pending-refresh diagnostic
-    CLI->>Owner: retry the pre-start link rebuild/Open once (owner-only endpoint)
-    Owner->>API: rebuild RevalidateAsset + token (success)
-    Owner->>SSH: establish the rebuilt link
-    Owner-->>CLI: Open accepted; start this new operation
-
-    Note over CLI,Owner: C2. forward up / tunnel up (no Open): if the internal pending-refresh diagnostic is present, Login + RenewSession first (as in C1), else continue without login; no Open retry
-    CLI->>Ctrl: reuse owner, check diagnostic; continue forward up (add mappings) or tunnel up (read status)
-    Ctrl-->>CLI: mapping added or status returned
-```
+The SSH tunnel path and the Web/API authentication path are independent; Web-session expiry is not tunnel expiry.
+`state` is only `ready`/`degraded`/`shutting_down`, status has no `auth` field, local protocol stays 2 and helper RPC
+stays 3; credentials travel only through the owner-creation stdin handoff and the owner-only endpoint's
+`RenewSession`, and the owner never reads config/keyring/Web cache, never recreates itself or drops mappings, and
+never replays started work. The architecture and trust-boundary overview is in [DEVELOP.md](../DEVELOP.md); the
+operational invariants are stated in §4, §7.3 and §8 above.

@@ -64,7 +64,7 @@ and the P0 record in `CHECKLIST.md`.
 | `JMS_TEST_USERNAME` | yes | Real login username. |
 | `JMS_TEST_PASSWORD` | yes | Real login password (never printed/forwarded to child env). |
 | `JMS_TEST_OTP` | yes | Base32 TOTP secret (not a one-time code); used in the temp config for MFA. |
-| `JMS_TEST_ASSET` | yes | Existing POSIX asset (e.g. `home_server`) with an interactive shell and SFTP support (protocol `ssh` / connect_method `web_sftp`); used for WS exec, login and all transfer tests. |
+| `JMS_TEST_ASSET` | yes | Existing POSIX asset (e.g. `<asset>`) with an interactive shell and SFTP support (protocol `ssh` / connect_method `web_sftp`); used for WS exec, login and all transfer tests. |
 
 Transfer tests additionally need a local executable `rsync` for the ssh-pipe
 upload test (this host: `/opt/homebrew/bin/rsync` 3.4.4; test skips cleanly if
@@ -88,7 +88,7 @@ JMS_TEST_HOST='https://jump.example.com' \
 JMS_TEST_USERNAME='alice' \
 JMS_TEST_PASSWORD='...' \
 JMS_TEST_OTP='...' \
-JMS_TEST_ASSET='home_server' \
+JMS_TEST_ASSET='<asset>' \
 go test ./e2e -run '^TestLive(ExecWS|LoginSSH|LoginWS)$' -v -count=1
 
 # Individual P1 live tests:
@@ -102,7 +102,7 @@ JMS_TEST_HOST='https://jump.example.com' \
 JMS_TEST_USERNAME='alice' \
 JMS_TEST_PASSWORD='...' \
 JMS_TEST_OTP='...' \
-JMS_TEST_ASSET='home_server' \
+JMS_TEST_ASSET='<asset>' \
 go test ./e2e -run '^TestLive(SFTPDirectRoundTrip|SFTPRecursiveSkipHidden|SFTPRelay|SSHPipeRsyncUpload)$' -v -count=1
 
 # Individual P1 transfer tests:
@@ -123,9 +123,9 @@ documented in `e2e/README.md` §3b / `CHECKLIST.md`.
 
 | Test | Behavior / expected pass criteria | Skip conditions |
 | --- | --- | --- |
-| `TestLiveExecWS/stdout_marker` | Real `jms exec -b ws <asset>@live <printf marker; sleep 0.3>`. Exit 0; unique marker present in **stdout**; no password/OTP/TOTP code/Bearer/cookie/`enc:v1:` in output; temp config unchanged/0600. Marker is assembled with `printf '%s'` pieces so shell echo cannot contain the full marker. WS output is merged — no stdout/stderr separation assertion. | `JMS_E2E != 1` (inert), missing any of `JMS_TEST_HOST/USERNAME/PASSWORD/OTP/ASSET`. |
-| `TestLiveExecWS/remote_exit_42_immediate` | Real `jms exec -b ws <asset>@live "printf ...; sh -c 'exit 42'"`. A subshell is used instead of a bare `exit 42` because the WS marker protocol appends `; __rc=$?; echo <marker>; echo __JMSRC:...` after the command — a bare `exit` would terminate the interactive shell before the marker/exit capture. Exit code 42; no generic `Error:` line. Immediate non-zero output is best-effort (P0-L1), so the marker is **not required** and stream routing is not asserted for WS. Marker delivery is logged. | same as above |
-| `TestLiveLoginSSH/clean_exit` | Real `jms login --config <temp> -b ssh <asset>@live` under a real PTY. Remote shell marker from split `printf` probe must appear; then `exit` closes the remote shell and CLI exits **0** within the bounded exit timeout; no secrets/credential patterns; temp config unchanged/0600. | `JMS_E2E != 1`, missing `JMS_TEST_*` including OTP/ASSET; non-Linux/macOS build. |
+| `TestLiveExecWS/stdout_marker` | Real `jms exec -b ws <asset>@<server> <printf marker; sleep 0.3>`. Exit 0; unique marker present in **stdout**; no password/OTP/TOTP code/Bearer/cookie/`enc:v1:` in output; temp config unchanged/0600. Marker is assembled with `printf '%s'` pieces so shell echo cannot contain the full marker. WS output is merged — no stdout/stderr separation assertion. | `JMS_E2E != 1` (inert), missing any of `JMS_TEST_HOST/USERNAME/PASSWORD/OTP/ASSET`. |
+| `TestLiveExecWS/remote_exit_42_immediate` | Real `jms exec -b ws <asset>@<server> "printf ...; sh -c 'exit 42'"`. A subshell is used instead of a bare `exit 42` because the WS marker protocol appends `; __rc=$?; echo <marker>; echo __JMSRC:...` after the command — a bare `exit` would terminate the interactive shell before the marker/exit capture. Exit code 42; no generic `Error:` line. Immediate non-zero output is best-effort (P0-L1), so the marker is **not required** and stream routing is not asserted for WS. Marker delivery is logged. | same as above |
+| `TestLiveLoginSSH/clean_exit` | Real `jms login --config <temp> -b ssh <asset>@<server>` under a real PTY. Remote shell marker from split `printf` probe must appear; then `exit` closes the remote shell and CLI exits **0** within the bounded exit timeout; no secrets/credential patterns; temp config unchanged/0600. | `JMS_E2E != 1`, missing `JMS_TEST_*` including OTP/ASSET; non-Linux/macOS build. |
 | `TestLiveLoginSSH/ctrl_bracket_exit` | Same login; after marker, send Ctrl+] (0x1d). CLI must exit **0** within 15s (no hang); marker seen; no secrets. | same |
 | `TestLiveLoginWS/clean_exit` | Same as SSH clean-exit but `-b ws`. WS output is merged; only the shell marker in the combined PTY stream is required. | same |
 | `TestLiveLoginWS/ctrl_bracket_exit` | Same as SSH Ctrl+] exit but `-b ws`; CLI exits 0 within 15s. | same |
@@ -204,10 +204,10 @@ Remote isolation and cleanup rules:
 
 | ID | Test | Real operation | Expected pass evidence | Skip / blocked conditions |
 | --- | --- | --- | --- | --- |
-| P1-T1 | `TestLiveSFTPDirectRoundTrip` | Generate 8 KiB random local file; `jms sftp <local> home_server@live:jms-p1-xfer-file-<hex>` (default md5 verification); `jms sftp home_server@live:<same remote> <different local>`; cleanup exact remote file via CLI exec `rm -f`. | Both CLI exits 0; downloaded bytes equal uploaded bytes; no password/OTP/TOTP/Bearer/cookie/`enc:v1:` patterns; temp config unchanged and 0600. | Missing `JMS_E2E`/`JMS_TEST_*` (incl. OTP/asset). A real CLI/SFTP failure is a clean FAIL, not skipped. |
-| P1-T2 | `TestLiveSFTPRecursiveSkipHidden` | Local tree: visible top file, `sub/` visible file, hidden top file, hidden nested file, `.hiddendir/` file. Upload `jms sftp -R --skip-hidden <localDir> home_server@live:jms-p1-xfer-dir-<hex>`; download back `jms sftp -R home_server@live:<remoteDir> <newLocalDir>` **without** `--skip-hidden`; cleanup exact remote directory `rm -rf -- '<remoteDir>'`. | Both exits 0; visible top + nested files downloaded with exact content; all hidden files/dir absent from downloaded tree (therefore absent remotely); temp config unchanged/0600. | Same as T1. If directory transfer hits a remote/server limitation, record exact redacted failure and mark BLOCKED — no fake fallback. |
-| P1-T3 | `TestLiveSFTPRelay` | Local random 4 KiB file -> `jms sftp` upload to `home_server@live:jms-p1-xfer-relay-src-<hex>` -> same-asset relay `jms sftp home_server@live:<src> home_server@live:jms-p1-xfer-relay-dst-<hex>` -> `jms sftp` download destination -> compare bytes; cleanup both exact generated files with `rm -f`. | Relay CLI exit 0; downloaded destination bytes equal original; no secret patterns; temp config unchanged/0600. | If CLI reports relay not supported/not implemented yet, test SKIPs with the exact redacted error → record **BLOCKED / NOT RUN**, never pass. Cross-server relay is not covered (one authorized server/asset). |
-| P1-T4 | `TestLiveSSHPipeRsyncUpload` | Local temp tree with top-level + nested file (unique names/content). Run local rsync: `rsync -r -e "<jms> ssh-pipe --config <temp>" <localDir>/ home_server@live:jms-p1-xfer-rsync-<hex>/`. Require rsync exit 0; verify both files by `jms sftp` downloads and byte comparison; cleanup exact remote directory `rm -rf -- '<remoteDir>'`. | rsync exit 0; rsync stdout not polluted by CLI log lines (`level=INFO`/`msg=`); rsync stderr has no CLI `Error:` fatal line; downloaded files match local bytes; no secret patterns; temp config unchanged/0600. | Test skips if no local rsync found or `ssh-pipe` command is missing/unsupported/not implemented (record BLOCKED with exact redacted output). Do not fake. |
+| P1-T1 | `TestLiveSFTPDirectRoundTrip` | Generate 8 KiB random local file; `jms sftp <local> <asset>@<server>:jms-p1-xfer-file-<hex>` (default md5 verification); `jms sftp <asset>@<server>:<same remote> <different local>`; cleanup exact remote file via CLI exec `rm -f`. | Both CLI exits 0; downloaded bytes equal uploaded bytes; no password/OTP/TOTP/Bearer/cookie/`enc:v1:` patterns; temp config unchanged and 0600. | Missing `JMS_E2E`/`JMS_TEST_*` (incl. OTP/asset). A real CLI/SFTP failure is a clean FAIL, not skipped. |
+| P1-T2 | `TestLiveSFTPRecursiveSkipHidden` | Local tree: visible top file, `sub/` visible file, hidden top file, hidden nested file, `.hiddendir/` file. Upload `jms sftp -R --skip-hidden <localDir> <asset>@<server>:jms-p1-xfer-dir-<hex>`; download back `jms sftp -R <asset>@<server>:<remoteDir> <newLocalDir>` **without** `--skip-hidden`; cleanup exact remote directory `rm -rf -- '<remoteDir>'`. | Both exits 0; visible top + nested files downloaded with exact content; all hidden files/dir absent from downloaded tree (therefore absent remotely); temp config unchanged/0600. | Same as T1. If directory transfer hits a remote/server limitation, record exact redacted failure and mark BLOCKED — no fake fallback. |
+| P1-T3 | `TestLiveSFTPRelay` | Local random 4 KiB file -> `jms sftp` upload to `<asset>@<server>:jms-p1-xfer-relay-src-<hex>` -> same-asset relay `jms sftp <asset>@<server>:<src> <asset>@<server>:jms-p1-xfer-relay-dst-<hex>` -> `jms sftp` download destination -> compare bytes; cleanup both exact generated files with `rm -f`. | Relay CLI exit 0; downloaded destination bytes equal original; no secret patterns; temp config unchanged/0600. | If CLI reports relay not supported/not implemented yet, test SKIPs with the exact redacted error → record **BLOCKED / NOT RUN**, never pass. Cross-server relay is not covered (one authorized server/asset). |
+| P1-T4 | `TestLiveSSHPipeRsyncUpload` | Local temp tree with top-level + nested file (unique names/content). Run local rsync: `rsync -r -e "<jms> ssh-pipe --config <temp>" <localDir>/ <asset>@<server>:jms-p1-xfer-rsync-<hex>/`. Require rsync exit 0; verify both files by `jms sftp` downloads and byte comparison; cleanup exact remote directory `rm -rf -- '<remoteDir>'`. | rsync exit 0; rsync stdout not polluted by CLI log lines (`level=INFO`/`msg=`); rsync stderr has no CLI `Error:` fatal line; downloaded files match local bytes; no secret patterns; temp config unchanged/0600. | Test skips if no local rsync found or `ssh-pipe` command is missing/unsupported/not implemented (record BLOCKED with exact redacted output). Do not fake. |
 | P1-T5 | Cross-cutting safety across T1–T4 | Check every CLI/rsync output for configured password/OTP/TOTP codes/Bearer/session cookie/`enc:v1:`; check temp config bytes + 0600; cleanup exact generated names. | No secret/credential pattern in any captured output; config unchanged/0600; cleanup succeeds for every generated path (failure logged/failed test). | N/A — asserted inside each test. |
 
 ### Transfer results table (lead updates after real run)
@@ -219,14 +219,14 @@ local engine-test results here.
 | --- | --- | --- | --- |
 | P1-T1 | `TestLiveSFTPDirectRoundTrip` (default md5) | **PASS (lead real run, 2026-12-27)** | Real CLI upload+download with default md5 verification passed in ~4.52s; 8 KiB random bytes matched; temp config unchanged/0600; exact remote file cleanup succeeded. |
 | P1-T2 | `TestLiveSFTPRecursiveSkipHidden` | **PASS (lead real run, 2026-12-27)** | Real recursive upload with `--skip-hidden` and recursive download passed in ~4.50s; visible top/nested files matched; hidden files and `.hiddendir` absent; exact remote directory cleanup succeeded. |
-| P1-T3 | `TestLiveSFTPRelay` (same-asset) | **PASS (lead real run, 2026-12-27); cross-server NOT RUN** | CLI relay wired; real same-asset relay (`home_server@live` → `home_server@live`) passed in ~8.80s with downloaded bytes matching and exact cleanup. Cross-server relay remains untested because only one authorized server/asset is configured. |
+| P1-T3 | `TestLiveSFTPRelay` (same-asset) | **PASS (lead real run, 2026-12-27); cross-server NOT RUN** | CLI relay wired; real same-asset relay (`<asset>@<server>` → `<asset>@<server>`) passed in ~8.80s with downloaded bytes matching and exact cleanup. Cross-server relay remains untested because only one authorized server/asset is configured. |
 | P1-T4 | `TestLiveSSHPipeRsyncUpload` | **PASS (lead real run, 2026-12-27)** | Real local `/opt/homebrew/bin/rsync` 3.4.4 upload via `ssh-pipe` passed in ~5.63s; rsync exit 0; both uploaded files verified by SFTP download byte-for-byte; rsync stdout had no CLI log pollution; cleanup succeeded. rsync DOWNLOAD remains excluded (upstream half-close limitation). |
 | P1-T5 | Cleanup/config/no-secret checks | **PASS (asserted inside T1–T4)** | No secret/credential patterns reported; temp config unchanged and 0600; cleanup failures would fail/log the test; none observed in the final run. |
 
 ### Transfer limitations (recorded)
 
 - **Cross-server relay is blocked**: only one authorized server/asset is
-  configured (`home_server@live`); same-asset relay is the only real relay
+  configured (`<asset>@<server>`); same-asset relay is the only real relay
   coverage. A second configured server/asset is required for cross-server
   acceptance.
 - **rsync download is out of scope**: the known upstream rsync-over-ssh-pipe
@@ -322,7 +322,7 @@ local engine-test results here.
   before the first positional, stdout protocol-only, single
   `jms ssh-pipe: fatal: ...` line on failure with exit 1.
   `TestLiveSSHPipeRsyncUpload` uses `-e "<jms> ssh-pipe --config <temp>"` with
-  target `<asset>@live:<dir>/` (classic rsync 3.4.4 invokes
+  target `<asset>@<server>:<dir>/` (classic rsync 3.4.4 invokes
   `-l <asset> <server> ...`), requires rsync exit 0, checks stdout for CLI log
   pollution, verifies files via `jms sftp` downloads, and cleans up only the
   generated remote dir.
@@ -371,7 +371,7 @@ paths were observed.
   items remain **NOT RUN**; lead to run the commands above with real
   `JMS_TEST_*` on a desktop/authorized host and record redacted output.
 - **2026-12-27 — lead real P1 terminal/backend run:** command
-  `JMS_E2E=1 JMS_TEST_HOST=... JMS_TEST_USERNAME=... JMS_TEST_PASSWORD=... JMS_TEST_OTP=... JMS_TEST_ASSET=home_server go test ./e2e -run '^TestLive(ExecWS|LoginSSH|LoginWS)$' -v -count=1`
+  `JMS_E2E=1 JMS_TEST_HOST=... JMS_TEST_USERNAME=... JMS_TEST_PASSWORD=... JMS_TEST_OTP=... JMS_TEST_ASSET=<asset> go test ./e2e -run '^TestLive(ExecWS|LoginSSH|LoginWS)$' -v -count=1`
   against the authorized JumpServer. Result: **PASS** for `TestLiveLoginSSH`
   (clean_exit + ctrl_bracket_exit), `TestLiveLoginWS` (both exit modes) and
   `TestLiveExecWS` (stdout marker + immediate exit 42). No secrets were
@@ -390,7 +390,7 @@ paths were observed.
   remain **NOT RUN** pending lead's real run.
 - **2026-12-27 — lead final real P0+P1 run (excluding keyring):** after relay
   CLI wiring and the test's whitespace-guard fix, built `bin/jms` and ran:
-  `JMS_E2E=1 JMS_TEST_HOST=... JMS_TEST_USERNAME=... JMS_TEST_PASSWORD=... JMS_TEST_OTP=... JMS_TEST_ASSET=home_server go test ./e2e -run '^TestLive(LS|MFAWithOTP|ConfigAddInteractiveAES|ExecSSH|ExecWS|LoginSSH|LoginWS|SFTPDirectRoundTrip|SFTPRecursiveSkipHidden|SFTPRelay|SSHPipeRsyncUpload)$' -v -count=1`
+  `JMS_E2E=1 JMS_TEST_HOST=... JMS_TEST_USERNAME=... JMS_TEST_PASSWORD=... JMS_TEST_OTP=... JMS_TEST_ASSET=<asset> go test ./e2e -run '^TestLive(LS|MFAWithOTP|ConfigAddInteractiveAES|ExecSSH|ExecWS|LoginSSH|LoginWS|SFTPDirectRoundTrip|SFTPRecursiveSkipHidden|SFTPRelay|SSHPipeRsyncUpload)$' -v -count=1`
   — **PASS** in ~43s. All P0 live tests still passed; WS exec; both SSH and
   WS interactive login clean-exit and Ctrl+]; direct SFTP binary roundtrip
   with md5; recursive + hidden exclusion; same-asset relay; and real rsync

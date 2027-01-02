@@ -15,7 +15,15 @@ func newCacheCommand(deps Deps) *cobra.Command {
 	cacheCmd := &cobra.Command{
 		Use:   "cache",
 		Short: "Inspect or clear cached JumpServer Web authentication",
-		Args:  noArgs("cache"),
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) > 0 {
+				return usagef("unknown cache subcommand %q", args[0])
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return cmd.Help()
+		},
 	}
 	cacheCmd.AddCommand(
 		&cobra.Command{

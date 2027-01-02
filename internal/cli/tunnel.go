@@ -339,6 +339,15 @@ The owner renews an expired API session automatically when a link rebuild
 needs authentication; otherwise the command logs in and hands the owner a
 fresh session before retrying the rebuild. The default idle timeout is 30m;
 active operations do not count as idle.`,
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) > 0 {
+				return usagef("unknown tunnel subcommand %q", args[0])
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return cmd.Help()
+		},
 	}
 	group.AddCommand(
 		newTunnelUpCommand(deps, rootOpts),
@@ -413,6 +422,11 @@ it is not a pure network RTT or application latency. The query itself triggers
 no probe or network request.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				if err := rejectSelectorsWithoutTarget("tunnel status", cmd); err != nil {
+					return err
+				}
+			}
 			manager := tunnelManager(deps)
 			if len(args) == 0 {
 				statuses, err := manager.List(cmd.Context())
@@ -463,8 +477,8 @@ no probe or network request.`,
 			return printTunnelStatus(deps.Stdout, status, opts.jsonOut)
 		},
 	}
-	cmd.Flags().StringVar(&opts.account, "account", "", "account alias used to choose an ambiguous tunnel")
-	cmd.Flags().StringVar(&opts.protocol, "protocol", "", "protocol used to choose an ambiguous tunnel")
+	cmd.Flags().StringVar(&opts.account, "account", "", "account alias used to choose an ambiguous tunnel (requires a target)")
+	cmd.Flags().StringVar(&opts.protocol, "protocol", "", "protocol used to choose an ambiguous tunnel (requires a target)")
 	cmd.Flags().BoolVar(&opts.jsonOut, "json", false, "emit status as JSON")
 	return cmd
 }
@@ -478,13 +492,23 @@ func newTunnelDownCommand(deps Deps, rootOpts *rootOptions) *cobra.Command {
 
 Stopping does not log in to JumpServer. Active operations using the selected
 owner are interrupted explicitly; they are not replayed. Python tunnel owners
-are never touched. If a target matches more than one owner, specify --account.`,
+are never touched. If a target matches more than one owner, specify --account.
+--all stops every Go tunnel owned by this user and cannot be combined with a
+target, --account, or --protocol.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if opts.all && len(args) > 0 {
 				return usagef("tunnel down accepts either a target or --all, not both")
 			}
+			if opts.all {
+				if err := rejectSelectorsWithAll("tunnel down", cmd); err != nil {
+					return err
+				}
+			}
 			if !opts.all && len(args) == 0 {
+				if err := rejectSelectorsWithoutTarget("tunnel down", cmd); err != nil {
+					return err
+				}
 				return usagef("tunnel down requires a target or --all")
 			}
 			manager := tunnelManager(deps)
@@ -528,9 +552,12 @@ are never touched. If a target matches more than one owner, specify --account.`,
 			return err
 		},
 	}
-	cmd.Flags().BoolVar(&opts.all, "all", false, "stop every Go tunnel owned by this user")
-	cmd.Flags().StringVar(&opts.account, "account", "", "account alias used to choose an ambiguous tunnel")
-	cmd.Flags().StringVar(&opts.protocol, "protocol", "", "protocol used to choose an ambiguous tunnel")
+	cmd.Flags().BoolVar(&opts.all, "all", false,
+		"stop every Go tunnel owned by this user; cannot be combined with --account or --protocol")
+	cmd.Flags().StringVar(&opts.account, "account", "",
+		"account alias used to choose an ambiguous tunnel (requires a target; cannot be combined with --all)")
+	cmd.Flags().StringVar(&opts.protocol, "protocol", "",
+		"protocol used to choose an ambiguous tunnel (requires a target; cannot be combined with --all)")
 	return cmd
 }
 

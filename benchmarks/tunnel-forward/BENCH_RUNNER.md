@@ -184,8 +184,8 @@ Authoritative result directories and analysis: `core` + `core-attempt3` (two cor
 `load-attempt5`, `sshping-attempt2`; `recheck-load` and the failed `core-attempt2`, `load*`,
 `sshping` directories are retained as environment/invocation-error evidence. Raw results and logs remain only locally under the `.gitignore`-ignored
 `results/retest-20270101/` and are not distributed with commits or releases; the committed reports and scripts are redacted. 4-stream parallel
-ran only 1 round (`--parallel-rounds 1`), deviating from the AGENTS.md requirement of at least 3 rounds; the report treats it only as a reference
-and records this limitation explicitly.
+ran only 1 round (`--parallel-rounds 1`), recorded as a reference-only supplement under the exception in CONTRIBUTING.md §3
+(formal phases require at least 3 rounds); the report treats it only as a reference and records this limitation explicitly.
 
 ## Live-telemetry overhead gate - measured 2027-01-02
 

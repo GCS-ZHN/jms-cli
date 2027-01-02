@@ -41,8 +41,9 @@ PARTIAL/NOT RUN。本地假服务测试只是回归，不是验收证据。
   [REPORT-retest-20270101.md](../benchmarks/tunnel-forward/REPORT-retest-20270101.md)
   在 clean `1.2.3-dev` 构建 `9d6bcf2`、`e2deedf` 上测得，其生产代码与
   `2537f69` 相同；最终发布产物未重新跑基准，Windows 真机验收也未针对本优化
-  复测。真机验收仍有 FWD-9（跨主机/LAN 范围）、live 权限撤销重建与会话过期
-  若干子项为 NOT RUN。原始结果/日志仅保存在本地（`results/` 已忽略）。本机
+  复测。真机验收仍有 FWD-8（暴露；跨主机/LAN 可达性）为 PARTIAL，FWD-9
+  （授权变更；forward 数据面 401 自动续期）为 NOT RUN，另有 live 权限撤销重建
+  与会话过期若干子项为 NOT RUN。原始结果/日志仅保存在本地（`results/` 已忽略）。本机
   与资产侧安装未随本次发布更新。
 - **v1.2.2** —— annotated tag `v1.2.2` → `65e7b05`（PR #19 合并提交，包含
   `8962a4d` 与发布状态文档 `d485996`）；Release 工作流 `52971650408` 成功；

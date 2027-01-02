@@ -79,7 +79,7 @@ python3 scripts/run_sshping.py \
   --outdir results/sshping \
   --ssh-host <asset-host> --ssh-user <ssh-user> \
   --identity <identity-file> \
-  --remote-file <asset-home>/.cache/jms-perf.HsqDsE/sshping-test.tmp \
+  --remote-file <asset-home>/.cache/jms-perf.<run>/sshping-test.tmp \
   --reps 3
 ```
 
@@ -134,15 +134,15 @@ details.
 - Core connection-to-first-byte and 64 B echo results (3 rounds, all four
   paths) were generated locally into `results/post-opt/` (ignored by git;
   built from local CLI
-  `/tmp/jms-opt-9d6bcf2/jms-darwin-arm64` + asset helper
-  `/tmp/jms-opt-9d6bcf2/jms`).
+  `<tmp>/jms-opt-<build>/jms-darwin-arm64` + asset helper
+  `<tmp>/jms-opt-<build>/jms`).
 - Full post-optimization report (results, residual overhead,
   limitations and cleanup): [REPORT-post-opt.md](REPORT-post-opt.md). The
   original [REPORT.md](REPORT.md) is the pre-optimization v1.2.2 baseline.
 - Full retest on the optimized code (2027-01-01):
   [REPORT-retest-20270101.md](REPORT-retest-20270101.md). It completes
   single-stream/parallel iperf3, loaded-latency probes and sshping, repeats
-  core connect/latency (4-stream parallel is a single-round reference), and
+  core connect/latency (4-stream parallel is a single-round reference-only supplement), and
   records failed/anomalous attempts. Raw evidence
   stays local under the ignored `results/retest-20270101/` directory and is
   not committed or distributed (the report and scripts are sanitized for

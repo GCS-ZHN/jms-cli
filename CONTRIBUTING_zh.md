@@ -12,10 +12,11 @@
 - 主线为 Go（自 **v1.0.0** 起）；当前发布版本是 **v1.2.3**。发布平台为 **Linux/macOS**
   （amd64/arm64 tar.gz）与 **Windows amd64 客户端**（zip，自 v1.2.0 起）。Windows 资产机、
   Windows arm64 与资产侧 Windows helper 不在范围内。真实 Windows 验收仍有未完成/待复测项，
-  记录在 [WINDOWS_CHECKLIST.md](testdata/acceptance/WINDOWS_CHECKLIST.md)、
-  [FORWARD_CHECKLIST.md](testdata/acceptance/FORWARD_CHECKLIST.md) 与
-  [TRZSZ_CHECKLIST.md](testdata/acceptance/TRZSZ_CHECKLIST.md)；已发布、能编译、CI 单测或部分
-  通过都不等于完整验收。交互式登录需要真实终端。
+  记录在 [WINDOWS_CHECKLIST.md](testdata/acceptance/WINDOWS_CHECKLIST.md) 与
+  [TRZSZ_CHECKLIST.md](testdata/acceptance/TRZSZ_CHECKLIST.md)。[FORWARD_CHECKLIST.md](testdata/acceptance/FORWARD_CHECKLIST.md)
+  记录九个 WIN-FWD 行全部 PASS（含已记录的 scope exclusion）；其中仍未完成的 FWD-5/FWD-8
+  PARTIAL 与 FWD-9 NOT RUN 是非 Windows 项。已发布、能编译、CI 单测或部分通过都不等于完整
+  验收。交互式登录需要真实终端。
 - `main` 必须始终可构建、可测试、可发布；不要把未完成的实验留在主线上。Python v0.2.0 归档在
   `v0.1.0`/`v0.2.0` 标签中，绝不从主线恢复或发布。
 - Tunnel 参与方（本地 CLI、本地 owner、资产 helper）必须是带可验证 `Version`+`Revision` 的匹配
@@ -48,7 +49,8 @@
   须说明改了什么、为什么、
   用户可见行为、测试与验收证据、已知限制。真实测试输出必须脱敏；`SKIP`、`BLOCKED`、`NOT RUN`
   与 fake 结果绝不能写成通过。
-- 行为、配置、CLI 契约、兼容性或流程变化必须同步文档：用户行为 →
+- 行为、配置、CLI 契约、兼容性或流程变化必须同步文档：入口/安装/限制 →
+  [README_zh.md](README_zh.md) + [README.md](README.md)；用户行为 →
   [docs/usage_zh.md](docs/usage_zh.md) + [docs/usage.md](docs/usage.md)；Go 库 →
   [docs/library_zh.md](docs/library_zh.md) + [docs/library.md](docs/library.md)；
   tunnel/forward/stat 设计 → [docs/tunnel_zh.md](docs/tunnel_zh.md) + [docs/tunnel.md](docs/tunnel.md)；
@@ -109,19 +111,23 @@ go build -o bin/jms ./cmd/jms
   forward/完整矩阵需按清单在真实 Windows 主机执行；交叉编译、CI 单测或旧 Python issue 1 都不是
   验收。Windows 上不要把 Windows rsync（cwRsync/Cygwin）用作 `ssh-pipe -e`；改用 `jms sftp` 或
   `--via tunnel`。
-- **Tunnel/forward 数据面变更必须做真实基准回归（强制）。** 任何触及已建立 tunnel/forward 数据
+- **Tunnel/forward 数据面变更必须做真实基准回归（强制）。本节是该门禁的唯一权威定义；
+  AGENTS.md 与 DEVELOP.md 只做摘要。** 任何触及已建立 tunnel/forward 数据
   路径、链路复用/重建、revalidation 或认证恢复位置、`handleOpen`、`serveForwardConn`、
   `bridgeForward`、`ssh_opener`/`direct-tcpip` 建连、forward 监听/映射生命周期、
   `RenewSession`、RPC 帧/握手/半关闭/stdin credit/背压、helper 启动或 TCP/stdio 数据路径、CLI
   `--via tunnel`/`forward` 传输/复用/默认窗口，以及其他逐连接/逐操作重构的改动，都必须用真实
   JumpServer/KoKo、真实资产与匹配构建 helper 做对比测量。相同目标与时间窗、严格串行、轮换路径
-  顺序、至少 3 轮，对比 jms forward、直连资产 SSH 转发、raw 转发与官方 KoKo 转发。报告新建
-  连接到对端首字节延迟（顺序、8 路、16 路；p50/p95/最大/错误数）与稳态 64 B echo RTT
-  （p50/p95）；涉及吞吐、背压、并发流或大文件时加 iperf3 吞吐、并行流、满载 probe 延迟（或
-  等价严格指标）与 sshping。jms 必须与直连 SSH 处于同一延迟量级，不得出现用户可感知的额外
-  延迟，不得重新引入逐连接/逐操作校验、API 或 token 开销；残余毫秒级差距须解释。未测项保持
-  NOT RUN 并保留脱敏日志/元数据；不得用旧报告、fake 或推测替代。把 Markdown 报告
-  （Version+Revision、命令、环境、结果表、残余差距、NOT RUN、清理）与可复现脚本（优先
+  顺序，对比 jms forward、直连资产 SSH 转发、raw 转发与官方 KoKo 转发。**每个正式阶段至少 3
+  轮：** 四路径对比、新建连接首字节延迟（顺序、8 路、16 路；p50/p95/最大/错误数）、稳态
+  64 B echo RTT（p50/p95），以及改动所需的每个附加阶段（iperf3、并行流、满载 probe 延迟或
+  等价严格指标；涉及吞吐、背压、并发流或大文件时加 sshping）。单轮测量只能作为明确标注的
+  **reference-only 补充**记录；它不满足正式阶段要求、不能支撑通过/无回归结论，相关项仍视为
+  未解决。`REPORT-retest-20270101.md` 的 4 路并行结果就是这种 reference-only 补充（并行吞吐
+  仍未解决）；该报告中其他正式阶段均满足 3 轮。jms 必须与直连 SSH 处于同一延迟量级，不得出现
+  用户可感知的额外延迟，不得重新引入逐连接/逐操作校验、API 或 token 开销；残余毫秒级差距须
+  解释。未测项保持 NOT RUN 并保留脱敏日志/元数据；不得用旧报告、fake 或推测替代。把 Markdown
+  报告（Version+Revision、命令、环境、结果表、残余差距、NOT RUN、清理）与可复现脚本（优先
   `scripts/run_bench.py`）提交到 `benchmarks/tunnel-forward/`（基线 `REPORT.md`、优化后
   `REPORT-post-opt.md`、后续按日期/主题命名）。原始结果/日志/失败尝试只保存在本地
   `results/`（已 gitignore），不得提交，也不得含 secrets 或真实环境身份。报告/脚本不得覆盖
@@ -190,17 +196,16 @@ v1/v2 YAML 结构、凭据后端选择、迁移与安全删除；SFTP/ssh-pipe �
   helper 协议 3、映射计数、非回环显式告警。
 - **`stat`：** 窗口/退出码、登录前捕获上界、分页不完整报错而非 0、固定窗口与完整查询证明、
   白名单脱敏与未知状态保留、人类输出标签中的控制字符替换。
-- **数据面基准：** 属于强制触发范围的改动，须按第 3 节完成真实环境对比（相同目标/时间窗、严格
-  串行、轮换顺序、≥3 轮、jms vs 直连资产 SSH vs raw vs 官方 KoKo；首字节延迟顺序/8 路/16 路
-  p50/p95/最大/错误数与稳态 64 B echo RTT p50/p95；相关时加 iperf3/并行流/满载 probe/
-  sshping）。Markdown 报告与可复现脚本提交到 `benchmarks/tunnel-forward/`；原始产物仅本地且被
-  gitignore；NOT RUN 项如实记录；不得引用旧报告、单测或 fake 数据作为延迟/吞吐证明。
+- **数据面基准：** 对属于第 3 节强制触发范围的改动，检查已提交的报告与脚本是否满足第 3 节：
+  每个必需正式阶段至少 3 轮；任何单轮测量都明确标为 reference-only，且不计为已完成的正式阶段；
+  原始产物仅本地且被 gitignore；NOT RUN 项如实记录；不得引用旧报告、单测或 fake 数据作为
+  延迟/吞吐证明。
 - **脱敏审计：** PR diff、正文、代码、脚本、报告、示例与 commit message 不得包含真实测试/资产
   账号、密码、OTP secret、Bearer/cookie/token、私钥、真实主机名/私有 IP、SSH 用户名、密钥路径
   或真实配置片段。基准脚本不得内置个人默认值（输入在运行时来自 CLI 参数/环境变量/本地配置）。
   `results/`、`.work/`、原始日志等过程产物必须被 gitignore 且不在 PR 中。误提交必须在合并前从
-  分支工作树与提交历史中清除（必要时 force-push）；真实凭据泄漏按安全事件处理，必须轮换并评估
-  影响。
+  分支工作树与提交历史中清除（必要时 force-push 该未合并分支；绝不 force-push `main` 或已发布
+  tag）；真实凭据泄漏按安全事件处理，必须轮换并评估影响。
 - CI 检查全部通过；新增工作流具有最小权限。
 
 ## 7. 版本与发布流程
@@ -240,6 +245,8 @@ tag 不可移动或复用；缺陷修复发新补丁版本并在发布说明中�
 
 - 绝不把真实服务器密码、OTP secret、cookie、Bearer token、配置文件或私钥写入仓库、issue、PR、
   日志、CI 变量或发布产物。测试只能通过环境变量或临时配置接收授权凭据；真实输出必须脱敏。
+  若此类内容进入 commit，按第 6 节处理：在合并前从未合并分支历史中移除（必要时 force-push
+  该分支；绝不 force-push `main` 或已发布 tag），轮换泄漏凭据并评估影响。
 - 真实钥匙串操作只在真实 HOME、唯一测试服务/alias 与记录的精确 ID 下进行。**绝不在临时 HOME
   下访问真实系统钥匙串**；绝不批量删除或枚举钥匙串条目。CI/无桌面环境在接触钥匙串之前跳过；
   fake keyring 只测错误分支。

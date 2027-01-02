@@ -21,7 +21,7 @@ tunnel, `serve`, `forward` and `stat` design see [tunnel.md](tunnel.md); release
 | Option | Default | Meaning |
 |---|---|---|
 | `-l, --log-level LEVEL` | `info` | Log level: `debug`, `info`, `warning`, or `error` (case-insensitive). Logs go to stderr. |
-| `--config PATH` | platform config path | Hidden option accepted by every command to select another configuration file. |
+| `--config PATH` | platform config path | Hidden global option; selects another configuration file for commands that read configuration (`cache` and `serve` ignore it). |
 | `-h, --help` | — | Print help for the command and exit. |
 | `-v, --version` | — | Root flag only: print `jms version <value>` and exit. It is not accepted after a subcommand. |
 
@@ -37,24 +37,33 @@ after `ssh-pipe` or put `jms -l LEVEL` before it.
 | `2` | Invalid usage: unknown command/flag, bad flag value, missing or invalid arguments. Usage errors print `Error: ...` and `Run 'jms <command> --help' for usage.` on stderr. |
 | `N` | `jms exec` and `jms ssh-pipe` propagate the remote command's exit status `N` (1–255) unchanged. |
 
-Command-specific: `jms exec` writes captured stdout/stderr to stderr and exits `N` on a non-zero remote status (no
-generic `Error:` line); transport/auth/timeout failures exit `1`. `jms login` exits `0` on normal end, remote shell
-close and `Ctrl+]`, and fails with `1` on a non-TTY stdin. `jms sftp` uses `0`/`1`/`2` for success/runtime/invalid flags
-or specs (usage errors before any network access). `jms stat` returns `2` for invalid flags/values (`--page-size`,
-`--max-pages`, `--timezone`, unknown flags, too many arguments) before config/network access and `1` for an invalid
-timestamp, reversed/future window (also before config/network access) or authentication/API/incomplete-pagination
-errors. An invalid `--stdin-window` in `jms tunnel up` is a usage error (`2`).
+- `jms exec` writes captured stdout (trimmed) and stderr (verbatim) to stderr and exits `N` on a non-zero remote
+  status (stdout stays empty; no generic `Error:` line); transport/auth/timeout failures exit `1`.
+- `jms login` exits `0` on normal end, remote shell close and `Ctrl+]`; a non-TTY stdin (or, on Windows, redirected
+  stdin/stdout) fails cleanly with `1`.
+- `jms sftp` uses `0`/`1`/`2` for success/runtime/invalid flags or specs (usage errors before any network access).
+- `jms stat` returns `2` for invalid flags/values (`--page-size`, `--max-pages`, `--timezone`, unknown flags, too many
+  arguments) before config/network access and `1` for an invalid timestamp, reversed/future window (also before
+  config/network access) or authentication/API/incomplete-pagination errors.
+- An invalid `--stdin-window` in `jms tunnel up`, an explicit `--max-connections` outside 1–4096 in `jms forward up`,
+  and rejected selector/`--all` combinations (below) are usage errors (`2`).
+- `jms cache`, `jms tunnel` and `jms forward` without a subcommand print help and exit `0`; an unknown subcommand is a
+  usage error (`2`). `forward status`/`tunnel status` without a target and `tunnel down --all`/`forward down --all`
+  reject `--account`/`--protocol`; `forward down --all` also rejects a target and `--local`.
 
 ## Configuration and credentials
 
 ### Config file path
 
-`jms` reads one YAML file, `config.yaml`: `$XDG_CONFIG_HOME/jms/config.yaml` when `XDG_CONFIG_HOME` is set (on macOS
-too); otherwise `~/Library/Application Support/jms/config.yaml` on macOS, `~/.config/jms/config.yaml` on Linux, or
-`%APPDATA%\jms\config.yaml` on Windows (Windows ignores `XDG_CONFIG_HOME` and fails if `APPDATA` is unset). There is no
-`./config.yaml` auto-discovery and no `.env` support. Each command can point elsewhere with the hidden `--config PATH`.
-The file is written atomically; Unix mode is `0600`, while Windows relies on the per-user profile and ACL boundary
-instead of POSIX mode bits.
+`jms` reads one YAML file, `config.yaml`:
+
+- `$XDG_CONFIG_HOME/jms/config.yaml` when `XDG_CONFIG_HOME` is set (on macOS too);
+- otherwise `~/Library/Application Support/jms/config.yaml` on macOS, `~/.config/jms/config.yaml` on Linux, or
+  `%APPDATA%\jms\config.yaml` on Windows (Windows ignores `XDG_CONFIG_HOME` and fails if `APPDATA` is unset).
+
+There is no `./config.yaml` auto-discovery and no `.env` support. Commands that read configuration can point elsewhere
+with the hidden `--config PATH`. The file is written atomically; Unix mode is `0600`, while Windows relies on the per-user profile and
+ACL boundary instead of POSIX mode bits.
 
 ### Schema v2
 
@@ -67,6 +76,7 @@ servers:
     host: jump.example.com                 # hostname/IP or http(s):// URL
     username: alice
     credential_backend: keyring            # keyring | aes
+    # keyring mode stores no password/otp_secret fields in YAML
   legacy:
     id: fedcba9876543210fedcba9876543210
     host: jump2.example.com
@@ -110,8 +120,8 @@ CLI**, so migration is not a freely reversible downgrade — keep a private back
 - **Do not run real-keyring commands or tests with a temporary `HOME`** (it can trigger macOS keychain dialogs). Real
   keyring tests keep the real HOME, use a temporary `--config` and a unique test service or alias, and are gated;
   CI/headless environments skip them (a skip is not a pass). Never commit config files, passwords, OTP secrets or
-  tokens, and never put credentials on command lines or in shell history. The Web authentication cache is separate from
-  `config.yaml` and described under [`jms cache`](#jms-cache).
+  tokens, and never put credentials on command lines or in shell history.
+- The Web authentication cache is separate from `config.yaml` and described under [`jms cache`](#jms-cache).
 
 ## Tunnel-first guidance
 
@@ -140,8 +150,8 @@ Otherwise use direct mode: `jms exec web-01@prod 'uname -a'`, `jms login web-01@
   login `PATH`. Bare helper names are searched with this explicit PATH prefix: `$HOME/.local/bin`, `$HOME/bin`,
   `/usr/local/bin`, `/opt/homebrew/bin`, `/usr/bin`, `/bin`, `/usr/local/sbin`, `/usr/sbin`, `/sbin`, followed by the
   asset shell's existing `PATH`. An explicit helper path containing `/` is executed as given (`~` is not expanded).
-  Alternatively pre-create the owner with `jms tunnel up --serve-command PATH` (plus optional `--sftp-server` and
-  `--stdin-window`). The other `--via tunnel` commands have no `--serve-command` flag. `jms` does not upload a
+  Alternatively pre-create the owner with `jms tunnel up --serve-command PATH [--sftp-server ABS_PATH]
+  [--stdin-window SIZE]`. The other `--via tunnel` commands have no `--serve-command` flag. `jms` does not upload a
   helper or change server configuration.
 
 Design, protocol versions, trust boundaries and acceptance scope are in [tunnel.md](tunnel.md); evidence is under
@@ -158,6 +168,9 @@ jms cache clear [server]
 
 No command-specific flags.
 
+The optional argument is the server alias exactly as recorded in the configuration (for example `prod`), not a
+`@server` target: a leading `@` is not stripped, so `@prod` does not select the `prod` alias.
+
 - `Login` reuses the API Bearer token and Django session cookie across processes; the first entry is created after a
   normal login. Later commands (including `stat`, unattended `exec`, WebSocket terminals, SFTP, `ssh-pipe` and
   tunnel-owner creation) authenticate only when the cached part is missing, expired or explicitly rejected by
@@ -173,7 +186,8 @@ No command-specific flags.
   user: Unix uses owner-only mode bits; Windows uses a protected DACL limited to the current user, SYSTEM and
   Administrators, with `LockFileEx` as the cross-process lock. A caller-supplied cookie jar disables persistence. Cache
   unavailability never prevents login. It stores no passwords, OTP secrets or connection tokens, and a corrupt record is
-  a miss. Tunnel-owner operations reuse the owner's in-memory API session, not this cache.
+  a miss. Tunnel-owner operations reuse the owner's in-memory API session, not this cache (see
+  [`jms tunnel`](#jms-tunnel)).
 - `cache status` lists aliases, URLs, usernames and existing states (`cookie`, `api` with expiry) and never reveals
   cookie/Bearer/CSRF/password values. `cache clear` deletes snapshots for all servers or one recorded alias and does not
   change configuration, keyring entries, running tunnels or open remote sessions. Use an unfiltered clear for a renamed
@@ -181,7 +195,9 @@ No command-specific flags.
 
 ```bash
 jms cache status
+jms cache status prod
 jms cache clear prod
+jms cache clear
 ```
 
 ### `jms config`
@@ -238,6 +254,7 @@ as `prod` or `@prod`. Failures go to stderr and do not write to stdout. With no 
 ```bash
 jms ls @prod
 jms ls prod -q mysql
+jms ls -n 10
 ```
 
 ### `jms exec`
@@ -273,6 +290,7 @@ jms exec [flags] <target> [command...]
 
 ```bash
 jms exec web-01@prod 'uname -a'
+jms exec -b ws web-01 whoami
 jms exec --account root -- web-01@prod df -h
 jms exec --via tunnel web-01@prod 'hostname'
 ```
@@ -296,8 +314,9 @@ jms login [flags] <target>
 - `login` takes exactly one target and no remote command. It runs an interactive PTY shell until the remote shell closes
   or you press **`Ctrl+]`**; `Ctrl+C` is forwarded to the remote shell, resizes are propagated, and the local terminal
   is restored on exit, cancel or error. `SIGTERM`/`SIGHUP` (and an external `SIGINT`) cancel gracefully; a second
-  interrupt forces exit. On Windows, `Ctrl+Break` cancels locally instead of being forwarded. A non-TTY stdin (or
-  redirected Windows console) fails cleanly with exit code 1; normal end, remote shell close and `Ctrl+]` exit are all
+  interrupt forces exit. On Windows, `Ctrl+Break` cancels locally instead of being forwarded.
+- A non-TTY stdin fails cleanly with exit code 1, and on Windows interactive login requires a real console on stdout
+  as well; redirected interactive stdin/stdout is rejected. Normal end, remote shell close and `Ctrl+]` exit are all
   exit code 0.
 - SSH and tunnel logins enable native [trzsz](https://github.com/trzsz/trzsz-go) support in the same PTY by default. If
   the remote shell has `trz` or `tsz`, the remote command opens a local chooser or save dialog with progress; no second
@@ -316,6 +335,7 @@ jms login [flags] <target>
 
 ```bash
 jms login web-01@prod
+jms login -b ssh --account root my-host@prod
 jms login --no-trzsz web-01@prod
 jms login --via tunnel web-01@prod
 ```
@@ -329,7 +349,8 @@ jms sftp [flags] <src> <dst>
 Remote sides use `<asset>[@<server>]:<path>` (default server when omitted). Direction is detected automatically: local
 -> remote is upload, remote -> local is download, and remote -> remote is a relay (streamed SFTP-to-SFTP, never written
 to local disk). Destination paths follow `cp`-style semantics. On Windows, drive-qualified and UNC paths are local
-sides, never remote specs; a one-letter asset name cannot be written as `C:/path` (use `C@server:/path`).
+sides, never remote specs (for example `C:\data\report.pdf` and `\\server\share\report.pdf`); a one-letter asset
+name cannot be written as `C:/path` (use `C@server:/path`).
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -347,7 +368,8 @@ sides, never remote specs; a one-letter asset name cannot be written as `C:/path
   uses its own SFTP channel. A relay uses one connection/token per endpoint, even for the same asset or server; both
   sides are resolved and authenticated independently and nothing is transferred unless both succeed. `--account` applies
   to both relay sides and `-R`/`--skip-hidden` apply to the relayed tree.
-- Files larger than **256 MiB** are chunked when `--policy full` is active (minimum chunk 16 MiB). Remote destinations
+- Files larger than **256 MiB** are chunked when `--policy full` is active and more than one worker is used (minimum chunk
+  16 MiB). Remote destinations
   use seek-writes into a preallocated file (`seek`, default) or per-chunk part files merged with a remote `cat`
   (`split-files`). After transfer, MD5 is verified; failed chunks are re-transmitted for up to three rounds by default,
   then verified again. `--no-verify` disables this. Relay uses bounded buffers, not local disk.
@@ -359,8 +381,6 @@ sides, never remote specs; a one-letter asset name cannot be written as `C:/path
   `tunnel` is a usage error (exit 2).
 - Progress and status lines go to stderr. On success a one-line summary (`Transfer complete: ...`) goes to stdout with
   exit 0; runtime failures exit 1; invalid flags or specs are usage errors (exit 2) before any network access.
-  Cross-server relay has not been live-tested; tunnel SFTP upload, download and same-asset relay passed live, while
-  cross-server relay via tunnel is untested (see [TUNNEL_CHECKLIST.md](../testdata/acceptance/TUNNEL_CHECKLIST.md)).
 
 ```bash
 # Same-server upload/download (preferred when tunnel prerequisites are met):
@@ -371,6 +391,7 @@ jms sftp --via tunnel web-01@prod:/tmp/data.tar.gz ./data.tar.gz
 jms sftp ./data.tar.gz web-01@prod:/tmp/data.tar.gz
 jms sftp web-01@prod:/tmp/data.tar.gz ./data.tar.gz
 jms sftp -R --skip-hidden ./project/ web-01@prod:/tmp/project/
+jms sftp src@one:/data/out.bin dst@two:/backup/out.bin
 ```
 
 ### `jms ssh-pipe`
@@ -395,6 +416,8 @@ classic `-l` form keeps its explicit `<server>` argument.
 | `-l <asset>` | Classic rsync asset flag; the following positional is `<server>` |
 | `--log-level LEVEL` | Log level after `ssh-pipe` (or put `jms -l LEVEL` before it) |
 | `--via tunnel` | Run the remote command through a persistent tunnel (also `--via=tunnel`) |
+| `--` | End jms option parsing; everything after it is the remote command |
+| `-h`, `--help` | Print ssh-pipe help and exit |
 
 - jms options are parsed only before the first positional token; everything from the target onward is passed to the
   remote command verbatim, with tokens joined by single spaces. `--` ends jms option parsing and `-h`/`--help` before
@@ -411,12 +434,15 @@ classic `-l` form keeps its explicit `<server>` argument.
   after automatic renewal fails, that fallback Login is also non-interactive and never reads stdin.
 - **Known limitation:** rsync **downloads** over the bridge may hang for files larger than about 4 KB because of a KoKo
   half-close issue (stdin EOF tears down the channel). Use `jms sftp` for downloads; rsync uploads are the supported
-  direction. On Windows, do not use Windows rsync (including cwRsync/Cygwin) as the local `-e` transport; use `jms sftp`
-  or `--via tunnel` for file transfers.
+  direction. On Windows, do not use Windows rsync (including cwRsync/Cygwin) as the local `-e` transport, even with
+  `--via tunnel`; use `jms sftp` (direct or `sftp --via tunnel`) for file transfers.
 
 ```bash
-# Preferred when tunnel prerequisites are met (default / explicit alias):
+# Preferred when tunnel prerequisites are met (default alias):
 rsync -avz -e 'jms ssh-pipe --via tunnel' ./project/ web-01:/data/
+
+# Preferred when tunnel prerequisites are met (explicit server alias):
+rsync -avz -e 'jms ssh-pipe --via tunnel' ./project/ web-01@prod:/data/
 
 # Direct upload (verified direction):
 rsync -avz -e 'jms ssh-pipe' ./project/ web-01@prod:/data/
@@ -427,7 +453,8 @@ rsync -avz -e 'jms ssh-pipe' ./project/ web-01@prod:/data/
 ```bash
 jms tunnel up [flags] <asset>[@<server>]
 jms tunnel status [target] [--account ALIAS] [--protocol PROTO] [--json]
-jms tunnel down [--all] [target] [--account ALIAS] [--protocol PROTO]
+jms tunnel down TARGET [--account ALIAS] [--protocol PROTO]
+jms tunnel down --all
 ```
 
 | Command | Flag | Default | Meaning |
@@ -439,12 +466,12 @@ jms tunnel down [--all] [target] [--account ALIAS] [--protocol PROTO]
 | `up` | `--stdin-window SIZE` | `1MiB` | Helper RPC stdin byte-credit window (`32KiB`..`64MiB`; accepts `KiB`/`MiB` and similar binary suffixes) |
 | `up` | `--idle-timeout DURATION` | `30m` | Retire the owner after this much idle time; `0` means never; negative values are rejected |
 | `up` | `--json` | off | Emit status as JSON |
-| `status` | `--account ALIAS` | — | Account alias used to choose an ambiguous tunnel |
-| `status` | `--protocol PROTO` | — | Protocol used to choose an ambiguous tunnel |
+| `status` | `--account ALIAS` | — | Account alias used to choose an ambiguous tunnel; requires a target |
+| `status` | `--protocol PROTO` | — | Protocol used to choose an ambiguous tunnel; requires a target |
 | `status` | `--json` | off | Emit status as JSON |
 | `down` | `--all` | off | Stop every Go tunnel owned by this user |
-| `down` | `--account ALIAS` | — | Account alias used to choose an ambiguous tunnel |
-| `down` | `--protocol PROTO` | — | Protocol used to choose an ambiguous tunnel |
+| `down` | `--account ALIAS` | — | Account alias used to choose an ambiguous tunnel; requires a target |
+| `down` | `--protocol PROTO` | — | Protocol used to choose an ambiguous tunnel; requires a target |
 
 - `tunnel up` establishes or reuses a persistent tunnel for one SSH asset. The local owner holds one authenticated KoKo
   SSH connection and one JumpServer API session; `--via tunnel` commands normally borrow that connection. The owner and
@@ -466,13 +493,14 @@ jms tunnel down [--all] [target] [--account ALIAS] [--protocol PROTO]
   diagnostic internally and reports an operation error; the owner, forward listeners and mappings remain, started
   streams keep running, and the link stays degraded until a later rebuild uses a fresh session. Commands that call
   `Open` (`exec`, `login`, `sftp`, `ssh-pipe` via `--via tunnel`) then run a normal `Login` (`ssh-pipe` stays
-  non-interactive and never reads stdin), hand the fresh session to the same owner over the owner-only local control
+  non-interactive and never reads stdin), verify the fresh session with one lightweight authenticated GET (`ListAssets`,
+  limit 1), hand the session and its in-memory refresh credentials to the same owner over the owner-only local control
   endpoint, and retry only the pre-start link rebuild/Open once. `forward up` and `tunnel up` check the internal
-  pending-refresh diagnostic and, if present, do the same `Login` + handoff before continuing. The owner is never
-  recreated, forward mappings are preserved, and started commands are never replayed. `tunnel status` and `tunnel down`
-  never log in, trigger renewal, open an asset session or reset idle. A failed renewal is not tunnel expiry and never
-  appears as an `auth` field. If owner startup itself reports an auth-expired error, the CLI refreshes once and retries
-  only the owner start request once.
+  pending-refresh diagnostic and, if present, do the same `Login` + handoff before adding mappings or returning status.
+  The owner is never recreated, forward mappings are preserved, and started commands are never replayed. `tunnel status`
+  and `tunnel down` never log in, trigger renewal, open an asset session or reset idle. A failed renewal is not tunnel
+  expiry and never appears as an `auth` field. If owner startup itself reports an auth-expired error, the CLI refreshes
+  once and retries only the owner start request once.
 - **Idle timeout:** default **30 minutes** with no active operations. Active operations keep the owner alive; read-only
   probes, failed open attempts and `tunnel status` do not reset the timer. `--idle-timeout 0` disables expiry
   (`idle_disabled: true`, `idle_timeout: "never"`). An accepted operation in setup (link reuse or rebuild/process start)
@@ -481,9 +509,10 @@ jms tunnel down [--all] [target] [--account ALIAS] [--protocol PROTO]
 - **Status and down selection:** `tunnel status` without a target lists every live Go owner (`No active tunnels.` when
   none; a JSON array with `--json`). `tunnel down` requires a target or `--all` (not both) and interrupts the selected
   owner's active operations without replay. `tunnel down --all` stops only Go tunnel owners managed by this runtime;
-  Python owners are never touched. Use `--account`/`--protocol` when a target matches several owners. A mismatched live
-  owner is reported as incompatible and never taken over: stop it with a build speaking the same local wire protocol
-  (for example the matching build) via `tunnel down`, or wait for idle expiry.
+  Python owners are never touched. Targetless `tunnel status` and `tunnel down --all` reject `--account`/`--protocol`;
+  those selectors require a target and are used when it matches several owners (usage error 2 otherwise). A mismatched
+  live owner is reported as incompatible and never taken over: stop it with a build speaking the same local wire
+  protocol (for example the matching build) via `tunnel down`, or wait for idle expiry.
 
 #### Status fields
 
@@ -536,8 +565,9 @@ jms exec --via tunnel web-01@prod 'uname -a'
 jms forward up -L [bind:]local_port:target_host:target_port TARGET
 jms forward up --foreground -L ... TARGET
 jms forward status [TARGET] [--account ALIAS] [--protocol PROTO] [--json]
-jms forward down [--local local_address:port] TARGET
-jms forward down --all [--account ALIAS] [--protocol PROTO]
+jms forward down --local ADDR:PORT TARGET
+jms forward down TARGET
+jms forward down --all
 ```
 
 `forward up` adds one or more local TCP mappings to a persistent tunnel owner (starting the owner if none exists). Bind
@@ -550,16 +580,16 @@ listeners remain when the CLI exits.
 |---|---|---|---|
 | `up` | `-L, --local SPEC` | — | Repeatable `[bind:]local_port:target_host:target_port` mapping; at least one required |
 | `up` | `--foreground` | off | Remove these mappings and close their connections when this command exits |
-| `up` | `--max-connections N` | `64` | Maximum concurrent connections accepted by each mapping (1–4096) |
+| `up` | `--max-connections N` | `64` | Maximum concurrent connections accepted by each mapping (1–4096); `0` is rejected (exit 2) |
 | `up` | `--account ALIAS` | — | Account alias for target lookup |
 | `up` | `--protocol PROTO` | — | Asset protocol override; must resolve to `ssh` |
-| `status` | `--account ALIAS` | — | Account alias used to choose an ambiguous tunnel |
-| `status` | `--protocol PROTO` | — | Protocol used to choose an ambiguous tunnel |
+| `status` | `--account ALIAS` | — | Account alias used to choose an ambiguous tunnel; requires a target |
+| `status` | `--protocol PROTO` | — | Protocol used to choose an ambiguous tunnel; requires a target |
 | `status` | `--json` | off | Emit status as JSON |
 | `down` | `--local ADDR:PORT` | — | Effective local `address:port` to remove; requires a target |
-| `down` | `--all` | off | Remove every forwarding mapping on all compatible owners |
-| `down` | `--account ALIAS` | — | Account alias used to choose an ambiguous tunnel |
-| `down` | `--protocol PROTO` | — | Protocol used to choose an ambiguous tunnel |
+| `down` | `--all` | off | Remove every forwarding mapping on all compatible owners without stopping the owners; fails without removing anything if any incompatible owner exists |
+| `down` | `--account ALIAS` | — | Account alias used to choose an ambiguous tunnel; requires a target and cannot be combined with `--all` |
+| `down` | `--protocol PROTO` | — | Protocol used to choose an ambiguous tunnel; requires a target and cannot be combined with `--all` |
 
 - **Ownership and lifecycle:** mappings live in owner memory and are not persisted. Removing a mapping closes its
   listener and active connections but not the owner; after its last mapping is removed the owner returns to its normal
@@ -586,11 +616,17 @@ listeners remain when the CLI exits.
   `protocol`, `pid`, `mappings`); each mapping has `id`, `bind`, `local_port`, `target_host`, `target_port`,
   `max_connections`, `active` and optional `foreground`/`exposed`. A current owner may also include optional
   per-mapping `telemetry` (`peak_active`, `accepted_total`, recent `open` latency and directional `traffic`) from
-  the same list snapshot. Human output marks non-loopback listeners with
-  `EXPOSED-on-non-loopback`; with no mappings it prints `No active port forwards.` `forward down` with a target removes
-  every mapping on that owner; `--local` removes one mapping by its **effective** `address:port` reported by
-  `forward status` after bind normalization (not the original `-L` spelling). `forward down --all` removes every
-  mapping on all compatible owners. `--local` requires a target and cannot be combined with `--all`.
+  the same list snapshot. Without a target, `forward status` lists mappings for all compatible owners (owners with
+  no mappings are omitted) and rejects `--account`/`--protocol`; with a target those selectors disambiguate matching
+  owners. Human output marks non-loopback listeners with
+  `EXPOSED-on-non-loopback`; with no mappings it prints `No active port forwards.`
+  `forward down` has three modes: `--local ADDR:PORT TARGET` removes one mapping by its **effective** `address:port`
+  reported by `forward status` after bind normalization (not the original `-L` spelling); `TARGET` removes every
+  mapping on that target's owner; `--all` removes every mapping on all compatible owners without stopping the owners.
+  `--all` cannot be combined with a target, `--local`, `--account` or `--protocol`; `--account`/`--protocol` are valid
+  only with a target (to disambiguate). If any incompatible owner is present, `forward down --all` fails as a whole and
+  removes no mappings; it does not skip incompatible owners. Rejected combinations are usage errors (exit 2). Status
+  and removal use only the owner-only local control endpoint (Unix socket or Windows named pipe), never local TCP.
 - **Security warnings:** a non-loopback bind must be explicit and is reported as exposed; it is reachable beyond this
   host. A listener is an unauthenticated TCP data endpoint, and other local users can connect to a loopback listener:
   loopback is not a user authentication boundary. Target reachability is limited by the asset network and the helper
@@ -602,7 +638,9 @@ listeners remain when the CLI exits.
 ```bash
 jms forward up -L 8080:127.0.0.1:80 web-01@prod
 jms forward up --foreground -L 8080:127.0.0.1:80 web-01@prod
+jms forward status --json
 jms forward down --local 127.0.0.1:8080 web-01@prod
+jms forward down web-01@prod
 jms forward down --all
 ```
 
@@ -642,7 +680,8 @@ jms stat [server] [--since TIME] [--until TIME] [--timezone TZ] [--json]
 ```
 
 Takes **one** snapshot of the current user's audit records in the half-open window `[since, until)`: asset sessions from
-`/api/v1/terminal/my-sessions/` (`date_start`) and platform logins from `/api/v1/audits/my-login-logs/` (`datetime`).
+`/api/v1/terminal/my-sessions/` (`date_start`) and platform logins from `/api/v1/audits/my-login-logs/` (`datetime`);
+both collections are ordered oldest-first by time and `id` within the window.
 The optional `server` argument may be `prod` or `@prod`; omitting it uses the default server. Only the authenticated
 user's records are read. No asset session is opened and no SSH connection is created; authentication is the same as for
 other commands and may prompt for MFA.
@@ -673,12 +712,8 @@ other commands and may prompt for MFA.
   arguments) before any config/network access; `1` invalid timestamp, reversed/future window (also before config/network
   access), or authentication/API/incomplete-pagination errors. Nothing is written to stdout unless a complete snapshot
   was collected.
-- Measurement notes: owner creation always creates one asset shell session, while a platform login is recorded only when
-  `Login` authenticates. A warm Web cache can remove the owner-creation platform login; clear it before measuring
-  tunnel-only behavior. Without expiry/recovery, reused operations add neither asset sessions nor platform logins.
-  Automatic renewal or CLI handoff adds one platform login but neither recreates the owner nor adds an asset session.
-  Use a fixed window around the measured operations (see
-  [TUNNEL_CHECKLIST.md](../testdata/acceptance/TUNNEL_CHECKLIST.md)).
+- Audit-record semantics and measurement notes (asset sessions vs platform logins, warm Web cache, renewal/handoff)
+  are in [tunnel design §9](tunnel.md#9-jms-stat-audit-snapshots).
 
 ```bash
 jms stat @prod --since 2026-12-27 --until 2026-12-28 --json
@@ -696,8 +731,8 @@ jms stat --timezone Asia/Shanghai --since '2026-12-27 10:00:00'
   streams/status and cleans up through a matching helper. WebSocket output is one merged, cleaned stream. ssh-pipe
   downloads larger than about 4 KB may hang; only uploads are supported.
 - **Acceptance scope:** some tunnel/forward/stat scenarios remain NOT RUN or PARTIAL in the checklists; local fake tests
-  are regression only, not evidence. Relay between two real JumpServer-managed assets has not been live-tested (directly
-  or via `--via tunnel`); same-asset relay passed. See [tunnel.md](tunnel.md) and
+  are regression only, not evidence. Tunnel SFTP upload, download and same-asset relay passed live; relay between two
+  real JumpServer-managed assets has not been live-tested (directly or via `--via tunnel`). See [tunnel.md](tunnel.md) and
   [../testdata/acceptance/](../testdata/acceptance/).
 - **Authentication cache protection:** cached Bearer/cookie values use a random per-user local key, not the OS keyring.
   Permissions and encryption protect state at rest, not against same-user malicious processes; clearing the cache or
@@ -707,5 +742,5 @@ jms stat --timezone Asia/Shanghai --since '2026-12-27 10:00:00'
 - **Not implemented:** JumpServer management/admin APIs, a server-side service or management daemon, and package-manager
   distribution (Homebrew, Scoop, WinGet, PyPI, npm). Releases are GitHub Releases only.
 
-Related: [tunnel design](tunnel.md), [Go library](library.md), [release history](releases.md), [DEVELOP](../DEVELOP.md),
-[CONTRIBUTING](../CONTRIBUTING.md).
+Related: [README](../README.md), [tunnel design](tunnel.md), [Go library](library.md), [release history](releases.md),
+[DEVELOP](../DEVELOP.md), [CONTRIBUTING](../CONTRIBUTING.md).

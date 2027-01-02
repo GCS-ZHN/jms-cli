@@ -24,7 +24,7 @@
 | 选项 | 默认值 | 含义 |
 |---|---|---|
 | `-l, --log-level LEVEL` | `info` | 日志级别：`debug`、`info`、`warning` 或 `error`（大小写不敏感）。日志写到 stderr。 |
-| `--config PATH` | 平台配置路径 | 隐藏选项，所有命令都接受，用于指定另一个配置文件。 |
+| `--config PATH` | 平台配置路径 | 隐藏全局选项；用于读取配置的命令指定另一个配置文件（`cache` 与 `serve` 忽略它）。 |
 | `-h, --help` | — | 打印该命令帮助并退出。 |
 | `-v, --version` | — | 仅根命令可用：打印 `jms version <value>` 并退出；子命令不接受该选项。 |
 
@@ -43,13 +43,16 @@
 - `jms exec`：远端非零退出时，把已捕获的 stdout（去掉首尾空白）与 stderr（原样）写到
   stderr，stdout 保持为空，并以 `N` 退出，不额外打印通用 `Error:` 行。传输/认证/超时失败
   退出 `1`。
-- `jms login`：正常结束、远端 shell 关闭与 `Ctrl+]` 退出均为 `0`；非 TTY stdin 干净失败
-  并返回 `1`。
+- `jms login`：正常结束、远端 shell 关闭与 `Ctrl+]` 退出均为 `0`；非 TTY stdin（或 Windows
+  重定向的 stdin/stdout）干净失败并返回 `1`。
 - `jms sftp`：成功 `0`，运行时失败 `1`，非法 flag 或传输规格 `2`（在任何网络访问之前）。
 - `jms stat`：非法 flag/值（`--page-size`、`--max-pages`、`--timezone`、未知 flag、参数
   过多）为 `2`，且发生在配置/网络访问之前；非法时间戳、反向或未来窗口（同样发生在配置/
   网络访问之前）以及认证/API/分页不完整错误为 `1`。
-- `jms tunnel up`：非法 `--stdin-window` 为用法错误（`2`）。
+- `jms tunnel up` 非法 `--stdin-window`、`jms forward up` 显式 `--max-connections` 超出 1–4096（含 0），以及被拒绝的选择器/`--all` 组合（见下文）都是用法错误（`2`）。
+- `jms cache`、`jms tunnel` 与 `jms forward` 不带子命令时打印帮助并退出 `0`；未知子命令是用法错误（`2`）。
+  无 target 的 `forward status`/`tunnel status` 与 `tunnel down --all`/`forward down --all` 不接受
+  `--account`/`--protocol`；`forward down --all` 还拒绝 target 与 `--local`。
 
 ## 配置与凭据
 
@@ -62,7 +65,7 @@
   `~/.config/jms/config.yaml`，Windows 为 `%APPDATA%\jms\config.yaml`（Windows 忽略
   `XDG_CONFIG_HOME`，`APPDATA` 未设置则失败）。
 
-不支持自动发现 `./config.yaml`，也不支持 `.env`。每个命令都可以用隐藏的 `--config PATH`
+不支持自动发现 `./config.yaml`，也不支持 `.env`。读取配置的命令可以用隐藏的 `--config PATH`
 指向别处。写入是原子的；Unix 模式为 `0600`，Windows 依赖当前用户 profile 与 ACL 边界，
 而非 POSIX mode 位。
 
@@ -172,6 +175,9 @@ jms cache clear [server]
 
 没有命令专属 flag。
 
+可选参数是配置中记录的服务器 alias（例如 `prod`），不是 `@server` 目标：前导 `@` 不会被剥离，因此
+`@prod` 不会选中 `prod` alias。
+
 - `Login` 跨进程复用 API Bearer token 与 Django 会话 cookie。首次可用的缓存条目在正常
   登录后产生。之后的命令——包括 `stat`、非交互 `exec`、WebSocket 终端、SFTP、
   `ssh-pipe` 以及创建 tunnel owner——只在缓存部分缺失、过期或被 JumpServer 明确拒绝时
@@ -236,9 +242,7 @@ jms config migrate [alias] [--credential-backend auto|keyring|aes]
 ```bash
 jms config add prod
 jms config add backup --set-default --credential-backend aes
-jms config list
 jms config migrate prod --credential-backend keyring
-jms config remove prod
 ```
 
 ### `jms ls`
@@ -256,7 +260,6 @@ jms ls [server] [-q|--search KEYWORD] [-n|--limit N]
 `prod` 或 `@prod`。失败写到 stderr，不向 stdout 输出。无匹配时打印 `No assets found.`。
 
 ```bash
-jms ls
 jms ls @prod
 jms ls prod -q mysql
 jms ls -n 10
@@ -294,7 +297,6 @@ jms exec [flags] <target> [command...]
 ```bash
 jms exec web-01@prod 'uname -a'
 jms exec -b ws web-01 whoami
-jms exec -t 120 web-01@prod 'sleep 30 && echo done'
 jms exec --account root -- web-01@prod df -h
 jms exec --via tunnel web-01@prod 'hostname'
 ```
@@ -342,7 +344,6 @@ jms login [flags] <target>
 
 ```bash
 jms login web-01@prod
-jms login -b ws my-host
 jms login -b ssh --account root my-host@prod
 jms login --no-trzsz web-01@prod
 jms login --via tunnel web-01@prod
@@ -377,7 +378,7 @@ jms sftp [flags] <src> <dst>
   worker 使用自己的 SFTP 通道。远端到远端中继每个端点使用一条连接/token，即使两端是同一
   资产或同一服务器。中继两侧分别解析与认证，两侧都成功才会开始传输；`--account` 应用于
   两侧，`-R`/`--skip-hidden` 应用于中继的目录树。
-- 启用 `--policy full` 时，大于 **256 MiB** 的文件会分块（最小块 16 MiB）。远端目标可以
+- 启用 `--policy full` 且使用多个 worker 时，大于 **256 MiB** 的文件会分块（最小块 16 MiB）。远端目标可以
   用 seek 写入预分配文件（`seek`，默认），也可以写每块 part 文件后用远端 `cat` 合并
   （`split-files`）。传输后对远端文件做 MD5 校验；失败块默认最多重传三轮，然后再次校验。
   `--no-verify` 关闭这些。中继通过两个 SFTP 端点之间的有界缓冲区流式传输，不使用本地磁盘。
@@ -389,10 +390,6 @@ jms sftp [flags] <src> <dst>
   （退出 2）。
 - 进度与状态行写到 stderr。成功时向 stdout 写一行摘要（`Transfer complete: ...`）并以 0 退出；
   运行时失败退出 1；非法 flag 或传输规格在任何网络访问前作为用法错误退出 2。
-- 限制：跨服务器中继尚未针对两个真实 JumpServer 做实机验证。Tunnel SFTP 已对上传、下载与
-  同资产中继做实机验证；经 tunnel 的跨服务器中继尚未验证。见
-  [TUNNEL_CHECKLIST.md](../testdata/acceptance/TUNNEL_CHECKLIST.md)。
-
 ```bash
 # Same-server upload/download (preferred when tunnel prerequisites are met):
 jms sftp --via tunnel ./data.tar.gz web-01@prod:/tmp/data.tar.gz
@@ -402,8 +399,6 @@ jms sftp --via tunnel web-01@prod:/tmp/data.tar.gz ./data.tar.gz
 jms sftp ./data.tar.gz web-01@prod:/tmp/data.tar.gz
 jms sftp web-01@prod:/tmp/data.tar.gz ./data.tar.gz
 jms sftp -R --skip-hidden ./project/ web-01@prod:/tmp/project/
-jms sftp -R -j 8 ./big/ web-01@prod:/data/
-jms sftp --no-verify web-01@prod:/tmp/f ./f
 jms sftp src@one:/data/out.bin dst@two:/backup/out.bin
 ```
 
@@ -446,8 +441,8 @@ host-only 目标。classic `-l` 形式保留独立的 `<server>` 参数。
   该回退登录同样非交互，绝不读取 stdin。
 - **已知限制：** 经桥的 rsync **下载**在文件大于约 4 KB 时可能挂起，原因是 KoKo 半关闭
   问题（stdin EOF 会拆除通道）。下载请使用 `jms sftp`；支持的 rsync 方向是上传。Windows
-  上不要把 Windows rsync（含 cwRsync/Cygwin）作为本地 `-e` 传输；文件传输请使用
-  `jms sftp` 或 `--via tunnel`。
+  上不要把 Windows rsync（含 cwRsync/Cygwin）作为本地 `-e` 传输，即使加 `--via tunnel`；
+  文件传输请使用 `jms sftp`（直连或 `sftp --via tunnel`）。
 
 ```bash
 # Preferred when tunnel prerequisites are met (default alias):
@@ -465,7 +460,8 @@ rsync -avz -e 'jms ssh-pipe' ./project/ web-01@prod:/data/
 ```bash
 jms tunnel up [flags] <asset>[@<server>]
 jms tunnel status [target] [--account ALIAS] [--protocol PROTO] [--json]
-jms tunnel down [--all] [target] [--account ALIAS] [--protocol PROTO]
+jms tunnel down TARGET [--account ALIAS] [--protocol PROTO]
+jms tunnel down --all
 ```
 
 | 命令 | Flag | 默认值 | 含义 |
@@ -477,12 +473,12 @@ jms tunnel down [--all] [target] [--account ALIAS] [--protocol PROTO]
 | `up` | `--stdin-window SIZE` | `1MiB` | helper RPC stdin 字节信用窗口（`32KiB`..`64MiB`；接受 `KiB`/`MiB` 等二进制后缀） |
 | `up` | `--idle-timeout DURATION` | `30m` | 空闲该时长后退出 owner；`0` 表示永不；负值被拒绝 |
 | `up` | `--json` | off | 以 JSON 输出状态 |
-| `status` | `--account ALIAS` | — | 用于选择歧义 tunnel 的账号 alias |
-| `status` | `--protocol PROTO` | — | 用于选择歧义 tunnel 的协议 |
+| `status` | `--account ALIAS` | — | 用于选择歧义 tunnel 的账号 alias；需要目标 |
+| `status` | `--protocol PROTO` | — | 用于选择歧义 tunnel 的协议；需要目标 |
 | `status` | `--json` | off | 以 JSON 输出状态 |
 | `down` | `--all` | off | 停止当前用户拥有的全部 Go tunnel |
-| `down` | `--account ALIAS` | — | 用于选择歧义 tunnel 的账号 alias |
-| `down` | `--protocol PROTO` | — | 用于选择歧义 tunnel 的协议 |
+| `down` | `--account ALIAS` | — | 用于选择歧义 tunnel 的账号 alias；需要目标 |
+| `down` | `--protocol PROTO` | — | 用于选择歧义 tunnel 的协议；需要目标 |
 
 - `tunnel up` 为一个 SSH 资产建立或复用持久 tunnel。本地 owner 持有一条已认证的 KoKo SSH
   连接与一个 JumpServer API 会话；`--via tunnel` 命令通常借用该连接，而不是重新登录。owner
@@ -519,8 +515,9 @@ jms tunnel down [--all] [target] [--account ALIAS] [--protocol PROTO]
 - **状态与停止选择：** 不带目标的 `tunnel status` 列出所有活动 Go owner，没有时打印
   `No active tunnels.`；不带目标的 `tunnel status --json` 返回 JSON 数组。`tunnel down`
   需要目标或 `--all`（不能同时给），并中断所选 owner 的活跃操作而不重放。
-  `tunnel down --all` 只停止本运行时管理的 Go tunnel owner；绝不触碰 Python tunnel owner。若目标匹配
-  多个 owner，用 `--account`/`--protocol` 选择一个。构建不匹配的活动 owner 会报告为
+  `tunnel down --all` 只停止本运行时管理的 Go tunnel owner；绝不触碰 Python tunnel owner。无 target 的
+  `tunnel status` 与 `tunnel down --all` 不接受 `--account`/`--protocol`；这两个选择器需要目标，
+  在目标匹配多个 owner 时用于消除歧义（否则为用法错误 2）。构建不匹配的活动 owner 会报告为
   incompatible，绝不接管：请用同一本地线协议的构建（例如匹配构建）显式 `tunnel down`，或
   等待其 idle 超时。
 
@@ -563,10 +560,8 @@ owner 支持时，`telemetry` 增加每秒采样、约五秒的载荷速率窗�
 [tunnel_zh.md](tunnel_zh.md#81-实时负载与延时统计)。
 
 ```bash
-jms tunnel up web-01@prod --json
 jms tunnel up web-01@prod --serve-command /opt/jms/jms --sftp-server /usr/lib/openssh/sftp-server
 jms tunnel status web-01@prod --json
-jms tunnel down web-01@prod
 jms tunnel down --all
 jms exec --via tunnel web-01@prod 'uname -a'
 ```
@@ -577,8 +572,9 @@ jms exec --via tunnel web-01@prod 'uname -a'
 jms forward up -L [bind:]local_port:target_host:target_port TARGET
 jms forward up --foreground -L ... TARGET
 jms forward status [TARGET] [--account ALIAS] [--protocol PROTO] [--json]
-jms forward down [--local local_address:port] TARGET
-jms forward down --all [--account ALIAS] [--protocol PROTO]
+jms forward down --local ADDR:PORT TARGET
+jms forward down TARGET
+jms forward down --all
 ```
 
 `forward up` 向持久 tunnel owner 添加一个或多个本地 TCP 映射（没有 owner 时先启动）。省略
@@ -591,16 +587,16 @@ owner 绑定全部监听后返回；CLI 退出后监听继续保持。
 |---|---|---|---|
 | `up` | `-L, --local SPEC` | — | 可重复的 `[bind:]local_port:target_host:target_port` 映射；至少一个 |
 | `up` | `--foreground` | off | 该命令退出时移除这些映射并关闭其连接 |
-| `up` | `--max-connections N` | `64` | 每个映射接受的最大并发连接数（1–4096） |
+| `up` | `--max-connections N` | `64` | 每个映射接受的最大并发连接数（1–4096）；显式 `0` 被拒绝（退出 2） |
 | `up` | `--account ALIAS` | — | 用于目标查找的账号 alias |
 | `up` | `--protocol PROTO` | — | 资产协议覆盖；必须解析为 `ssh` |
-| `status` | `--account ALIAS` | — | 用于选择歧义 tunnel 的账号 alias |
-| `status` | `--protocol PROTO` | — | 用于选择歧义 tunnel 的协议 |
+| `status` | `--account ALIAS` | — | 用于选择歧义 tunnel 的账号 alias；需要目标 |
+| `status` | `--protocol PROTO` | — | 用于选择歧义 tunnel 的协议；需要目标 |
 | `status` | `--json` | off | 以 JSON 输出状态 |
 | `down` | `--local ADDR:PORT` | — | 要移除的实际本地 `address:port`；需要目标 |
-| `down` | `--all` | off | 移除所有兼容 owner 上的全部转发映射 |
-| `down` | `--account ALIAS` | — | 用于选择歧义 tunnel 的账号 alias |
-| `down` | `--protocol PROTO` | — | 用于选择歧义 tunnel 的协议 |
+| `down` | `--all` | off | 移除所有兼容 owner 上的全部转发映射，不停止 owner；存在任一不兼容 owner 时整体失败且不删除任何映射 |
+| `down` | `--account ALIAS` | — | 用于选择歧义 tunnel 的账号 alias；需要目标且不能与 `--all` 组合 |
+| `down` | `--protocol PROTO` | — | 用于选择歧义 tunnel 的协议；需要目标且不能与 `--all` 组合 |
 
 - **归属与生命周期：** 映射保存在 owner 内存中，不持久化到配置。移除映射会关闭其监听与
   活跃连接，但不停止 owner；最后一个映射移除后，owner 回到正常 idle 策略。`tunnel down`
@@ -621,16 +617,22 @@ owner 绑定全部监听后返回；CLI 退出后监听继续保持。
 - **不重连也不重放：** 被中断的转发连接不会自动重连或恢复。既有流会关闭，已发送的字节不会
   重放，客户端必须重新连接。新的本地连接会尝试新的 helper TCP 操作，且可能在开始前重建
   down 的资产链路。结果不明的映射请求绝不静默重放。
-- **状态与移除：** 不带目标的 `forward status` 显示所有兼容 owner 的映射。`--json` 输出
-  owner 对象数组 `{asset, server, account, protocol, pid, mappings}`；每个映射包含 `id`、
-  `bind`、`local_port`、`target_host`、`target_port`、`max_connections`、`active`，以及
-  可选的 `foreground`/`exposed`。当前 owner 还可在同一 list 快照中为每个映射附带可选
-  `telemetry`（`peak_active`、`accepted_total`、近期 `open` 和定向 `traffic`）。人类输出打印 owner 行与映射行，非 loopback 监听标记
-  `EXPOSED-on-non-loopback`；没有映射时打印 `No active port forwards.`。带目标的
-  `forward down` 移除该 owner 的全部映射；`--local` 按 `forward status` 在绑定归一化后报告
-  的**实际** `address:port` 移除单个映射（使用报告值，而不是原始 `-L` 写法）。
-  `forward down --all` 移除所有兼容 owner 上的全部映射。`--local` 不能与 `--all` 组合，
-  且 `--local` 需要目标。
+- **状态与移除：** `forward status --json` 输出 owner 对象数组 `{asset, server, account,
+  protocol, pid, mappings}`；每个映射包含 `id`、`bind`、`local_port`、`target_host`、
+  `target_port`、`max_connections`、`active`，以及可选的 `foreground`/`exposed`。当前 owner
+  还可在同一 list 快照中为每个映射附带可选 `telemetry`（`peak_active`、`accepted_total`、
+  近期 `open` 和定向 `traffic`）。不带目标的 `forward status` 列出所有兼容 owner 的映射
+  （没有映射的 owner 不显示），且不接受 `--account`/`--protocol`；带目标时这两个选择器用于
+  消除歧义。人类输出打印 owner 行与映射行，非 loopback 监听标记 `EXPOSED-on-non-loopback`；
+  没有映射时打印 `No active port forwards.`。
+  `forward down` 有三种模式：`--local ADDR:PORT TARGET` 按 `forward status` 在绑定归一化后
+  报告的**实际** `address:port` 移除单个映射（使用报告值，而不是原始 `-L` 写法）；
+  `TARGET` 移除该目标 owner 的全部映射；`--all` 移除所有兼容 owner 上的全部映射且不停止
+  owner。`--all` 不能与目标、`--local`、`--account` 或 `--protocol` 组合；
+  `--account`/`--protocol` 只有带目标时有效（用于消除歧义）。若存在任一不兼容 owner，
+  `forward down --all` 会整体失败且不删除任何映射，不会跳过不兼容者。被拒绝的组合是用法错误
+  （退出 2）。状态查询与移除只使用 owner-only 本地控制端点（Unix socket 或 Windows 命名
+  管道），绝不使用本地 TCP。
 - **安全告警：** 非 loopback bind 必须显式指定，并会报告为 exposed；非 loopback 监听可在
   本机之外访问。这是真实的未认证 TCP 数据端点：其他本地用户也能连接 loopback 监听，因此
   loopback 不是用户认证边界。目标可达性受资产网络与 helper 账号网络权限限制。helper 直接
@@ -641,11 +643,10 @@ owner 绑定全部监听后返回；CLI 退出后监听继续保持。
 
 ```bash
 jms forward up -L 8080:127.0.0.1:80 web-01@prod
-jms forward up -L 127.0.0.1:8443:db.internal:5432 -L 9000:127.0.0.1:9000 web-01@prod
 jms forward up --foreground -L 8080:127.0.0.1:80 web-01@prod
-jms forward status web-01@prod
 jms forward status --json
 jms forward down --local 127.0.0.1:8080 web-01@prod
+jms forward down web-01@prod
 jms forward down --all
 ```
 
@@ -686,7 +687,8 @@ jms stat [server] [--since TIME] [--until TIME] [--timezone TZ] [--json]
 
 对当前用户在半开窗口 `[since, until)` 内的审计记录取**一次**快照：资产会话来自
 `/api/v1/terminal/my-sessions/`（按 `date_start` 排序），平台登录来自
-`/api/v1/audits/my-login-logs/`（按 `datetime` 排序）。可选 `server` 参数可写作 `prod` 或
+`/api/v1/audits/my-login-logs/`（按 `datetime` 排序）；两个集合在窗口内都按时间与 `id`
+最旧在前排序。可选 `server` 参数可写作 `prod` 或
 `@prod`；省略时使用默认服务器。只读取已认证用户自己的记录。不打开资产会话，也不创建 SSH
 连接。认证与其他命令相同，可能提示 MFA。
 
@@ -713,12 +715,8 @@ jms stat [server] [--since TIME] [--until TIME] [--timezone TZ] [--json]
 - 退出码：`0` 成功；非法 flag/值（`--page-size`、`--max-pages`、`--timezone`、未知 flag、
   参数过多）在任何配置/网络访问前为 `2`；非法时间戳、反向/未来窗口（同样在配置/网络访问
   前）以及认证/API/分页不完整错误为 `1`。只有收集到完整快照时才会向 stdout 写入内容。
-- 测量说明：创建 tunnel 总会创建一条资产 shell 会话，而平台登录只在 `Login` 实际认证时
-  记录。因此暖 Web 缓存可能消除 owner 创建时的平台登录；测量 tunnel-only 行为前请先清理
-  缓存。未发生会话过期/恢复时，复用操作既不增加资产会话，也不增加平台登录。认证被拒后的
-  自动续期或 CLI 会话交接会向审计窗口增加一条平台登录，但不会重建 owner 或新增资产会话。
-  请使用围绕要测量操作的固定窗口（见
-  [TUNNEL_CHECKLIST.md](../testdata/acceptance/TUNNEL_CHECKLIST.md)）。
+- 审计记录语义与测量说明（资产会话与平台登录的差别、暖 Web 缓存、续期/交接）见
+  [tunnel 设计 §9](tunnel_zh.md#9-jms-stat-审计快照)。
 
 ```bash
 jms stat @prod --since 2026-12-27 --until 2026-12-28 --json
@@ -731,20 +729,18 @@ jms stat --timezone Asia/Shanghai --since '2026-12-27 10:00:00'
   资产机、Windows arm64 客户端与资产侧 Windows helper。交互登录需要真实终端（Unix TTY 或
   支持 VT 输出的 Windows 控制台）。真实 Windows 验收仍存在未完成/部分完成项，见
   [WINDOWS_CHECKLIST.md](../testdata/acceptance/WINDOWS_CHECKLIST.md)。
-- **KoKo 快速退出输出丢失：** 远端命令立即以非零状态退出时，KoKo 可能在转发前丢失
+- **KoKo 输出与传输限制：** 远端命令立即以非零状态退出时，KoKo 可能在转发前丢失
   stdout/stderr。退出码可靠。若输出重要，请在退出前加短暂延迟（约 0.3 秒）或重定向输出。
   **部分 KoKo 部署上的直连 SSH exec：** 远端 stdout/stderr 可能被合并、状态可能被报告为 0、
   远端命令可能在通道关闭或取消后继续存活；存在匹配 helper 时，`jms exec --via tunnel`
-  会保留流/状态并通过 helper 清理。
-- **WebSocket 输出：** WebSocket 终端把 stdout 与 stderr 合并为一条清理后的文本流，不是
-  SSH 独立通道的字节等价替代。
-- **rsync 下载：** `ssh-pipe` 下载大于约 4 KB 时可能挂起；只支持上传方向。下载请使用
-  `jms sftp`。
-- **跨服务器中继：** 引擎已用两个独立 SFTP 服务器测试，同资产中继也已真机通过；两个真实
-  JumpServer 管理资产之间的中继（直连或 `--via tunnel`）尚未真机验证。
-- **Tunnel/forward/stat 验收范围：** 部分场景在验收清单中仍为 NOT RUN 或 PARTIAL；本地假
-  服务测试仅为回归，不是验收证据。见 [tunnel_zh.md](tunnel_zh.md) 与
-  [../testdata/acceptance/](../testdata/acceptance/)。
+  会保留流/状态并通过 helper 清理。WebSocket 终端把 stdout 与 stderr 合并为一条清理后的文本
+  流，不是 SSH 独立通道的字节等价替代。`ssh-pipe` 下载大于约 4 KB 时可能挂起；只支持上传
+  方向。下载请使用 `jms sftp`。
+- **验收范围与跨服务器中继：** 部分 tunnel/forward/stat 场景在验收清单中仍为 NOT RUN 或
+  PARTIAL；本地假服务测试仅为回归，不是验收证据。Tunnel SFTP 上传、下载与同资产中继已通过
+  真机验证；引擎已用两个独立 SFTP 服务器测试，同资产中继也已真机通过。两个真实 JumpServer
+  管理资产之间的中继（直连或 `--via tunnel`）尚未真机验证。见 [tunnel_zh.md](tunnel_zh.md)
+  与 [../testdata/acceptance/](../testdata/acceptance/)。
 - **认证缓存保护：** 缓存的 Bearer 与 cookie 值使用随机每用户本地密钥加密，而非操作系统
   钥匙串。文件权限与加密只保护静态状态，不能抵御以同一用户运行的恶意进程。吊销服务器会话
   或清理本地缓存不会终止已经打开的连接。

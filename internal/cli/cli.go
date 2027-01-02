@@ -350,17 +350,6 @@ Target syntax:
   <asset>@<server>   the asset on a named server
   <asset>            the asset on the default server
 
-Commands:
-  config add|list|remove|set-default|migrate   manage server configurations
-  ls [server]                                  list available assets
-  exec [flags] <target> <command...>           run a command on an asset
-  login [flags] <target>                       open an interactive terminal
-  sftp [flags] <src> <dst>                     transfer files over SFTP
-  ssh-pipe ...                                 rsync/scp stdio bridge (rsync -e)
-  stat [server]                                snapshot this account's audits
-  tunnel up|status|down                        manage reused SSH tunnels
-  cache status|clear [server]                  inspect or clear cached login state
-
 Examples:
   jms config add prod
   jms ls @prod

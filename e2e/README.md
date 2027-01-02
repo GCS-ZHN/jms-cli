@@ -348,7 +348,7 @@ means a known credential appeared verbatim in CLI output.
   reported unsupported; cross-server relay is not covered.
 - **P1 ssh-pipe rsync upload:** local classic rsync (`/opt/homebrew/bin/rsync`
   or PATH) runs `-r -e "<jms> ssh-pipe --config <temp>"` to
-  `<asset>@live:<unique-remote-dir>/` via classic `-l <asset> <server> <cmd...>`
+  `<asset>@<server>:<unique-remote-dir>/` via classic `-l <asset> <server> <cmd...>`
   form. Requires rsync exit 0; rsync stdout must have no CLI logs
   (`level=INFO`/`msg=`), stderr no CLI `Error:`; files are verified by `jms sftp`
   downloads; only the exact generated dir is removed. Skips as BLOCKED if rsync

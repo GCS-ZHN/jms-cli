@@ -36,6 +36,18 @@ type sshPipeRequest struct {
 	hasLogLevel bool
 }
 
+// sshPipeUsageTemplate is Cobra's default usage template without the inherited
+// "Global Flags" section. ssh-pipe parses its own options (DisableFlagParsing):
+// after the subcommand -l is rsync's asset flag, not the root log-level
+// shorthand, so advertising the inherited flag here would contradict the Long
+// help. The jms options are documented explicitly in Long instead.
+const sshPipeUsageTemplate = `Usage:{{if .Runnable}}
+  {{.UseLine}}{{end}}{{if .HasAvailableLocalFlags}}
+
+Flags:
+{{.LocalFlags.FlagUsages | trimTrailingWhitespaces}}{{end}}
+`
+
 // newSSHPipeCommand builds `jms ssh-pipe`.
 //
 // Flag parsing is deliberately manual (DisableFlagParsing): rsync/scp pass the
@@ -109,6 +121,7 @@ transport; use "jms sftp" or --via tunnel for file transfers instead.`,
 			return runSSHPipe(cmd.Context(), deps, req)
 		},
 	}
+	cmd.SetUsageTemplate(sshPipeUsageTemplate)
 	return cmd
 }
 

@@ -176,8 +176,8 @@ commit、PR 与发布说明均使用英文。
 - **Windows：** 已发布 amd64 客户端；不支持 Windows 资产机、Windows arm64 与
   资产侧 Windows helper。Windows 真机验收仍有未完成/部分通过项，见
   [WINDOWS_CHECKLIST.md](testdata/acceptance/WINDOWS_CHECKLIST.md)。不要把
-  Windows rsync（含 cwRsync/Cygwin）用作 `ssh-pipe -e`；请使用 `jms sftp` 或
-  `--via tunnel`。重定向的交互 stdin/stdout 会被拒绝。
+  Windows rsync（含 cwRsync/Cygwin）用作 `ssh-pipe -e`（即使加 `--via tunnel`）；
+  请使用 `jms sftp`（直连或 `sftp --via tunnel`）。重定向的交互 stdin/stdout 会被拒绝。
 - **rsync 下载：** 受 KoKo 通道半关闭行为影响，`jms ssh-pipe` 下载大于约 4 KB
   的文件可能挂起。只支持上传方向；下载请用 `jms sftp`。
 - **快速退出输出（KoKo）：** 立即以非零状态退出的命令可能丢失 stdout/stderr；
