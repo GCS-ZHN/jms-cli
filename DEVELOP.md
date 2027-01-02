@@ -375,14 +375,29 @@ fake runs as acceptance.
   one Windows amd64 zip and `checksums.txt`; no PyPI/Homebrew/Scoop/WinGet/npm. Published tags are never
   moved/reused; fixes get a new patch release. **Never tag, push or publish without explicit maintainer
   authorization.** Python `v0.1.0`/`v0.2.0` are historical.
+- **Installers.** `scripts/install.sh` (Linux/macOS) and `scripts/install.ps1` (Windows amd64,
+  PowerShell 5.1+) install the latest GitHub Release after verifying it against `checksums.txt`.
+  Neither edits `PATH` or shell configuration; both print what to add when the install directory is
+  missing from `PATH`. The Unix script creates a `jumpserver` symlink, while the Windows script
+  installs `jms.exe` and a `jumpserver.exe` copy into `%ProgramFiles%\jms` when elevated or
+  `%LOCALAPPDATA%\Programs\jms` otherwise. CI runs `install.sh` for real on Ubuntu and macOS both as
+  a non-root user (`~/.local/bin`) and via `sudo` (`/usr/local/bin`), and runs `install.ps1` on
+  Windows under Windows PowerShell 5.1 and PowerShell 7 against the latest published Release; each
+  test executes the installed `jms`/`jumpserver` (`--version`/`--help`) and checks the alias. After
+  a stable tag is published, `release.yml` repeats both installer tests (`install.sh` on
+  `ubuntu-latest`/`macos-15-intel` as non-root and root, `install.ps1` on `windows-latest`) and
+  requires the installed version to match the tag; prerelease tags skip those jobs because
+  `/releases/latest` only serves stable releases. Keep installer behavior and README install
+  instructions in sync.
 - **CI.** `.github/workflows/ci.yml` runs on `main` pushes, pull requests and `workflow_dispatch`
   (`contents: read`, per-ref cancel-in-progress). `test` matrix: `ubuntu-latest` + `macos-15-intel`
   (Intel avoids arm64 runner shortages; releases still build both), 20-minute timeout: `gofmt`, `go mod
   tidy` + `git diff --exit-code -- go.mod go.sum`, `go vet`, `CI=1 go test -race ./...`, build,
-  `--version`/`--help` smoke. `windows-latest` (20 min, `CGO_ENABLED=0`, `CI=1`): vet, `go test ./...`,
-  build `bin/jms.exe`, smoke. No server credentials, real config or keyring access; keyring tests skip
-  first and `e2e` is inert. Real JumpServer/PTY/rsync/tunnel/forward/Windows-device acceptance stays
-  manual.
+  `--version`/`--help` smoke, and the real `install.sh` tests (non-root and root) described above.
+  `windows-latest` (20 min, `CGO_ENABLED=0`, `CI=1`): vet, `go test ./...`, build `bin/jms.exe`,
+  smoke, and the real PowerShell installer test described above. No server credentials, real config
+  or keyring access; keyring tests skip first and `e2e` is inert. Real
+  JumpServer/PTY/rsync/tunnel/forward/Windows-device acceptance stays manual.
 - **GoReleaser.** `.goreleaser.yaml` v2: `CGO_ENABLED=0`, `-trimpath`, main `./cmd/jms`, binary `jms`;
   linux/darwin/windows × amd64/arm64 ignoring `windows/arm64`; ldflags `-s -w -X
   github.com/GCS-ZHN/jms-cli.Version={{ .Version }}`; archives `tar.gz` (zip override for Windows), name

@@ -18,8 +18,8 @@ Tunnel 功能会在工作站按目标启动本地 owner 进程，并在资产侧
 - **已发布平台：** Linux 与 macOS（amd64/arm64）以及 Windows amd64 客户端
   （zip）。不支持 Windows 资产机、Windows arm64 与资产侧 Windows helper。
   交互登录需要真实终端（Unix TTY 或支持 VT 输出的 Windows 控制台）。
-- `jms-cli` 是项目名；`jms` 是二进制名、配置名与 Go 包名。curl 安装脚本还会
-  提供指向 `jms` 的 `jumpserver` 软链。
+- `jms-cli` 是项目名；`jms` 是二进制名、配置名与 Go 包名。安装脚本还会提供
+  `jumpserver` 别名（Windows 为 `jumpserver.exe`）。
 - **当前发布版本：Go v1.2.3** —— tunnel/forward 缺陷修复版本。健康的 tunnel
   链路成为纯数据面：`--via tunnel` 操作与新的 `forward` TCP 连接直接复用既有
   链路，不再逐操作或逐连接做资产 revalidation、访问 JumpServer API 或创建新的
@@ -63,17 +63,25 @@ curl -fsSL https://raw.githubusercontent.com/GCS-ZHN/jms-cli/main/scripts/instal
 非 root 安装到 `~/.local/bin`，不使用 `sudo`。安装脚本从不修改 shell 配置；
 如果安装目录不在 `PATH` 中，会打印需要添加的 `PATH` 行。
 
-### Windows（amd64）
+### PowerShell 安装脚本（Windows）
 
-从 [GitHub Releases](https://github.com/GCS-ZHN/jms-cli/releases) 下载
-`jms-cli_<version>_windows_amd64.zip`，用 `checksums.txt` 校验，解压
-`jms.exe` 并加入 `PATH`。Windows 构建只是客户端：匹配的 `jms serve` helper
-必须运行在 Linux 或 macOS 资产上。
+在 Windows amd64 上安装最新 GitHub Release。脚本会用发布中的 `checksums.txt`
+校验归档，安装 `jms.exe`，并将其复制为 `jumpserver.exe` 作为别名。在
+Windows PowerShell 5.1+ 或 PowerShell 7+ 中运行：
+
+```powershell
+irm https://raw.githubusercontent.com/GCS-ZHN/jms-cli/main/scripts/install.ps1 | iex
+```
+
+以管理员身份运行 PowerShell 时安装到 `%ProgramFiles%\jms`；否则无需提权，
+安装到 `%LOCALAPPDATA%\Programs\jms`。安装脚本不修改 `PATH`：如果安装目录不在
+`PATH` 中，脚本会打印需要执行的添加命令。Windows 构建只是客户端：匹配的
+`jms serve` helper 必须运行在 Linux 或 macOS 资产上。
 
 ### GitHub Releases
 
 从 [GitHub Releases](https://github.com/GCS-ZHN/jms-cli/releases) 下载
-`jms-cli_<version>_<os>_<arch>.tar.gz`（Windows 为 zip）与 `checksums.txt`：
+`jms-cli_<version>_<os>_<arch>.tar.gz` 与 `checksums.txt`：
 
 ```bash
 shasum -a 256 -c checksums.txt --ignore-missing

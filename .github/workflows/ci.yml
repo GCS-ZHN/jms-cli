@@ -70,6 +70,42 @@ jobs:
           ./bin/jms --version
           ./bin/jms --help >/dev/null
 
+      # Real installer smoke test against the latest published GitHub Release:
+      # install.sh must download, verify, install and expose a working jms and
+      # jumpserver for both the non-root (~/.local/bin) and root (/usr/local/bin)
+      # install paths.
+      - name: Install and smoke test jms via install.sh (non-root)
+        run: |
+          set -euo pipefail
+          sh scripts/install.sh
+          bin="$HOME/.local/bin"
+          test -x "$bin/jms"
+          test -L "$bin/jumpserver"
+          test "$(readlink "$bin/jumpserver")" = jms
+          version=$("$bin/jms" --version)
+          alias_version=$("$bin/jumpserver" --version)
+          printf '%s\n' "$version"
+          test "$version" = "$alias_version"
+          printf '%s\n' "$version" | grep -Eq '^jms version [0-9]+\.[0-9]+\.[0-9]+'
+          "$bin/jms" --help >/dev/null
+          "$bin/jumpserver" --help >/dev/null
+
+      - name: Install and smoke test jms via install.sh (root)
+        run: |
+          set -euo pipefail
+          sudo sh scripts/install.sh
+          bin=/usr/local/bin
+          test -x "$bin/jms"
+          test -L "$bin/jumpserver"
+          test "$(readlink "$bin/jumpserver")" = jms
+          version=$("$bin/jms" --version)
+          alias_version=$("$bin/jumpserver" --version)
+          printf '%s\n' "$version"
+          test "$version" = "$alias_version"
+          printf '%s\n' "$version" | grep -Eq '^jms version [0-9]+\.[0-9]+\.[0-9]+'
+          "$bin/jms" --help >/dev/null
+          "$bin/jumpserver" --help >/dev/null
+
   windows:
     name: windows build and unit tests
     runs-on: windows-latest
@@ -100,6 +136,42 @@ jobs:
 
       - name: Build
         run: go build -o bin/jms.exe ./cmd/jms
+
+      # Real installer smoke test against the latest published GitHub Release.
+      # Both supported PowerShell hosts must download, verify, install and run
+      # jms.exe and jumpserver.exe.
+      - name: Install and smoke test jms via install.ps1
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($shell in @('powershell', 'pwsh')) {
+            Write-Host "Running scripts/install.ps1 with $shell"
+            & $shell -NoProfile -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\scripts\install.ps1"
+            if ($LASTEXITCODE -ne 0) { throw "install.ps1 exited with $LASTEXITCODE under $shell" }
+          }
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+          if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            $binDir = Join-Path $env:ProgramFiles 'jms'
+          } else {
+            $binDir = Join-Path $env:LOCALAPPDATA 'Programs\jms'
+          }
+          $jms = Join-Path $binDir 'jms.exe'
+          $alias = Join-Path $binDir 'jumpserver.exe'
+          foreach ($exe in @($jms, $alias)) {
+            if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "installer did not create $exe" }
+            $version = (& $exe --version).Trim()
+            if ($LASTEXITCODE -ne 0) { throw "$exe --version exited with $LASTEXITCODE" }
+            if ($version -notmatch '^jms version [0-9]+\.[0-9]+\.[0-9]+') { throw "unexpected version from ${exe}: $version" }
+            & $exe --help | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "$exe --help exited with $LASTEXITCODE" }
+            Write-Host "Ran ${exe}: $version"
+          }
+          $jmsHash = (Get-FileHash -LiteralPath $jms -Algorithm SHA256).Hash
+          $aliasHash = (Get-FileHash -LiteralPath $alias -Algorithm SHA256).Hash
+          if ($jmsHash -ne $aliasHash) {
+            throw 'jumpserver.exe is not a copy of jms.exe'
+          }
 
       - name: Smoke test version and help
         run: |

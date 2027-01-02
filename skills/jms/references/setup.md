@@ -11,7 +11,9 @@ create users, grant permissions, or manage assets on the JumpServer side.
   asset-side Windows helper are not supported). Real Windows acceptance still
   has open items in `testdata/acceptance/WINDOWS_CHECKLIST.md`.
 - Windows amd64 is distributed as a GitHub Releases zip archive
-  (`jms-cli_<version>_windows_amd64.zip`).
+  (`jms-cli_<version>_windows_amd64.zip`); `scripts/install.ps1` installs the
+  latest release from PowerShell into `%ProgramFiles%\jms` (elevated) or
+  `%LOCALAPPDATA%\Programs\jms`, creating `jms.exe` and a `jumpserver.exe` copy.
 - `jms login` and the interactive `config add` / MFA prompts require a real
   local terminal (Unix TTY or Windows console; redirected interactive
   stdin/stdout is rejected on Windows).
