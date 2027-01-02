@@ -3,6 +3,7 @@ package runtime
 import (
 	"fmt"
 	"io"
+	"time"
 )
 
 // handleForward serves one port-forward management request after hello. The
@@ -28,7 +29,8 @@ func (d *daemon) handleForward(sc *serverConn) {
 	}
 	switch req.Action {
 	case forwardActionList:
-		if err := sc.writeJSON(frameForwardOK, forwardResponse{Mappings: d.forwards.list()}); err != nil {
+		mappings, telemetry := d.forwards.listWithTelemetry(time.Now())
+		if err := sc.writeJSON(frameForwardOK, forwardResponse{Mappings: mappings, Telemetry: telemetry}); err != nil {
 			return
 		}
 	case forwardActionAdd:

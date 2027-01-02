@@ -288,6 +288,9 @@ type Status struct {
 	// ForwardCount counts successful add requests (one per CLI `forward up`)
 	// for this owner's lifetime.
 	ForwardCount uint64 `json:"forward_count,omitempty"`
+	// Telemetry is a bounded, optional real-time view of load, traffic and
+	// latency. It is absent for owners predating these measurements.
+	Telemetry *Telemetry `json:"telemetry,omitempty"`
 }
 
 // ExitStatus is the terminal status of an operation that exited on its own.

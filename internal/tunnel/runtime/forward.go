@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 const (
@@ -67,7 +68,8 @@ type forwardRequest struct {
 }
 
 type forwardResponse struct {
-	Mappings []ForwardMapping `json:"mappings"`
+	Mappings  []ForwardMapping          `json:"mappings"`
+	Telemetry []ForwardMappingTelemetry `json:"mapping_telemetry,omitempty"`
 }
 
 // NormalizeForwardSpec validates a mapping and fills the default bind address
@@ -144,6 +146,15 @@ type forwardMapping struct {
 	cancel     context.CancelFunc
 	tokens     chan struct{}
 	active     atomic.Int64
+
+	// statsMu guards values recorded only at connection admission, successful
+	// setup and status snapshots. The byte relay updates only atomic counters
+	// through its trafficFlow and never takes this lock.
+	statsMu  sync.Mutex
+	peak     int
+	accepted uint64
+	open     latencyWindow
+	traffic  trafficMeter
 
 	mu     sync.Mutex
 	closed bool
@@ -232,6 +243,7 @@ func (m *forwardManager) add(specs []ForwardSpec, foreground bool, owner *server
 			foreground: foreground, owner: owner, ctx: ctx, cancel: cancel,
 			tokens: make(chan struct{}, spec.MaxConnections), conns: make(map[*net.TCPConn]struct{}),
 		}
+		fm.traffic.sample(time.Now())
 		created = append(created, fm)
 		result = append(result, fm)
 	}
@@ -323,6 +335,49 @@ func (m *forwardManager) list() []ForwardMapping {
 	return snapshots(mappings)
 }
 
+func (m *forwardManager) listWithTelemetry(now time.Time) ([]ForwardMapping, []ForwardMappingTelemetry) {
+	m.mu.Lock()
+	mappings := make([]*forwardMapping, 0, len(m.mappings))
+	for _, fm := range m.mappings {
+		mappings = append(mappings, fm)
+	}
+	m.mu.Unlock()
+	out := snapshots(mappings)
+	stats := make([]ForwardMappingTelemetry, 0, len(mappings))
+	for _, fm := range mappings {
+		stats = append(stats, ForwardMappingTelemetry{ID: fm.id, Telemetry: fm.telemetry(now)})
+	}
+	sort.Slice(stats, func(i, j int) bool { return forwardIDLess(stats[i].ID, stats[j].ID) })
+	return out, stats
+}
+
+// sampleTelemetry reads each mapping's flow atomics on the owner's sampler
+// goroutine. It does not hold the manager lock while taking flow snapshots.
+func (m *forwardManager) sampleTelemetry(now time.Time) {
+	m.mu.Lock()
+	mappings := make([]*forwardMapping, 0, len(m.mappings))
+	for _, fm := range m.mappings {
+		mappings = append(mappings, fm)
+	}
+	m.mu.Unlock()
+	for _, fm := range mappings {
+		fm.traffic.sample(now)
+	}
+}
+
+func (fm *forwardMapping) telemetry(now time.Time) *ForwardTelemetry {
+	fm.statsMu.Lock()
+	peak, accepted := fm.peak, fm.accepted
+	open := fm.open.summary(now)
+	fm.statsMu.Unlock()
+	return &ForwardTelemetry{
+		PeakActive: peak,
+		Accepted:   accepted,
+		Open:       open,
+		Traffic:    fm.traffic.snapshot(now),
+	}
+}
+
 func snapshots(mappings []*forwardMapping) []ForwardMapping {
 	out := make([]ForwardMapping, 0, len(mappings))
 	for _, fm := range mappings {
@@ -360,6 +415,7 @@ func (m *forwardManager) startAccepting(mappings []*forwardMapping) {
 					<-fm.tokens
 					return
 				}
+				acceptedAt := time.Now()
 				if !fm.register(conn) {
 					<-fm.tokens
 					_ = conn.Close()
@@ -369,7 +425,7 @@ func (m *forwardManager) startAccepting(mappings []*forwardMapping) {
 				go func() {
 					defer m.connWG.Done()
 					defer fm.release(conn)
-					m.d.serveForwardConn(fm, conn)
+					m.d.serveForwardConn(fm, conn, acceptedAt)
 				}()
 			}
 		}(fm)
@@ -378,12 +434,20 @@ func (m *forwardManager) startAccepting(mappings []*forwardMapping) {
 
 func (fm *forwardMapping) register(conn *net.TCPConn) bool {
 	fm.mu.Lock()
-	defer fm.mu.Unlock()
 	if fm.closed || fm.ctx.Err() != nil {
+		fm.mu.Unlock()
 		return false
 	}
 	fm.conns[conn] = struct{}{}
-	fm.active.Add(1)
+	current := int(fm.active.Add(1))
+	fm.mu.Unlock()
+
+	fm.statsMu.Lock()
+	fm.accepted++
+	if current > fm.peak {
+		fm.peak = current
+	}
+	fm.statsMu.Unlock()
 	return true
 }
 
@@ -444,7 +508,7 @@ func (m *forwardManager) wait() {
 	m.connWG.Wait()
 }
 
-func (d *daemon) serveForwardConn(fm *forwardMapping, conn *net.TCPConn) {
+func (d *daemon) serveForwardConn(fm *forwardMapping, conn *net.TCPConn, acceptedAt time.Time) {
 	opener, ok := d.opener.(ForwardOpener)
 	if !ok {
 		return
@@ -469,15 +533,34 @@ func (d *daemon) serveForwardConn(fm *forwardMapping, conn *net.TCPConn) {
 	if ctx.Err() != nil {
 		return
 	}
+	if d.telemetry != nil {
+		now := time.Now()
+		d.telemetry.recordOpen(now, now.Sub(acceptedAt))
+		fm.statsMu.Lock()
+		fm.open.record(now, now.Sub(acceptedAt))
+		fm.statsMu.Unlock()
+	}
 	d.opStarted(OpForward)
 	defer d.opFinished(OpForward)
-	bridgeForward(ctx, conn, stream)
+	var flow *trafficFlow
+	if d.telemetry != nil {
+		flow = &trafficFlow{}
+		d.telemetry.traffic.register(flow)
+		fm.traffic.register(flow)
+		defer d.telemetry.traffic.unregister(flow)
+		defer fm.traffic.unregister(flow)
+	}
+	bridgeForwardTraffic(ctx, conn, stream, flow)
 }
 
 // bridgeForward copies both directions independently. A clean EOF only
 // half-closes the opposite writer; it does not end the other direction. Any
 // I/O error, cancellation or final completion closes both ends.
 func bridgeForward(ctx context.Context, local *net.TCPConn, remote ForwardStream) {
+	bridgeForwardTraffic(ctx, local, remote, nil)
+}
+
+func bridgeForwardTraffic(ctx context.Context, local *net.TCPConn, remote ForwardStream, flow *trafficFlow) {
 	var closeOnce sync.Once
 	abort := func() {
 		closeOnce.Do(func() {
@@ -500,14 +583,22 @@ func bridgeForward(ctx context.Context, local *net.TCPConn, remote ForwardStream
 
 	errc := make(chan error, 2)
 	go func() {
-		_, err := io.Copy(remote, local)
+		var dst io.Writer = remote
+		if flow != nil {
+			dst = &trafficWriter{w: remote, flow: flow, out: true}
+		}
+		_, err := io.Copy(dst, local)
 		if err == nil {
 			err = remote.CloseWrite()
 		}
 		errc <- err
 	}()
 	go func() {
-		_, err := io.Copy(local, remote)
+		var dst io.Writer = local
+		if flow != nil {
+			dst = &trafficWriter{w: local, flow: flow}
+		}
+		_, err := io.Copy(dst, remote)
 		if err == nil {
 			err = local.CloseWrite()
 		}
@@ -518,4 +609,23 @@ func bridgeForward(ctx context.Context, local *net.TCPConn, remote ForwardStream
 			abort()
 		}
 	}
+}
+
+// trafficWriter counts only bytes accepted by the destination. It adds no
+// buffer and no per-write lock; the owner samples the flow's atomics once per
+// second on a separate goroutine.
+type trafficWriter struct {
+	w    io.Writer
+	flow *trafficFlow
+	out  bool
+}
+
+func (w *trafficWriter) Write(p []byte) (int, error) {
+	n, err := w.w.Write(p)
+	if w.out {
+		w.flow.addOut(n)
+	} else {
+		w.flow.addIn(n)
+	}
+	return n, err
 }

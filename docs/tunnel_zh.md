@@ -281,6 +281,34 @@ owner）；写请求校验精确构建与目标 key，关闭附着会释放其�
   不续期、不打开资产会话、不重置 idle。同一本地线协议、不同构建的 owner 以 `compatible: false` 显示以便停止；
   不同本地线协议无法查询。
 
+### 8.1 实时负载与延时统计
+
+`telemetry` 是 owner 在内存中维护的可选快照，本地控制协议仍为 2、helper RPC 仍为 3。旧 owner 缺少该字段，
+CLI 显示不可用而不是把它当作零延时/零流量。`status` 只读内存：不登录、不续期、不发送探测、不重置 idle，
+也不改变峰值或累计计数。
+
+- `load.active_by_kind`/`peak_by_kind` 与 `peak_active` 表示当前与生命周期峰值。owner 的 `forward` 操作在
+  远端流就绪后计入；映射自身的 `active`/`peak_active` 统计本地已接纳的 TCP 连接，包含仍在建立或最终失败的
+  连接。
+- `traffic.out` 是本地到资产、`traffic.in` 是资产到本地；只计已成功交给下一端的用户载荷，不含
+  RPC/SSH/TCP 帧、重传、控制消息和 helper 探测。每个 owner 唯一的采样循环每秒读取一次连接内原子字节计数，
+  最多保留 6 个采样点（约 5 秒）。`rate_window_seconds` 是实际覆盖区间，`sample_age_seconds` 是快照年龄；
+  启动后的最初几秒窗口较短。累计字节不因查询或流量归零而清空，owner 重启归零。
+- `latency.open` 记录成功完成的 tunnel 操作与 forward 连接建立，从 owner 接纳到远端就绪；包含等待链路重建、
+  权限校验、helper/远端启动和目标 TCP 连接，不含 CLI 本地握手、应用建立与首字节时间。`link_setup` 只记录
+  实际建立或重建链路的尝试，不重复统计等待同一共享 attempt 的调用者。两者都只保留最近 60 秒、最多 128 个
+  成功样本；失败与取消不产生延时样本。分位数采用最邻近秩并附带样本数；窗口内无样本即字段缺席。
+- `probe` 在链路已 Up 时每 10 秒最多发一个在途 PING，超时 3 秒。它复用现有 RPC `ping`，经已建立的
+  SSH/direct-tcpip 路径新开短 helper 连接，因此包含建通道时间，既不是纯网络 RTT，也不是转发目标的应用响应
+  时间。探测不创建 token、不登录、不调用 JumpServer API 或 `ensureLink`，不改变 state、认证、idle、日志或
+  重连行为；失败只更新自己的失败状态、连续失败次数与上次成功年龄。旧 owner 或首次探测前字段缺席。
+- helper 在鉴权 HELLO 之后单独接纳 `ping`，在 `--max-connections` 业务连接限额之外预留一个名额，并最多允许
+  一个并发 probe。因此业务满载不会占用探测名额，探测排队或失败也绝不改写 tunnel 状态。
+
+`forward status` 在同一 list 快照中为每个映射附带可选 `telemetry`：`peak_active`、`accepted_total`、近期
+`open` 与该映射的 `traffic`。`forward up` 输出及映射身份/配置字段不变。`rate_window_seconds` 小于 5 表示
+owner 或映射刚创建、窗口尚在填充；速率是近期平均值，不是瞬时值。
+
 ## 9. `jms stat` 审计快照
 
 `jms stat [server]` 只读当前已认证用户自己的记录：资产会话来自 `/api/v1/terminal/my-sessions/`

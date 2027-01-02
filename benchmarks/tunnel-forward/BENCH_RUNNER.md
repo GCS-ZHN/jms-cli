@@ -186,3 +186,38 @@ Authoritative result directories and analysis: `core` + `core-attempt3` (two cor
 `results/retest-20270101/` and are not distributed with commits or releases; the committed reports and scripts are redacted. 4-stream parallel
 ran only 1 round (`--parallel-rounds 1`), deviating from the AGENTS.md requirement of at least 3 rounds; the report treats it only as a reference
 and records this limitation explicitly.
+
+## Live-telemetry overhead gate - measured 2027-01-02
+
+Live telemetry adds one per-connection atomic byte increment per payload write
+and a helper PING every 10 seconds. The real comparison is recorded in
+[REPORT-telemetry-20270102.md](REPORT-telemetry-20270102.md): raw, direct and
+jms paths on a clean pre-change build and the candidate worktree build showed no reproducible
+performance regression, including two candidate load runs with both status
+commands polled about once per second (403 successful paired queries). The
+official KoKo reference path was NOT RUN because its direct-login
+authentication was rejected with the configured credentials; CPU profiling and
+live 64-slot probe-slot saturation were also NOT RUN. That report is therefore
+a partial pass of the full gate, not evidence for the unmeasured paths.
+
+To repeat or extend the comparison:
+
+1. Build clean pre-change and post-change revisions, each with its matching
+   helper. Use the same target and time window, at least three rounds with
+   rotated order. Older reports do not replace the new baseline.
+2. Keep default sampling and the default 10-second probe enabled. Use
+   `--phases connect,latency` for new-connection first-byte latency and steady
+   echo, and `--phases iperf,parallel,load,sshping` for throughput, parallel
+   streams, loaded probing and sshping. Write raw output to fresh local
+   directories under the ignored `results/` tree.
+3. Also run the candidate while periodically querying `tunnel status --json`
+   and `forward status --json` during traffic (local queries; discard output).
+   Record query exit codes and frequency and keep this group separate so query
+   CPU cost is not attributed to the data path. Record owner/helper versions,
+   whether sampling and probes are enabled, commands, placeholder environment
+   names, p50/p95/max, errors and NOT RUN items.
+4. Add a redacted Markdown report here and record the actual results in
+   `TUNNEL_CHECKLIST.md` TUN-19 and `FORWARD_CHECKLIST.md` FWD-12. If a
+   repeatable regression appears, tune sampling/probe frequency or counting and
+   measure again; if it still fails, remove the degrading metric rather than
+   keeping it for real-time display.

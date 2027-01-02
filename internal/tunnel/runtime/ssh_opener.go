@@ -563,6 +563,57 @@ func (o *sshOpener) OpenForward(ctx context.Context, host string, port int) (For
 	return session, nil
 }
 
+// Probe performs one authenticated helper PING over a fresh direct-tcpip
+// channel on the already established link. It never calls Ensure, creates a
+// JumpServer token or changes link state. The helper reserves one PING slot
+// outside its data-operation limit, so probing does not displace forwarding
+// connections when the helper is otherwise full.
+func (o *sshOpener) Probe(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	o.mu.Lock()
+	if o.closed {
+		o.mu.Unlock()
+		return fmt.Errorf("%w: asset link is closed", ErrHelper)
+	}
+	link := o.link
+	o.mu.Unlock()
+	if link == nil || link.closed.Load() {
+		return fmt.Errorf("%w: asset link is down", ErrHelper)
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, channelDialTimeout)
+	defer cancel()
+	raw, err := link.conn.Client.DialContext(dialCtx, "tcp", link.addr)
+	if err != nil {
+		if link.closed.Load() {
+			return fmt.Errorf("%w: asset link is down", ErrHelper)
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		return fmt.Errorf("%w: open helper channel for probe: %v", ErrHelper, err)
+	}
+	client, err := rpc.NewClient(raw, rpc.ClientConfig{
+		Token:            link.token,
+		Protocol:         o.helper.Protocol,
+		Build:            o.helper.BuildInfo,
+		HandshakeTimeout: rpcHandshakeTimeout,
+		CancelGrace:      rpcCancelGrace,
+	})
+	if err != nil {
+		_ = raw.Close()
+		return fmt.Errorf("%w: helper RPC handshake for probe: %v", ErrHelper, err)
+	}
+	if err := client.Ping(ctx); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		return normalizeRPCError(err)
+	}
+	return nil
+}
+
 // hasTokenPromptSuffix reports whether a line ends with the token prompt
 // after a possible shell-prompt prefix. The prompt itself is only a few
 // characters; a garbage line that happens to end with the marker is still

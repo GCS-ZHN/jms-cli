@@ -1,8 +1,12 @@
 package cli
 
 import (
+	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/GCS-ZHN/jms-cli/internal/tunnel/runtime"
 )
 
 func TestParseForwardSpecs(t *testing.T) {
@@ -61,6 +65,79 @@ func TestSplitForwardMappingPreservesBracketedIPv6(t *testing.T) {
 	want := []string{"::1", "8080", "2001:db8::1", "443"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("tokens = %q, want %q", got, want)
+	}
+}
+
+func TestForwardStatusPrintsMappingTelemetryWithoutChangingIdentityFields(t *testing.T) {
+	view := forwardOwnerView{
+		Asset: "web", Server: "prod", Account: "@USER", Protocol: "ssh", PID: 42,
+		Mappings: []forwardMappingView{{
+			ForwardMapping: runtime.ForwardMapping{
+				ID: "f1", Bind: "127.0.0.1", LocalPort: 8080, TargetHost: "127.0.0.1",
+				TargetPort: 80, MaxConnections: 64, Active: 1,
+			},
+			Telemetry: &runtime.ForwardTelemetry{
+				PeakActive: 3, Accepted: 5,
+				Open: &runtime.LatencySummary{LastMS: 4, P50MS: 4, P95MS: 6, MaxMS: 8, Samples: 3},
+				Traffic: runtime.TrafficStats{
+					OutBytesPerSecond: 100, InBytesPerSecond: 50,
+					OutBytesTotal: 1000, InBytesTotal: 500,
+					RateWindowSeconds: 5, SampleAgeSeconds: 0.2,
+				},
+			},
+		}},
+	}
+	var human strings.Builder
+	if err := printForwardOwner(&human, view, true); err != nil {
+		t.Fatal(err)
+	}
+	out := human.String()
+	for _, want := range []string{
+		"active=1 max=64",
+		"load: peak_active=3 accepted_total=5",
+		"latency: open p50=4.00ms p95=6.00ms",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("forward telemetry output missing %q:\n%s", want, out)
+		}
+	}
+
+	encoded, err := json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Mappings []map[string]json.RawMessage `json:"mappings"`
+	}
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.Mappings) != 1 {
+		t.Fatalf("JSON mappings = %s", encoded)
+	}
+	for _, field := range []string{"id", "active", "max_connections", "telemetry"} {
+		if _, ok := decoded.Mappings[0][field]; !ok {
+			t.Fatalf("JSON mapping missing %q: %s", field, encoded)
+		}
+	}
+
+	legacy := forwardOwnerView{
+		Asset: "web", Server: "prod", Account: "@USER", Protocol: "ssh", PID: 42,
+		Mappings: []forwardMappingView{{ForwardMapping: view.Mappings[0].ForwardMapping}},
+	}
+	human.Reset()
+	if err := printForwardOwner(&human, legacy, true); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(human.String(), "telemetry: unavailable (owner does not report load/latency)") {
+		t.Fatalf("legacy mapping telemetry not marked unavailable:\n%s", human.String())
+	}
+	human.Reset()
+	if err := printForwardOwner(&human, legacy, false); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(human.String(), "telemetry:") {
+		t.Fatalf("forward up output gained a telemetry line:\n%s", human.String())
 	}
 }
 

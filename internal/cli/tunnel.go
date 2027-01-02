@@ -403,7 +403,14 @@ func newTunnelStatusCommand(deps Deps, rootOpts *rootOptions) *cobra.Command {
 
 This local query does not log in to JumpServer, create an asset session or
 reset any tunnel's idle timer. Reported helper PIDs and ports belong to the
-asset namespace/loopback; the port is not a local listener.`,
+asset namespace/loopback; the port is not a local listener.
+
+Load and latency come from owner memory: payload rates use a 5-second window
+sampled every second, and recent latency covers at most 60 seconds. Open
+latency includes any link rebuild and target setup. The helper probe runs every
+10 seconds on an already established link and includes a fresh helper channel;
+it is not a pure network RTT or application latency. The query itself triggers
+no probe or network request.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			manager := tunnelManager(deps)
@@ -543,37 +550,52 @@ func exactlyOneTunnelTarget(what string) cobra.PositionalArgs {
 // Durations are exposed as both seconds and a human-readable string; uptime is
 // the daemon's monotonic uptime, not a wall-clock difference.
 type tunnelStatusView struct {
-	Asset            string   `json:"asset"`
-	Server           string   `json:"server"`
-	Account          string   `json:"account"`
-	Protocol         string   `json:"protocol"`
-	State            string   `json:"state"`
-	Link             string   `json:"link"`
-	DaemonVersion    string   `json:"daemon_version"`
-	DaemonRevision   string   `json:"daemon_revision,omitempty"`
-	HelperVersion    string   `json:"helper_version"`
-	HelperRevision   string   `json:"helper_revision,omitempty"`
-	ClientVersion    string   `json:"client_version"`
-	ClientRevision   string   `json:"client_revision,omitempty"`
-	ProtocolVersion  int      `json:"protocol_version"`
-	HelperProtocol   int      `json:"helper_protocol_version"`
-	Compatible       bool     `json:"compatible"`
-	PID              int      `json:"pid"`
-	Uptime           string   `json:"uptime"`
-	UptimeSeconds    int64    `json:"uptime_seconds"`
-	ServePID         int      `json:"serve_pid"`
-	Port             int      `json:"port"`
-	ActiveOperations int      `json:"active_operations"`
-	PTYCount         uint64   `json:"pty_count"`
-	ExecCount        uint64   `json:"exec_count"`
-	SFTPCount        uint64   `json:"sftp_count"`
-	StdioCount       uint64   `json:"stdio_count"`
-	ForwardListeners int      `json:"forward_listeners"`
-	ForwardCount     uint64   `json:"forward_count"`
-	IdleTimeout      string   `json:"idle_timeout"`
-	IdleDisabled     bool     `json:"idle_disabled"`
-	IdleFor          string   `json:"idle_for"`
-	Capabilities     []string `json:"capabilities"`
+	Asset            string               `json:"asset"`
+	Server           string               `json:"server"`
+	Account          string               `json:"account"`
+	Protocol         string               `json:"protocol"`
+	State            string               `json:"state"`
+	Link             string               `json:"link"`
+	DaemonVersion    string               `json:"daemon_version"`
+	DaemonRevision   string               `json:"daemon_revision,omitempty"`
+	HelperVersion    string               `json:"helper_version"`
+	HelperRevision   string               `json:"helper_revision,omitempty"`
+	ClientVersion    string               `json:"client_version"`
+	ClientRevision   string               `json:"client_revision,omitempty"`
+	ProtocolVersion  int                  `json:"protocol_version"`
+	HelperProtocol   int                  `json:"helper_protocol_version"`
+	Compatible       bool                 `json:"compatible"`
+	PID              int                  `json:"pid"`
+	Uptime           string               `json:"uptime"`
+	UptimeSeconds    int64                `json:"uptime_seconds"`
+	ServePID         int                  `json:"serve_pid"`
+	Port             int                  `json:"port"`
+	ActiveOperations int                  `json:"active_operations"`
+	PTYCount         uint64               `json:"pty_count"`
+	ExecCount        uint64               `json:"exec_count"`
+	SFTPCount        uint64               `json:"sftp_count"`
+	StdioCount       uint64               `json:"stdio_count"`
+	ForwardListeners int                  `json:"forward_listeners"`
+	ForwardCount     uint64               `json:"forward_count"`
+	IdleTimeout      string               `json:"idle_timeout"`
+	IdleDisabled     bool                 `json:"idle_disabled"`
+	IdleFor          string               `json:"idle_for"`
+	Capabilities     []string             `json:"capabilities"`
+	Telemetry        *tunnelTelemetryView `json:"telemetry,omitempty"`
+}
+
+type tunnelTelemetryView struct {
+	Load    tunnelLoadView        `json:"load"`
+	Latency *runtime.LatencyStats `json:"latency,omitempty"`
+	Traffic runtime.TrafficStats  `json:"traffic"`
+	Probe   *runtime.ProbeStats   `json:"probe,omitempty"`
+}
+
+type tunnelLoadView struct {
+	ActiveOperations int            `json:"active_operations"`
+	ActiveByKind     map[string]int `json:"active_by_kind,omitempty"`
+	PeakActive       int            `json:"peak_active"`
+	PeakByKind       map[string]int `json:"peak_by_kind,omitempty"`
 }
 
 func tunnelStatusFor(status runtime.Status) tunnelStatusView {
@@ -611,6 +633,30 @@ func tunnelStatusFor(status runtime.Status) tunnelStatusView {
 	if view.Capabilities == nil {
 		view.Capabilities = []string{}
 	}
+	if status.Telemetry != nil {
+		load := tunnelLoadView{
+			ActiveOperations: status.ActiveOps,
+			PeakActive:       status.Telemetry.Load.PeakActive,
+		}
+		if len(status.ActiveByKind) > 0 {
+			load.ActiveByKind = make(map[string]int, len(status.ActiveByKind))
+			for kind, active := range status.ActiveByKind {
+				load.ActiveByKind[kind] = active
+			}
+		}
+		if len(status.Telemetry.Load.PeakByKind) > 0 {
+			load.PeakByKind = make(map[string]int, len(status.Telemetry.Load.PeakByKind))
+			for kind, peak := range status.Telemetry.Load.PeakByKind {
+				load.PeakByKind[kind] = peak
+			}
+		}
+		view.Telemetry = &tunnelTelemetryView{
+			Load:    load,
+			Latency: status.Telemetry.Latency,
+			Traffic: status.Telemetry.Traffic,
+			Probe:   status.Telemetry.Probe,
+		}
+	}
 	return view
 }
 
@@ -635,7 +681,138 @@ func printTunnelStatus(w io.Writer, status runtime.Status, jsonOut bool) error {
 	fmt.Fprintf(w, "operations: pty(logins)=%d exec=%d sftp=%d stdio=%d\n",
 		view.PTYCount, view.ExecCount, view.SFTPCount, view.StdioCount)
 	fmt.Fprintf(w, "forwarding: listeners=%d total=%d\n", view.ForwardListeners, view.ForwardCount)
-	return nil
+	if view.Telemetry == nil {
+		fmt.Fprintln(w, "telemetry: unavailable (owner does not report load/latency)")
+		return nil
+	}
+	load := view.Telemetry.Load
+	if _, err := fmt.Fprintf(w, "load: active_by_kind=%s peak=%d peak_by_kind=%s\n",
+		formatKindCounts(load.ActiveByKind), load.PeakActive, formatKindCounts(load.PeakByKind)); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(w, "traffic: out(local->asset)=%s in(asset->local)=%s (window=%s age=%s) total_out=%s total_in=%s\n",
+		formatByteRate(view.Telemetry.Traffic.OutBytesPerSecond),
+		formatByteRate(view.Telemetry.Traffic.InBytesPerSecond),
+		formatSeconds(view.Telemetry.Traffic.RateWindowSeconds),
+		formatSeconds(view.Telemetry.Traffic.SampleAgeSeconds),
+		formatByteCount(view.Telemetry.Traffic.OutBytesTotal),
+		formatByteCount(view.Telemetry.Traffic.InBytesTotal)); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(w, "latency: %s; %s\n",
+		formatLatency("open", latencyOpen(view.Telemetry.Latency)),
+		formatLatency("link_setup", latencyLink(view.Telemetry.Latency))); err != nil {
+		return err
+	}
+	_, err := fmt.Fprintf(w, "probe: %s\n", formatProbe(view.Telemetry.Probe))
+	return err
+}
+
+func latencyOpen(latency *runtime.LatencyStats) *runtime.LatencySummary {
+	if latency == nil {
+		return nil
+	}
+	return latency.Open
+}
+
+func latencyLink(latency *runtime.LatencyStats) *runtime.LatencySummary {
+	if latency == nil {
+		return nil
+	}
+	return latency.LinkSetup
+}
+
+func formatKindCounts(counts map[string]int) string {
+	if len(counts) == 0 {
+		return "-"
+	}
+	kinds := make([]string, 0, len(counts))
+	for kind := range counts {
+		kinds = append(kinds, kind)
+	}
+	sort.Strings(kinds)
+	parts := make([]string, 0, len(kinds))
+	for _, kind := range kinds {
+		parts = append(parts, fmt.Sprintf("%s=%d", kind, counts[kind]))
+	}
+	return strings.Join(parts, ",")
+}
+
+func formatLatency(label string, summary *runtime.LatencySummary) string {
+	if summary == nil {
+		return label + "=n/a (no recent samples)"
+	}
+	return fmt.Sprintf("%s p50=%s p95=%s max=%s last=%s n=%d", label,
+		formatMillis(summary.P50MS), formatMillis(summary.P95MS), formatMillis(summary.MaxMS),
+		formatMillis(summary.LastMS), summary.Samples)
+}
+
+func formatProbe(probe *runtime.ProbeStats) string {
+	if probe == nil {
+		return "not attempted"
+	}
+	if probe.LastAttemptFailed {
+		detail := fmt.Sprintf("failed (last attempt %s ago", formatSeconds(probe.LastAttemptAgeSeconds))
+		if probe.ConsecutiveFailures > 0 {
+			detail += fmt.Sprintf(", %d consecutive", probe.ConsecutiveFailures)
+		}
+		if probe.LastSuccessAgeSeconds != nil {
+			detail += fmt.Sprintf("; last success %s ago", formatSeconds(*probe.LastSuccessAgeSeconds))
+		}
+		detail += ")"
+		if probe.Recent != nil {
+			detail += fmt.Sprintf("; recent successes p50=%s p95=%s n=%d",
+				formatMillis(probe.Recent.P50MS), formatMillis(probe.Recent.P95MS), probe.Recent.Samples)
+		}
+		return detail
+	}
+	if probe.Recent == nil {
+		detail := "unavailable (no recent successful probe"
+		if probe.LastSuccessAgeSeconds != nil {
+			detail += fmt.Sprintf("; last success %s ago", formatSeconds(*probe.LastSuccessAgeSeconds))
+		}
+		return detail + ")"
+	}
+	age := ""
+	if probe.LastSuccessAgeSeconds != nil {
+		age = fmt.Sprintf(" age=%s", formatSeconds(*probe.LastSuccessAgeSeconds))
+	}
+	return fmt.Sprintf("helper_roundtrip last=%s p50=%s p95=%s max=%s n=%d%s",
+		formatMillis(probe.Recent.LastMS), formatMillis(probe.Recent.P50MS),
+		formatMillis(probe.Recent.P95MS), formatMillis(probe.Recent.MaxMS),
+		probe.Recent.Samples, age)
+}
+
+func formatMillis(value float64) string {
+	if value >= 1000 {
+		return fmt.Sprintf("%.2fs", value/1000)
+	}
+	return fmt.Sprintf("%.2fms", value)
+}
+
+func formatSeconds(value float64) string {
+	return strconv.FormatFloat(value, 'f', -1, 64) + "s"
+}
+
+func formatByteRate(value float64) string {
+	return formatByteValue(value) + "/s"
+}
+
+func formatByteCount(value uint64) string {
+	return formatByteValue(float64(value))
+}
+
+func formatByteValue(value float64) string {
+	units := []string{"B", "KiB", "MiB", "GiB", "TiB"}
+	unit := 0
+	for value >= 1024 && unit < len(units)-1 {
+		value /= 1024
+		unit++
+	}
+	if unit == 0 {
+		return fmt.Sprintf("%.0f%s", value, units[unit])
+	}
+	return fmt.Sprintf("%.1f%s", value, units[unit])
 }
 
 func displayEmpty(value string) string {

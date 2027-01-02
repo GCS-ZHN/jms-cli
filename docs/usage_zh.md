@@ -546,11 +546,21 @@ jms tunnel down [--all] [target] [--account ALIAS] [--protocol PROTO]
 | `active_operations`、`pty_count`、`exec_count`、`sftp_count`、`stdio_count` | 当前业务操作数；当前 owner 自启动以来已开始的高层用户可见操作累计数（`login`、`exec`、`sftp`、`ssh-pipe`）——一次 sftp 传输即使打开多个内部 SFTP 通道也只计一次 |
 | `forward_listeners`、`forward_count` | 当前 owner 持有的转发监听数，以及自启动以来成功的 `forward up` 请求累计数 |
 | `idle_timeout`、`idle_disabled`、`idle_for` | idle 策略与当前空闲时间 |
+| `telemetry`（可选） | 近期内存态负载与延时：并发峰值、定向载荷速率/累计字节、open/link-setup 延时与 helper 探测样本 |
 
 状态绝不暴露 token、cookie 或凭据。人类输出打印 daemon `protocol=2`、helper `protocol=3`、
 `operations: pty(logins)=N exec=N sftp=N stdio=N` 行以及
 `forwarding: listeners=N total=N` 行。计数在操作开始时增加；内部 SFTP 校验命令不会增加
 `exec`；owner 重启后计数归零。
+
+owner 支持时，`telemetry` 增加每秒采样、约五秒的载荷速率窗口，生命周期并发峰值、近期建立延时
+（最多 60 秒与 128 个成功样本）和一次观测性 helper PING 样本。`traffic.out` 为本地到资产、
+`traffic.in` 为资产到本地，只计已成功交给下一端的载荷，不含帧、重传和探测流量。`open`
+包含链路重建与远端建立，不是应用首字节延时或 RTT。helper 探测每十秒经既有链路执行，
+包含新建通道时间，因此不是某个转发服务的响应时间。helper 在业务连接限额之外为它预留名额；
+探测失败不改变隧道状态、认证、idle 或重连行为。查询 status 本身不触发探测。缺少 telemetry
+表示旧 owner，而不是零；没有近期样本的窗口显示为不可用。精确窗口与失败语义见
+[tunnel_zh.md](tunnel_zh.md#81-实时负载与延时统计)。
 
 ```bash
 jms tunnel up web-01@prod --json
@@ -614,7 +624,8 @@ owner 绑定全部监听后返回；CLI 退出后监听继续保持。
 - **状态与移除：** 不带目标的 `forward status` 显示所有兼容 owner 的映射。`--json` 输出
   owner 对象数组 `{asset, server, account, protocol, pid, mappings}`；每个映射包含 `id`、
   `bind`、`local_port`、`target_host`、`target_port`、`max_connections`、`active`，以及
-  可选的 `foreground`/`exposed`。人类输出打印 owner 行与映射行，非 loopback 监听标记
+  可选的 `foreground`/`exposed`。当前 owner 还可在同一 list 快照中为每个映射附带可选
+  `telemetry`（`peak_active`、`accepted_total`、近期 `open` 和定向 `traffic`）。人类输出打印 owner 行与映射行，非 loopback 监听标记
   `EXPOSED-on-non-loopback`；没有映射时打印 `No active port forwards.`。带目标的
   `forward down` 移除该 owner 的全部映射；`--local` 按 `forward status` 在绑定归一化后报告
   的**实际** `address:port` 移除单个映射（使用报告值，而不是原始 `-L` 写法）。

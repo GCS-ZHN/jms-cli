@@ -62,9 +62,10 @@ type Config struct {
 	// selects rpc.DefaultStdinWindow (1 MiB); valid explicit values are
 	// rpc.MinStdinWindow..rpc.MaxStdinWindow.
 	StdinWindow int
-	// MaxConnections is the maximum number of concurrent RPC connections.
-	// Zero selects DefaultMaxConnections; extra connections are closed
-	// immediately after accept.
+	// MaxConnections is the maximum number of concurrent data-operation RPC
+	// connections. Zero selects DefaultMaxConnections. One authenticated
+	// short-lived PING may additionally use its reserved slot outside this
+	// limit; extra data connections are closed without starting an operation.
 	MaxConnections int
 	// Shell optionally overrides the user shell used by exec, pty and stdio.
 	// Empty uses $SHELL and then /bin/bash. RPC clients cannot choose it.
@@ -106,6 +107,8 @@ type Server struct {
 	listener   net.Listener
 	sessCancel context.CancelFunc
 	conns      map[net.Conn]struct{}
+	dataConns  int
+	probeConns int
 	ready      Ready
 	isReady    bool
 
@@ -523,6 +526,7 @@ func (s *Server) Run(ctx context.Context) error {
 		TerminateGrace:    s.cfg.TerminateGrace,
 		HandshakeTimeout:  s.cfg.HandshakeTimeout,
 		ShutdownRequested: func() { s.requestStop(nil) },
+		Admission:         s.admitConnection,
 	})
 	if err != nil {
 		s.diag("invalid serve configuration: %v", err)
@@ -624,7 +628,9 @@ acceptLoop:
 			stopping = true
 		default:
 		}
-		if stopping || len(s.conns) >= s.cfg.MaxConnections {
+		// One additional socket is allowed so an authenticated PING can use
+		// its reserved slot when every data-operation slot is occupied.
+		if stopping || len(s.conns) >= s.cfg.MaxConnections+1 {
 			s.mu.Unlock()
 			_ = conn.Close()
 			continue
@@ -644,6 +650,40 @@ acceptLoop:
 		}(conn)
 	}
 	return s.stopReason()
+}
+
+// admitConnection enforces the data-operation limit after the RPC handler has
+// authenticated the HELLO, while reserving one probe slot outside that limit.
+func (s *Server) admitConnection(op string) (func(), bool) {
+	if op == rpc.OpShutdown {
+		return nil, true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if op == rpc.OpPing {
+		if s.probeConns >= 1 {
+			return nil, false
+		}
+		s.probeConns++
+		return func() {
+			s.mu.Lock()
+			if s.probeConns > 0 {
+				s.probeConns--
+			}
+			s.mu.Unlock()
+		}, true
+	}
+	if s.dataConns >= s.cfg.MaxConnections {
+		return nil, false
+	}
+	s.dataConns++
+	return func() {
+		s.mu.Lock()
+		if s.dataConns > 0 {
+			s.dataConns--
+		}
+		s.mu.Unlock()
+	}, true
 }
 
 // Shutdown requests a graceful stop and waits until Run has finished cleaning

@@ -11,8 +11,15 @@ import (
 
 // ForwardList returns the mappings currently owned by this tunnel.
 func (c *Client) ForwardList(ctx context.Context) ([]ForwardMapping, error) {
-	mappings, _, err := c.forwardRequest(ctx, forwardRequest{Action: forwardActionList}, false)
-	return mappings, err
+	resp, _, err := c.forwardRequest(ctx, forwardRequest{Action: forwardActionList}, false)
+	return resp.Mappings, err
+}
+
+// ForwardListWithTelemetry returns current mappings and their optional live
+// statistics from the same list snapshot. Older owners return no telemetry.
+func (c *Client) ForwardListWithTelemetry(ctx context.Context) ([]ForwardMapping, []ForwardMappingTelemetry, error) {
+	resp, _, err := c.forwardRequest(ctx, forwardRequest{Action: forwardActionList}, false)
+	return resp.Mappings, resp.Telemetry, err
 }
 
 // ForwardAdd creates persistent owner-owned mappings and returns after the
@@ -26,8 +33,8 @@ func (c *Client) ForwardAdd(ctx context.Context, specs []ForwardSpec) ([]Forward
 		}
 		specs[i] = normalized
 	}
-	mappings, _, err := c.forwardRequest(ctx, forwardRequest{Action: forwardActionAdd, Mappings: specs}, false)
-	return mappings, err
+	resp, _, err := c.forwardRequest(ctx, forwardRequest{Action: forwardActionAdd, Mappings: specs}, false)
+	return resp.Mappings, err
 }
 
 // ForwardAttach creates mappings whose lifetime is tied to the returned
@@ -41,7 +48,7 @@ func (c *Client) ForwardAttach(ctx context.Context, specs []ForwardSpec) (*Forwa
 		}
 		specs[i] = normalized
 	}
-	mappings, conn, err := c.forwardRequest(ctx, forwardRequest{
+	resp, conn, err := c.forwardRequest(ctx, forwardRequest{
 		Action: forwardActionAdd, Mappings: specs, Foreground: true,
 	}, true)
 	if err != nil {
@@ -57,7 +64,7 @@ func (c *Client) ForwardAttach(ctx context.Context, specs []ForwardSpec) (*Forwa
 			}
 		}
 	}()
-	return attachment, mappings, nil
+	return attachment, resp.Mappings, nil
 }
 
 // ForwardRemove removes selected mappings, or every mapping when all is set.
@@ -66,8 +73,8 @@ func (c *Client) ForwardRemove(ctx context.Context, ids []string, all bool) ([]F
 	if !all && len(ids) == 0 {
 		return nil, fmt.Errorf("%w: no forwarding mapping selected", ErrForward)
 	}
-	mappings, _, err := c.forwardRequest(ctx, forwardRequest{Action: forwardActionRemove, IDs: ids, All: all}, false)
-	return mappings, err
+	resp, _, err := c.forwardRequest(ctx, forwardRequest{Action: forwardActionRemove, IDs: ids, All: all}, false)
+	return resp.Mappings, err
 }
 
 // ForwardAttachment represents a live foreground forward control session.
@@ -87,13 +94,13 @@ func (a *ForwardAttachment) Close() error {
 	return nil
 }
 
-func (c *Client) forwardRequest(ctx context.Context, req forwardRequest, keep bool) ([]ForwardMapping, net.Conn, error) {
+func (c *Client) forwardRequest(ctx context.Context, req forwardRequest, keep bool) (forwardResponse, net.Conn, error) {
 	if c == nil {
-		return nil, nil, fmt.Errorf("%w: nil client", ErrUnavailable)
+		return forwardResponse{}, nil, fmt.Errorf("%w: nil client", ErrUnavailable)
 	}
 	conn, hello, err := dialHello(ctx, c.socketPath, c.buildInfo, c.targetKey, kindForward, c.probeTimeout)
 	if err != nil {
-		return nil, nil, err
+		return forwardResponse{}, nil, err
 	}
 	closeConn := true
 	defer func() {
@@ -102,13 +109,13 @@ func (c *Client) forwardRequest(ctx context.Context, req forwardRequest, keep bo
 		}
 	}()
 	if hello.ProtocolVersion != c.protocolVersion {
-		return nil, nil, fmt.Errorf("%w: daemon protocol version %d, client %d", ErrIncompatible, hello.ProtocolVersion, c.protocolVersion)
+		return forwardResponse{}, nil, fmt.Errorf("%w: daemon protocol version %d, client %d", ErrIncompatible, hello.ProtocolVersion, c.protocolVersion)
 	}
 	if !hello.BuildInfo.Equal(c.buildInfo) {
-		return nil, nil, fmt.Errorf("%w: daemon build %s, client build %s", ErrIncompatible, hello.BuildInfo, c.buildInfo)
+		return forwardResponse{}, nil, fmt.Errorf("%w: daemon build %s, client build %s", ErrIncompatible, hello.BuildInfo, c.buildInfo)
 	}
 	if hello.TargetKey != c.targetKey || hello.Target.key() != c.targetKey {
-		return nil, nil, fmt.Errorf("%w: daemon target does not match the requested target", ErrIncompatible)
+		return forwardResponse{}, nil, fmt.Errorf("%w: daemon target does not match the requested target", ErrIncompatible)
 	}
 
 	stopWatch := watchContextClose(ctx, conn)
@@ -126,7 +133,7 @@ func (c *Client) forwardRequest(ctx context.Context, req forwardRequest, keep bo
 					if keep {
 						_ = conn.SetDeadline(time.Time{})
 					}
-					return resp.Mappings, conn, nil
+					return resp, conn, nil
 				}
 			case frameError:
 				var msg errorMsg
@@ -140,16 +147,16 @@ func (c *Client) forwardRequest(ctx context.Context, req forwardRequest, keep bo
 	}
 	stopWatch()
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, nil, fmt.Errorf("%w: %w", ErrCancelled, ctxErr)
+		return forwardResponse{}, nil, fmt.Errorf("%w: %w", ErrCancelled, ctxErr)
 	}
 	if err != nil {
 		if errors.Is(err, ErrForward) || errors.Is(err, ErrIncompatible) || errors.Is(err, ErrUnsupported) ||
 			errors.Is(err, ErrUnavailable) || errors.Is(err, ErrAuthExpired) || errors.Is(err, ErrIdentityChanged) ||
 			errors.Is(err, ErrAssetNotFound) || errors.Is(err, ErrCancelled) || errors.Is(err, ErrHelper) ||
 			errors.Is(err, ErrProtocol) || errors.Is(err, ErrClosed) || errors.Is(err, ErrInternal) {
-			return nil, nil, err
+			return forwardResponse{}, nil, err
 		}
-		return nil, nil, fmt.Errorf("%w: forward request: %v", ErrUnavailable, err)
+		return forwardResponse{}, nil, fmt.Errorf("%w: forward request: %v", ErrUnavailable, err)
 	}
-	return nil, nil, fmt.Errorf("%w: forward request failed", ErrUnavailable)
+	return forwardResponse{}, nil, fmt.Errorf("%w: forward request failed", ErrUnavailable)
 }
