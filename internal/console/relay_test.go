@@ -268,6 +268,30 @@ func TestRelayDefersExitByteWhileGuarded(t *testing.T) {
 	default:
 	}
 
+	// Repeated Ctrl+] presses while exit is pending are coalesced into the
+	// same request. The exit byte and its suffix still do not reach the remote.
+	if _, err := master.Write([]byte("b\x1dignored")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-base.in:
+		if string(got) != "b" {
+			t.Fatalf("repeated guarded input = %q, want only the prefix before Ctrl+]", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("prefix before repeated Ctrl+] never reached remote")
+	}
+	select {
+	case got := <-base.in:
+		t.Fatalf("unexpected input after repeated Ctrl+]: %q", got)
+	case <-time.After(100 * time.Millisecond):
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("relay exited after repeated Ctrl+] before the guard cleared: %v", err)
+	default:
+	}
+
 	// Other input remains usable while waiting, so Ctrl+C can still cancel an
 	// in-progress transfer.
 	if _, err := master.Write([]byte("c\x03")); err != nil {
