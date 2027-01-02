@@ -12,6 +12,10 @@
 `amd64` 客户端 `zip`（自 v1.2.0 起）与 `checksums.txt`。项目只发布到
 GitHub Releases。
 
+带签名更新机制的稳定版还会发布 `release.manifest` 与独立的 ECDSA P-384
+签名。安装器和 `jms update` 以清单作为可信来源；`checksums.txt` 继续用于旧
+安装器和人工检查。v1.2.3 及更早版本没有更新机制，因此不能自更新。
+
 ## 版本概览
 
 | 版本 | 类型 | 摘要 |

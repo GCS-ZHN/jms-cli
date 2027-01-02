@@ -1,5 +1,9 @@
 #Requires -Version 5.1
-# Install the latest jms-cli GitHub release on Windows (amd64).
+# Install the latest signed jms-cli release on Windows (amd64).
+#
+# The release manifest and executable are verified with a pinned ECDSA P-384
+# key before anything is installed. JMS_RELEASE_BASE may name an HTTPS mirror
+# that serves the same release layout as the official GitHub repository.
 #
 # The release binary is installed as "jms.exe", with "jumpserver.exe" as a copy
 # of it. Elevated installs go to %ProgramFiles%\jms; other users install into
@@ -8,8 +12,10 @@
     Set-StrictMode -Version Latest
     $ErrorActionPreference = 'Stop'
 
-    $repo = 'GCS-ZHN/jms-cli'
-    $githubBase = "https://github.com/$repo"
+    $defaultReleaseBase = 'https://github.com/GCS-ZHN/jms-cli'
+    $trustedKeys = @{
+        '1172d7579eae52b86640bf2728b3aec2' = 'RUNLMzAAAAB5ZCCZQ1ITvWsrb69eCl3Gul7f8Zefo6BWPxpBKpgQ/MUFouryYA6p+m1uE9uclFb+51adutCbdEcatcycEBvoniMbgwkYLEX7BYhOmmUkVbMcl2L6tZBhd3ViBNTJApw='
+    }
 
     function Fail([string]$Message) {
         throw "jms installer: error: $Message"
@@ -29,56 +35,6 @@
         return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     }
 
-    function Get-LatestReleaseTag {
-        try {
-            Add-Type -AssemblyName System.Net.Http -ErrorAction Stop
-        } catch {
-            # PowerShell 7 already provides the HttpClient types.
-        }
-        $handler = [System.Net.Http.HttpClientHandler]::new()
-        $handler.AllowAutoRedirect = $false
-        $client = [System.Net.Http.HttpClient]::new($handler)
-        $request = $null
-        $response = $null
-        $status = 0
-        $location = $null
-        try {
-            try {
-                $request = [System.Net.Http.HttpRequestMessage]::new(
-                    [System.Net.Http.HttpMethod]::Head,
-                    "$githubBase/releases/latest")
-                $request.Headers.UserAgent.ParseAdd('jms-installer')
-                $response = $client.SendAsync($request).GetAwaiter().GetResult()
-            } catch {
-                Fail "could not determine the latest release from GitHub ($($_.Exception.Message))"
-            }
-            $status = [int]$response.StatusCode
-            if ($status -ge 300 -and $status -lt 400) {
-                $location = $response.Headers.Location
-            }
-        } finally {
-            if ($null -ne $response) { $response.Dispose() }
-            if ($null -ne $request) { $request.Dispose() }
-            $client.Dispose()
-            $handler.Dispose()
-        }
-        if ($status -lt 300 -or $status -ge 400) {
-            Fail "could not determine the latest release from GitHub (HTTP $status)"
-        }
-        if ($null -eq $location) {
-            Fail 'could not determine the latest release tag from GitHub'
-        }
-        if (-not $location.IsAbsoluteUri) {
-            $location = [Uri]::new([Uri]"$githubBase/releases/latest", $location)
-        }
-        $tag = $location.AbsolutePath.TrimEnd([char]'/').Split('/')[-1]
-        $tag = [Uri]::UnescapeDataString($tag)
-        if ($tag -notmatch '^v[0-9][0-9A-Za-z.+-]*$') {
-            Fail 'could not determine the latest release tag from GitHub'
-        }
-        return $tag
-    }
-
     function Save-ReleaseFile([string]$Uri, [string]$OutFile, [string]$Label) {
         $previousProgress = $ProgressPreference
         $ProgressPreference = 'SilentlyContinue'
@@ -94,6 +50,102 @@
             $ProgressPreference = $previousProgress
         }
     }
+
+    function Get-ReleaseOrigin {
+        $base = $defaultReleaseBase
+        if (-not [string]::IsNullOrWhiteSpace($env:JMS_RELEASE_BASE)) {
+            $base = $env:JMS_RELEASE_BASE.Trim()
+        }
+        try {
+            $uri = [Uri]$base
+        } catch {
+            Fail 'JMS_RELEASE_BASE must be an HTTPS release origin'
+        }
+        if (-not $uri.IsAbsoluteUri -or $uri.Scheme -ne 'https' -or [string]::IsNullOrEmpty($uri.Host) -or
+            -not [string]::IsNullOrEmpty($uri.UserInfo) -or -not [string]::IsNullOrEmpty($uri.Query) -or
+            -not [string]::IsNullOrEmpty($uri.Fragment)) {
+            Fail 'JMS_RELEASE_BASE must be an HTTPS release origin without credentials, query or fragment'
+        }
+        return $base.TrimEnd([char]'/')
+    }
+
+    Add-Type -AssemblyName System.Core -ErrorAction Stop
+    Add-Type -TypeDefinition @'
+using System;
+using System.Security.Cryptography;
+
+public static class JmsReleaseVerifier
+{
+    public static bool Verify(byte[] data, byte[] der, string blobBase64)
+    {
+        byte[] rs = DerToP1363(der, 48);
+        byte[] blob = Convert.FromBase64String(blobBase64);
+        using (CngKey cng = CngKey.Import(blob, CngKeyBlobFormat.EccPublicBlob))
+        using (ECDsaCng ecdsa = new ECDsaCng(cng))
+        {
+            return ecdsa.VerifyData(data, rs, HashAlgorithmName.SHA384);
+        }
+    }
+
+    private static int ReadLength(byte[] data, ref int offset)
+    {
+        if (offset >= data.Length) throw new CryptographicException("truncated DER length");
+        byte first = data[offset++];
+        if (first < 0x80) return first;
+        int count = first & 0x7f;
+        if (count == 0 || count > 2 || offset + count > data.Length)
+            throw new CryptographicException("unsupported DER length");
+        int value = 0;
+        for (int i = 0; i < count; i++) value = (value << 8) | data[offset++];
+        if (value < 0x80) throw new CryptographicException("non-minimal DER length");
+        return value;
+    }
+
+    private static void CopyInteger(byte[] der, int offset, int length, byte[] destination, int destinationOffset)
+    {
+        if (length <= 0) throw new CryptographicException("empty DER integer");
+        int start = offset;
+        if ((der[start] & 0x80) != 0)
+            throw new CryptographicException("negative DER integer");
+        if (length > 1 && der[start] == 0)
+        {
+            if ((der[start + 1] & 0x80) == 0)
+                throw new CryptographicException("non-minimal DER integer");
+            start++;
+            length--;
+        }
+        if (length == 1 && der[start] == 0)
+            throw new CryptographicException("zero ECDSA scalar");
+        if (length > 48)
+            throw new CryptographicException("DER integer is not a positive P-384 scalar");
+        Buffer.BlockCopy(der, start, destination, destinationOffset + (48 - length), length);
+    }
+
+    private static byte[] DerToP1363(byte[] der, int size)
+    {
+        if (der == null || der.Length < 8 || der.Length > 256 || der[0] != 0x30)
+            throw new CryptographicException("invalid ECDSA signature sequence");
+        int offset = 1;
+        int sequenceLength = ReadLength(der, ref offset);
+        if (offset + sequenceLength != der.Length)
+            throw new CryptographicException("ECDSA signature length mismatch");
+        if (offset >= der.Length || der[offset++] != 0x02)
+            throw new CryptographicException("missing ECDSA r integer");
+        int rLength = ReadLength(der, ref offset);
+        if (offset + rLength > der.Length) throw new CryptographicException("truncated ECDSA r");
+        int rOffset = offset;
+        offset += rLength;
+        if (offset >= der.Length || der[offset++] != 0x02)
+            throw new CryptographicException("missing ECDSA s integer");
+        int sLength = ReadLength(der, ref offset);
+        if (offset + sLength != der.Length) throw new CryptographicException("trailing ECDSA signature data");
+        byte[] result = new byte[2 * size];
+        CopyInteger(der, rOffset, rLength, result, 0);
+        CopyInteger(der, offset, sLength, result, size);
+        return result;
+    }
+}
+'@
 
     function Invoke-JmsInstall {
         if ([System.Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) {
@@ -134,12 +186,7 @@
                 # Leave the process default in place when TLS 1.2 cannot be selected.
             }
 
-            $tag = Get-LatestReleaseTag
-            $version = $tag.Substring(1)
-            $asset = "jms-cli_${version}_windows_amd64.zip"
-            $releaseUrl = "$githubBase/releases/download/$tag"
-            Write-Host "Downloading jms-cli $version (windows/amd64)..."
-
+            $releaseBase = Get-ReleaseOrigin
             $tmpdir = Join-Path ([System.IO.Path]::GetTempPath()) ('jms-install.' + ([Guid]::NewGuid()).ToString('N'))
             try {
                 New-Item -ItemType Directory -Path $tmpdir -ErrorAction Stop | Out-Null
@@ -147,29 +194,99 @@
                 Fail "could not create a temporary directory ($($_.Exception.Message))"
             }
             try {
-                $archive = Join-Path $tmpdir $asset
-                $checksums = Join-Path $tmpdir 'checksums.txt'
-                Save-ReleaseFile -Uri "$releaseUrl/$asset" -OutFile $archive -Label $asset
-                Save-ReleaseFile -Uri "$releaseUrl/checksums.txt" -OutFile $checksums -Label 'checksums.txt'
+                $manifestPath = Join-Path $tmpdir 'release.manifest'
+                Save-ReleaseFile -Uri "$releaseBase/releases/latest/download/release.manifest" -OutFile $manifestPath -Label 'the signed release manifest'
+                $manifestBytes = [System.IO.File]::ReadAllBytes($manifestPath)
 
-                $expected = $null
-                foreach ($line in [System.IO.File]::ReadAllLines($checksums)) {
-                    $parts = $line.Trim() -split '\s+'
-                    if ($parts.Count -ge 2 -and $parts[1].TrimStart([char]'*') -ceq $asset) {
-                        $expected = $parts[0].ToLowerInvariant()
-                        break
+                $verified = $false
+                foreach ($keyId in $trustedKeys.Keys) {
+                    $sigPath = Join-Path $tmpdir "release.manifest.$keyId.sig"
+                    $download = $true
+                    try {
+                        Save-ReleaseFile -Uri "$releaseBase/releases/latest/download/release.manifest.$keyId.sig" -OutFile $sigPath -Label 'release signature'
+                    } catch {
+                        $download = $false
+                    }
+                    if ($download) {
+                        $sigBytes = [System.IO.File]::ReadAllBytes($sigPath)
+                        try {
+                            if ([JmsReleaseVerifier]::Verify($manifestBytes, $sigBytes, $trustedKeys[$keyId])) {
+                                $verified = $true
+                                break
+                            }
+                        } catch {
+                            # A malformed signature from one trusted key does not
+                            # prevent another trusted signature from succeeding.
+                        }
                     }
                 }
-                if ([string]::IsNullOrEmpty($expected)) {
-                    Fail "no checksum found for $asset in checksums.txt"
+                if (-not $verified) { Fail 'release manifest signature is missing or invalid' }
+
+                $text = [System.Text.Encoding]::UTF8.GetString($manifestBytes)
+                if (-not $text.EndsWith("`n") -or $text.Contains("`r")) {
+                    Fail 'malformed or non-canonical release manifest'
                 }
-                if ($expected -notmatch '^[0-9a-f]{64}$') {
-                    Fail "invalid checksum for $asset in checksums.txt"
+                $lines = $text.Substring(0, $text.Length - 1).Split("`n")
+                if ($lines.Count -lt 7 -or $lines[0] -cne 'format 1' -or
+                    $lines[1] -cne 'product jms-cli' -or
+                    ($lines[2] -cne 'channel stable' -and $lines[2] -cne 'channel prerelease') -or
+                    -not ($lines[3].StartsWith('tag ')) -or -not ($lines[4].StartsWith('version ')) -or
+                    -not ($lines[5].StartsWith('commit '))) {
+                    Fail 'malformed release manifest header'
                 }
+                $channel = $lines[2].Substring(8)
+                $tag = $lines[3].Substring(4)
+                $version = $lines[4].Substring(8)
+                $commit = $lines[5].Substring(7)
+                if ($channel -cne 'stable') { Fail 'the installer only accepts stable releases' }
+                if ($tag -cne "v$version") { Fail 'release tag and version do not match' }
+                if ($version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+                    Fail 'invalid release version'
+                }
+                if ($commit -cnotmatch '^[0-9a-f]{40}$') { Fail 'invalid release commit' }
+
+                $selected = $null
+                $seenPlatforms = @{}
+                for ($i = 6; $i -lt $lines.Count; $i++) {
+                    $fields = $lines[$i].Split(' ')
+                    if ($fields.Count -ne 9 -or $fields[0] -cne 'asset') {
+                        Fail 'malformed release asset entry'
+                    }
+                    foreach ($field in $fields) {
+                        if (-not ($field -cmatch '^[A-Za-z0-9._+-]+$')) {
+                            Fail 'invalid field in release asset entry'
+                        }
+                    }
+                    $platform = "$($fields[1])/$($fields[2])"
+                    if ($seenPlatforms.ContainsKey($platform)) { Fail "duplicate release asset for $platform" }
+                    $seenPlatforms[$platform] = $true
+                    if ($fields[1] -ceq 'windows' -and $fields[2] -ceq 'amd64') { $selected = $fields }
+                }
+                if ($null -eq $selected) { Fail 'release manifest has no asset for windows/amd64' }
+                $asset = "jms-cli_${version}_windows_amd64.zip"
+                if ($selected[3] -cne $asset -or $selected[6] -cne 'jms.exe') {
+                    Fail 'unexpected archive or executable name in release manifest'
+                }
+                if ($selected[4] -cnotmatch '^[0-9]+$' -or $selected[7] -cnotmatch '^[0-9]+$') {
+                    Fail 'invalid size in release manifest'
+                }
+                $archiveSize = [int64]$selected[4]
+                $binarySize = [int64]$selected[7]
+                if ($archiveSize -le 0 -or $binarySize -le 0 -or $archiveSize -gt 1073741824 -or
+                    $binarySize -gt 1073741824) {
+                    Fail 'invalid artifact size in release manifest'
+                }
+                if ($selected[5] -cnotmatch '^[0-9a-f]{64}$' -or $selected[8] -cnotmatch '^[0-9a-f]{64}$') {
+                    Fail 'invalid SHA-256 in release manifest'
+                }
+
+                Write-Host "Downloading jms-cli $version (windows/amd64)..."
+                $archive = Join-Path $tmpdir $asset
+                Save-ReleaseFile -Uri "$releaseBase/releases/download/$tag/$asset" -OutFile $archive -Label $asset
+                $archiveInfo = Get-Item -LiteralPath $archive -ErrorAction Stop
+                if ($archiveInfo.Length -ne $archiveSize) { Fail "archive size mismatch for $asset" }
                 $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
-                if ($actual -ne $expected) {
-                    Fail "SHA256 checksum mismatch for $asset"
-                }
+                if ($actual -cne $selected[5]) { Fail "archive SHA-256 mismatch for $asset" }
 
                 try {
                     Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
@@ -181,11 +298,18 @@
                     try {
                         $zip = [System.IO.Compression.ZipFile]::OpenRead($archive)
                     } catch {
-                        Fail "could not extract jms.exe from $asset ($($_.Exception.Message))"
+                        Fail "could not open $asset ($($_.Exception.Message))"
                     }
-                    $entry = $zip.GetEntry('jms.exe')
-                    if ($null -eq $entry) {
-                        Fail "jms.exe not found in $asset"
+                    $entry = $null
+                    foreach ($candidate in $zip.Entries) {
+                        if ($candidate.FullName -ceq 'jms.exe') {
+                            if ($null -ne $entry) { Fail 'duplicate jms.exe in archive' }
+                            $entry = $candidate
+                        }
+                    }
+                    if ($null -eq $entry) { Fail 'jms.exe not found in archive' }
+                    if (($entry.ExternalAttributes -band 0xF0000000) -eq 0xA0000000) {
+                        Fail 'jms.exe in archive is a symbolic link'
                     }
                     $extracted = Join-Path $tmpdir 'jms.exe'
                     try {
@@ -196,9 +320,10 @@
                 } finally {
                     if ($null -ne $zip) { $zip.Dispose() }
                 }
-                if (-not (Test-Path -LiteralPath $extracted -PathType Leaf)) {
-                    Fail "jms.exe not found in $asset"
-                }
+                $binaryInfo = Get-Item -LiteralPath $extracted -ErrorAction Stop
+                if ($binaryInfo.Length -ne $binarySize) { Fail "executable size mismatch for $asset" }
+                $actual = (Get-FileHash -LiteralPath $extracted -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+                if ($actual -cne $selected[8]) { Fail "executable SHA-256 mismatch for $asset" }
 
                 try {
                     New-Item -ItemType Directory -Path $binDir -Force -ErrorAction Stop | Out-Null
@@ -207,15 +332,26 @@
                 }
                 $jmsPath = Join-Path $binDir 'jms.exe'
                 $aliasPath = Join-Path $binDir 'jumpserver.exe'
+                $receiptPath = Join-Path $binDir 'jms-install.receipt'
+                $suffix = ([Guid]::NewGuid()).ToString('N')
+                $jmsStage = Join-Path $binDir ".jms-new-$suffix.exe"
+                $aliasStage = Join-Path $binDir ".jms-new-$suffix.alias.exe"
+                $receiptStage = Join-Path $binDir ".jms-receipt-$suffix.tmp"
                 try {
-                    Copy-Item -LiteralPath $extracted -Destination $jmsPath -Force -ErrorAction Stop
+                    Copy-Item -LiteralPath $extracted -Destination $jmsStage -ErrorAction Stop
+                    Copy-Item -LiteralPath $extracted -Destination $aliasStage -ErrorAction Stop
+                    Move-Item -LiteralPath $jmsStage -Destination $jmsPath -Force -ErrorAction Stop
+                    Move-Item -LiteralPath $aliasStage -Destination $aliasPath -Force -ErrorAction Stop
+                    [System.IO.File]::WriteAllText($receiptStage,
+                        "jms-install 1`nbinary jms.exe`nalias jumpserver.exe`n",
+                        [System.Text.UTF8Encoding]::new($false))
+                    Move-Item -LiteralPath $receiptStage -Destination $receiptPath -Force -ErrorAction Stop
                 } catch {
-                    Fail "could not install jms.exe to $binDir ($($_.Exception.Message))"
-                }
-                try {
-                    Copy-Item -LiteralPath $extracted -Destination $aliasPath -Force -ErrorAction Stop
-                } catch {
-                    Fail "could not create jumpserver.exe in $binDir ($($_.Exception.Message))"
+                    Fail "could not install jms.exe into $binDir ($($_.Exception.Message))"
+                } finally {
+                    Remove-Item -LiteralPath $jmsStage -Force -ErrorAction SilentlyContinue
+                    Remove-Item -LiteralPath $aliasStage -Force -ErrorAction SilentlyContinue
+                    Remove-Item -LiteralPath $receiptStage -Force -ErrorAction SilentlyContinue
                 }
 
                 Write-Host "Installed jms-cli $version to $jmsPath"

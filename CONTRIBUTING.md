@@ -238,10 +238,29 @@ git push origin v1.2.4
 ([.github/workflows/release.yml](.github/workflows/release.yml)) validates tag format, annotated type and
 `main` reachability, runs ordinary unit tests, then GoReleaser **v2.20.7** builds four Linux/macOS tar.gz
 archives (`jms-cli_<version>_<os>_<arch>`), one Windows amd64 zip and `checksums.txt`, and creates a
-GitHub Release. Windows arm64 is not in the matrix. Nothing is published to PyPI, npm, Homebrew, Scoop or
+**draft** GitHub Release. Windows arm64 is not in the matrix. Nothing is published to PyPI, npm, Homebrew, Scoop or
 WinGet. Published tags are never moved or reused; defects get a new patch release with an explanation.
 `v0.1.0`/`v0.2.0` are permanent Python-history tags. Release history and verification status live in
 [docs/releases.md](docs/releases.md).
+
+For a stable tag, the protected `release` environment must provide the
+`JMS_RELEASE_SIGNING_KEY` secret: a PKCS#8 PEM ECDSA P-384 private key whose public key is already in
+the trust store and the two installer scripts. A second, `JMS_RELEASE_SIGNING_KEY_PREVIOUS`, is used
+only while rotating keys. Secrets are used in the release job, never written to the repository, logs,
+release assets or build output. The signer reads the actual GoReleaser archives, records archive and
+executable SHA-256 values in a versioned manifest, signs its exact bytes with SHA-384, verifies the
+result against the pinned keys, uploads the signatures and manifest to the draft, and only then
+publishes it. If signing is unavailable the release stays a draft and is not visible as latest.
+Prereleases receive no update manifest and are never consumed by `jms update`. `checksums.txt` remains
+for old installers but is not an update trust anchor.
+
+Key rotation is a release, not an online operation. Add the new public key to the Go trust store and
+both installers, configure it as the additional signing key, and publish a release signed by the old
+and new keys. A client from that overlap release trusts both; a later release can drop the old signature.
+Clients older than the overlap cannot be revoked online. If the only trusted private key is lost or
+compromised, recovering old installations requires a trusted reinstall. Treat changing the pinned keys,
+the manifest grammar, the URL/signature contract or installer verification as a security review, and
+keep the Go, POSIX-shell and PowerShell trust copies synchronized.
 
 Pre-release checklist: (1) `main` synced/clean, `gofmt`/vet/unit/race and CI green; (2) real-environment
 changes recorded in checklists with unexecuted items still NOT RUN/BLOCKED; (3) `goreleaser check` and
@@ -254,6 +273,9 @@ carry a verifiable `Version`+`Revision` and review
 authorization create/push the annotated tag, monitor the Release workflow, verify all five archives,
 `checksums.txt`, archive contents (`jms`/`jms.exe`, `LICENSE`, `README.md`), `jms --version` and build
 identity.
+For releases that include update metadata, also verify the manifest and every attached signature
+against the public trust store, use the new installer on a real host, and exercise a signed N-1 to N
+update on each platform; a local fixture is regression, not real-system acceptance.
 
 ## 8. Security and credentials
 

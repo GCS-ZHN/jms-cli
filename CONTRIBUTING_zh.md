@@ -223,9 +223,23 @@ git push origin v1.2.4
 （[.github/workflows/release.yml](.github/workflows/release.yml)）会验证 tag 格式、annotated
 类型与 `main` 可达性，运行普通单测，并由 GoReleaser **v2.20.7** 构建四个 Linux/macOS tar.gz 归档
 （`jms-cli_<version>_<os>_<arch>`）、一个 Windows amd64 zip 与 `checksums.txt`，创建 GitHub
-Release。Windows arm64 不在发布矩阵中。不发布到 PyPI、npm、Homebrew、Scoop 或 WinGet。已发布
+**草稿** Release。Windows arm64 不在发布矩阵中。不发布到 PyPI、npm、Homebrew、Scoop 或 WinGet。已发布
 tag 不可移动或复用；缺陷修复发新补丁版本并在发布说明中解释。`v0.1.0`/`v0.2.0` 是永久的 Python
 历史标签。发布历史与验证状态记录在 [docs/releases_zh.md](docs/releases_zh.md)，不在本文重复。
+
+稳定版 tag 需要在受保护的 `release` 环境中提供 `JMS_RELEASE_SIGNING_KEY` secret：PKCS#8 PEM
+格式的 ECDSA P-384 私钥，其公钥必须已经写入信任列表和两个安装脚本。只有在轮换密钥期间才额外
+配置 `JMS_RELEASE_SIGNING_KEY_PREVIOUS`。secret 只在发布作业中使用，不写入仓库、日志、发布产物
+或构建输出。签名工具读取 GoReleaser 实际生成的归档，把归档和程序的 SHA-256 写入带版本号的
+清单，用 SHA-384 签署清单原始字节，并用固定公钥核对结果；签名和清单先上传到草稿，之后才公开
+release。缺少签名条件时 release 保持草稿，不会成为最新版。预发布不生成更新清单，也不会被
+`jms update` 读取。`checksums.txt` 继续供旧安装器使用，不是更新的信任根。
+
+密钥轮换靠发布完成，不能在线进行。先把新公钥加入 Go 信任列表及两个安装器，将其配置为额外签名
+密钥，发布一个由旧、新密钥共同签名的版本。该过渡版本中的客户端同时信任两者，之后的版本才可
+去掉旧签名。早于过渡版本的客户端无法在线撤销信任。唯一受信私钥丢失或失陷时，旧安装只能通过
+受信重装恢复。修改固定公钥、清单语法、URL/签名契约或安装器校验都应按安全变更评审，并保持 Go、
+POSIX shell 与 PowerShell 中的信任副本同步。
 
 发布前检查：
 
@@ -240,6 +254,8 @@ tag 不可移动或复用；缺陷修复发新补丁版本并在发布说明中�
    [TUNNEL_CHECKLIST.md](testdata/acceptance/TUNNEL_CHECKLIST.md) 真机结果与 NOT RUN 限制。
 5. 创建并推送 annotated tag（需授权），监控 Release 工作流，核对五个归档、`checksums.txt`、归档
    内容（`jms`/`jms.exe`、`LICENSE`、`README.md`）、`jms --version` 与构建身份。
+6. 若版本包含更新元数据，还要用公开信任列表核对清单和每个签名，在真实主机上运行新安装器，并
+   在各平台完成一个已签名的 N-1 到 N 更新；本地测试资源只算回归，不算真实系统验收。
 
 ## 8. 安全与凭据
 

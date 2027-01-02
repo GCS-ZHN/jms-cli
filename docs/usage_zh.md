@@ -748,6 +748,56 @@ jms stat @prod --since 2026-12-27 --until 2026-12-28 --json
 jms stat --timezone Asia/Shanghai --since '2026-12-27 10:00:00'
 ```
 
+### `jms update`
+
+```bash
+jms update
+jms update --check
+jms update --source https://mirror.example/github.com/GCS-ZHN/jms-cli --check
+JMS_RELEASE_BASE=https://mirror.example/github.com/GCS-ZHN/jms-cli jms update
+```
+
+`jms update` 检查配置的发布来源；未指定 `--check` 时安装更新的稳定版。`--check` 仍验证发布信息，
+但不会下载归档或修改文件。`--source` 可以重复，并完整替换来源顺序；`github` 是官方来源的简写。
+未给 `--source` 时，`JMS_RELEASE_BASE` 替换官方来源，变量也未设置时只访问 GitHub。退出码沿用普通
+CLI 契约：检查成功（包括发现问题但有更新）为 0；网络、完整性、安装归属或替换失败为 1；flag
+非法为 2。
+
+只有经过签名发布流水线生成的稳定版构建参与更新。`jms update` 拒绝开发版、预发布版、`go install`
+构建和包管理器管理的安装；不支持降级、固定任意版本、从任意 URL 安装、普通命令启动时自动检查或
+自动提权。这些安装继续使用 `go install` 或原来的包管理器更新。
+
+发布描述是一份带版本号的 ASCII 清单，使用 ECDSA P-384 和 SHA-384 签名。公钥固定在程序及安装器
+中，绝不信任清单或镜像声明的密钥。必须先有一个受信公钥的签名验证通过，才能解析字段。被签名的
+描述固定版本、提交、平台归档及归档和程序的大小与 SHA-256；更新程序检查下载大小和两个哈希，
+解包时只接受指定名称的普通程序文件。拒绝 HTTP，重定向后也一样，没有关闭证书校验的选项。旧的
+`checksums.txt` 仍随版本发布供旧安装器使用，但它不是信任根。
+
+来源必须在 HTTPS 地址下提供 GitHub 的发布布局，包括
+`/releases/latest/download/release.manifest`、每个受信密钥对应的签名文件，以及
+`/releases/download/<tag>/<archive>`。把完整 GitHub 仓库地址写入 `JMS_RELEASE_BASE` 即可使用
+URL 前缀转发。静态镜像必须先复制完描述、签名和归档，再切换自己的“最新”入口；有效但陈旧的镜像
+可以拖延更新，不能强制降级。传输失败可以继续尝试显式列出的下一来源；未知密钥、签名错误、格式
+错误或内容哈希不符会结束本次尝试且不改变安装，也不会跨尝试拼接文件。请求不携带 JumpServer
+凭据、cookie、用户配置或 GitHub token，也不需要登录；系统代理和自定义 CA 设置仍生效。镜像能
+观察请求了哪些版本。
+
+官方安装器会在程序旁写入 `jms-install.receipt`。Unix 记录程序和相对 `jumpserver` 软链，更新以
+原子重命名替换真实程序并保留软链。Windows 记录程序和复制出的别名；一个从已验证新程序启动的
+临时 helper 等待更新进程退出后替换全部已登记文件、验证结果，并在失败时回滚。下一次运行 `jms`
+会等待未完成的事务并报告结果。文件被其他进程占用或目录权限不足会使替换安全失败；`jms` 不结束
+其他进程，也不提权。解压归档的安装没有这份记录，只更新当前真实程序。
+
+存在持久的本地 tunnel/forward owner 时拒绝更新，因为 owner 与客户端要求构建身份一致。先用对应的
+`jms tunnel down` 或 `jms forward down` 停止它们。更新不会重启链路、结束会话或向资产上传新
+helper。已有进程和资产端 helper 保持旧版本；建立新 tunnel 链路前，还需通过资产端流程单独更新
+helper。
+
+安装脚本采用同一套签名清单和镜像规则，并在成功安装后写入记录。Linux/macOS 除 curl、tar 和
+SHA-256 工具外还需要 OpenSSL；Windows PowerShell 5.1+ 使用内置密码学接口。缺少验证工具时直接
+失败，不回退到校验值。安装脚本在执行前无法验证自身，因此脚本本身应从官方仓库或已经信任的副本
+取得；镜像控制可用性，不决定被修改的内容是否可接受。
+
 ## 已知限制
 
 - **平台范围：** 已发布 Linux/macOS（amd64/arm64）与 Windows amd64 客户端。不支持 Windows
@@ -774,6 +824,9 @@ jms stat --timezone Asia/Shanghai --since '2026-12-27 10:00:00'
   钥匙串测试覆盖；CI/无头运行会跳过钥匙串测试。跳过不是通过。
 - **未实现：** JumpServer 管理/管理 API（资产/用户/权限 CRUD）、服务端服务或管理 daemon，
   以及包管理器分发（Homebrew、Scoop、WinGet、PyPI、npm）。发布仅通过 GitHub Releases。
+- **自更新范围：** `jms update` 只替换带发布标记的本机程序。不能更新 `go install` 或包管理器
+  安装、正在运行的 tunnel/forward owner，也不能更新资产端 helper。Windows 替换在更新进程退出后
+  完成；见 [`jms update`](#jms-update)。
 
 相关文档：[README](../README_zh.md)、[tunnel 设计](tunnel_zh.md)、
 [Go 库](library_zh.md)、[发布记录](releases_zh.md)、
