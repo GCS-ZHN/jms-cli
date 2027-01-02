@@ -42,7 +42,7 @@ func TestFakeLS(t *testing.T) {
 		assertExit(t, res, 0, e.secrets)
 		e.assertNoSecrets("ls", res.stdout, res.stderr)
 		assertNoCredentialPatterns(t, "ls", res.combined())
-		for _, want := range []string{"web-01", "db-01", "home_server", "10.0.0.11", "10.0.0.12", "10.0.0.14"} {
+		for _, want := range []string{"web-01", "db-01", "example-asset", "10.0.0.11", "10.0.0.12", "10.0.0.14"} {
 			if !strings.Contains(res.stdout, want) {
 				t.Errorf("ls stdout missing %q:\n%s", want, res.stdout)
 			}
@@ -62,7 +62,7 @@ func TestFakeLS(t *testing.T) {
 				t.Errorf("ls -n 2 stdout missing %q:\n%s", want, res.stdout)
 			}
 		}
-		for _, unwanted := range []string{"home_server", "10.0.0.13", "10.0.0.14"} {
+		for _, unwanted := range []string{"example-asset", "10.0.0.13", "10.0.0.14"} {
 			if strings.Contains(res.stdout, unwanted) {
 				t.Errorf("ls -n 2 listed an asset beyond the limit (%q):\n%s", unwanted, res.stdout)
 			}
@@ -78,7 +78,7 @@ func TestFakeLS(t *testing.T) {
 				t.Errorf("ls -q web stdout missing %q:\n%s", want, res.stdout)
 			}
 		}
-		for _, unwanted := range []string{"db-01", "10.0.0.12", "home_server", "10.0.0.14"} {
+		for _, unwanted := range []string{"db-01", "10.0.0.12", "example-asset", "10.0.0.14"} {
 			if strings.Contains(res.stdout, unwanted) {
 				t.Errorf("ls -q web stdout unexpectedly contains %q:\n%s", unwanted, res.stdout)
 			}
@@ -95,7 +95,7 @@ func TestFakeLS(t *testing.T) {
 		if !strings.Contains(res.stdout, "db-01") {
 			t.Errorf("ls @fake -q db-01 missing db-01:\n%s", res.stdout)
 		}
-		if strings.Contains(res.stdout, "home_server") {
+		if strings.Contains(res.stdout, "example-asset") {
 			t.Errorf("ls @fake -q db-01 returned unrelated asset:\n%s", res.stdout)
 		}
 	})

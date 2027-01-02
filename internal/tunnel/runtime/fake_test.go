@@ -305,7 +305,7 @@ func (f *fakeJS) handle(w http.ResponseWriter, r *http.Request) {
 			"results": []any{
 				map[string]any{
 					"id":       f.assetID,
-					"name":     "home_server",
+					"name":     "example-asset",
 					"address":  "10.0.0.1",
 					"platform": "Linux",
 					"type":     "linux",
@@ -740,7 +740,7 @@ func startRequest(js *fakeJS, account string) StartRequest {
 				Name:    "test",
 				BaseURL: js.srv.URL,
 			},
-			AssetName: "home_server",
+			AssetName: "example-asset",
 			AssetID:   "asset-1",
 			Account:   account,
 			Protocol:  "ssh",

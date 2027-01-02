@@ -492,8 +492,8 @@ func TestSelectProtocol(t *testing.T) {
 func TestResolveAssetExactMatchWins(t *testing.T) {
 	searchPages := map[int]map[string]any{
 		0: searchPage(2,
-			assetJSON("uuid-other", "home_server-old", "10.0.0.2", "Linux", "linux"),
-			assetJSON("uuid-1", "home_server", "192.168.31.78",
+			assetJSON("uuid-other", "example-asset-old", "10.0.0.2", "Linux", "linux"),
+			assetJSON("uuid-1", "example-asset", "192.0.2.78",
 				map[string]any{"name": "Linux"},
 				map[string]any{"value": "host"}),
 		),
@@ -511,14 +511,14 @@ func TestResolveAssetExactMatchWins(t *testing.T) {
 		),
 	}
 	f, sess := loginWithServer(t, "", resolveHandler(t, searchPages, details))
-	asset, err := sess.ResolveAsset(context.Background(), "home_server", "", "")
+	asset, err := sess.ResolveAsset(context.Background(), "example-asset", "", "")
 	if err != nil {
 		t.Fatalf("ResolveAsset: %v", err)
 	}
 	want := Asset{
 		ID:       "uuid-1",
-		Name:     "home_server",
-		Address:  "192.168.31.78",
+		Name:     "example-asset",
+		Address:  "192.0.2.78",
 		Platform: "Linux",
 		Type:     "host",
 		OrgID:    "org-1",
@@ -533,8 +533,8 @@ func TestResolveAssetExactMatchWins(t *testing.T) {
 	if len(searchRecs) != 1 {
 		t.Fatalf("search requests = %d, want 1", len(searchRecs))
 	}
-	if got := searchRecs[0].query.Get("search"); got != "home_server" {
-		t.Errorf("search = %q, want home_server", got)
+	if got := searchRecs[0].query.Get("search"); got != "example-asset" {
+		t.Errorf("search = %q, want example-asset", got)
 	}
 	if got := searchRecs[0].query.Get("limit"); got != "100" {
 		t.Errorf("limit = %q, want 100", got)
@@ -574,7 +574,7 @@ func TestResolveAssetFirstResultWhenNoExactMatch(t *testing.T) {
 func TestResolveAssetExactMatchOnLaterPage(t *testing.T) {
 	searchPages := map[int]map[string]any{
 		0: searchPage(2, assetJSON("uuid-2", "server-aa", "10.0.0.2", "Linux", "linux")),
-		1: searchPage(2, assetJSON("uuid-1", "home_server", "192.168.31.78", "Linux", "linux")),
+		1: searchPage(2, assetJSON("uuid-1", "example-asset", "192.0.2.78", "Linux", "linux")),
 	}
 	details := map[string]map[string]any{
 		"uuid-1": detailFixture(
@@ -583,11 +583,11 @@ func TestResolveAssetExactMatchOnLaterPage(t *testing.T) {
 		),
 	}
 	f, sess := loginWithServer(t, "", resolveHandler(t, searchPages, details))
-	asset, err := sess.ResolveAsset(context.Background(), "home_server", "", "")
+	asset, err := sess.ResolveAsset(context.Background(), "example-asset", "", "")
 	if err != nil {
 		t.Fatalf("ResolveAsset: %v", err)
 	}
-	if asset.ID != "uuid-1" || asset.Name != "home_server" {
+	if asset.ID != "uuid-1" || asset.Name != "example-asset" {
 		t.Errorf("asset = %+v, want exact match uuid-1 from later page", asset)
 	}
 	recs := f.requestsTo(http.MethodGet, assetsPath)

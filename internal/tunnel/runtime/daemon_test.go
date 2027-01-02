@@ -149,11 +149,11 @@ func TestStartStatusFindDownLifecycle(t *testing.T) {
 		t.Fatalf("Find returned a different owner: %s vs %s", found.SocketPath(), client.SocketPath())
 	}
 	// ID-only query matches too.
-	if _, err := mgr.Find(ctx, Query{Server: ServerIdentity{ID: "server-id-1"}, AssetName: "home_server", BuildInfo: testBuildA}); err != nil {
+	if _, err := mgr.Find(ctx, Query{Server: ServerIdentity{ID: "server-id-1"}, AssetName: "example-asset", BuildInfo: testBuildA}); err != nil {
 		t.Fatalf("Find by server ID: %v", err)
 	}
 	// Wrong account is not found.
-	if _, err := mgr.Find(ctx, Query{Server: ServerIdentity{ID: "server-id-1"}, AssetName: "home_server", Account: "root", BuildInfo: testBuildA}); !errors.Is(err, ErrNotFound) {
+	if _, err := mgr.Find(ctx, Query{Server: ServerIdentity{ID: "server-id-1"}, AssetName: "example-asset", Account: "root", BuildInfo: testBuildA}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("Find wrong account error = %v, want ErrNotFound", err)
 	}
 
@@ -1126,7 +1126,7 @@ func TestFindAndDownAmbiguityAcrossAccounts(t *testing.T) {
 	}
 
 	// Empty account matches both: ambiguity for Find, Status and Down.
-	ambiguous := Query{Server: reqUser.Target.Server, AssetName: "home_server", BuildInfo: testBuildA, ProtocolVersion: ProtocolVersion}
+	ambiguous := Query{Server: reqUser.Target.Server, AssetName: "example-asset", BuildInfo: testBuildA, ProtocolVersion: ProtocolVersion}
 	if _, err := mgr.Find(ctx, ambiguous); !errors.Is(err, ErrAmbiguous) {
 		t.Fatalf("Find ambiguous error = %v, want ErrAmbiguous", err)
 	}

@@ -108,7 +108,7 @@ func defaultFakeAssets() []fakeAsset {
 			Protocols: []map[string]any{{"name": "ssh", "id": "proto-3"}},
 		},
 		{
-			ID: "44444444-4444-4444-4444-444444444444", Name: "home_server", Address: "10.0.0.14",
+			ID: "44444444-4444-4444-4444-444444444444", Name: "example-asset", Address: "10.0.0.14",
 			Platform: "Linux", Type: "Linux", OrgID: "org-1",
 			Accounts:  []map[string]any{{"alias": "@USER", "username": "root", "id": "acc-4"}},
 			Protocols: []map[string]any{{"name": "ssh", "id": "proto-4"}},
