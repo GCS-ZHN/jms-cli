@@ -153,7 +153,7 @@ func relayResult(t *testing.T, result <-chan error) error {
 	}
 }
 
-func startRelay(t *testing.T, ctx context.Context, r *relayRemote, out io.Writer) (*os.File, *os.File, <-chan error) {
+func startRelay(t *testing.T, ctx context.Context, r *relayRemote, out io.Writer) (*term.State, *os.File, *os.File, <-chan error) {
 	t.Helper()
 	master, slave, err := openPTY()
 	if err != nil {
@@ -163,11 +163,17 @@ func startRelay(t *testing.T, ctx context.Context, r *relayRemote, out io.Writer
 		_ = master.Close()
 		_ = slave.Close()
 	})
+	// Capture the baseline before Relay can enter raw mode: the relay goroutine
+	// and the test body run concurrently.
+	before, err := term.GetState(int(slave.Fd()))
+	if err != nil {
+		t.Fatal(err)
+	}
 	done := make(chan error, 1)
 	go func() {
 		done <- Relay(ctx, r, Options{In: slave, Out: out})
 	}()
-	return master, slave, done
+	return before, master, slave, done
 }
 
 func TestRelayInputOutputCtrlCAndRestore(t *testing.T) {
@@ -314,7 +320,7 @@ func TestRelayDefersExitByteWhileGuarded(t *testing.T) {
 func TestRelayRemoteCloseAndContextCancel(t *testing.T) {
 	t.Run("remote_close", func(t *testing.T) {
 		r := newRelayRemote()
-		_, _, done := startRelay(t, context.Background(), r, &lockedBuffer{})
+		_, _, _, done := startRelay(t, context.Background(), r, &lockedBuffer{})
 		awaitRelayReady(t, r)
 		_ = r.Close()
 		if err := relayResult(t, done); err != nil {
@@ -324,11 +330,7 @@ func TestRelayRemoteCloseAndContextCancel(t *testing.T) {
 	t.Run("context_cancel", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		r := newRelayRemote()
-		_, slave, done := startRelay(t, ctx, r, &lockedBuffer{})
-		before, err := term.GetState(int(slave.Fd()))
-		if err != nil {
-			t.Fatal(err)
-		}
+		before, _, slave, done := startRelay(t, ctx, r, &lockedBuffer{})
 		awaitRelayReady(t, r)
 		cancel()
 		if err := relayResult(t, done); !errors.Is(err, context.Canceled) {
