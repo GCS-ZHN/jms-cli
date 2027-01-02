@@ -50,7 +50,7 @@ limitation was carried forward, not fixed), Windows and real Linux behavior. Evi
 
 P2 completed the public Go library (the root `jms` package facade), release configuration
 and Go CI/CD, and the Python mainline cleanup. Python v0.2.0 stayed available only through
-its existing tag. Go `v1.0.0` was the first Go release; the current release is `v1.2.3`.
+its existing tag. Go `v1.0.0` was the first Go release; the current release is `v1.3.0`.
 
 ## Issue #10: tunnel rsync stdin backpressure
 
@@ -138,3 +138,7 @@ control plane must stay responsive, and bounded memory must be counted in bytes.
   `benchmarks/tunnel-forward/` (`REPORT.md` is the v1.2.2 baseline; `REPORT-post-opt.md` and
   `REPORT-retest-20270101.md` cover the optimization). Final v1.2.3 artifacts were not
   separately benchmarked or live-accepted; the Windows asset-side helper remains unsupported.
+- **v1.3.0** — signed P-384 self-update (`jms update`) and verified installers using a versioned
+  signed release manifest; in-place `jms config update` CLI and library `Store.Update`; `Ctrl+]`
+  pressed during an active `trz`/`tsz` transfer is deferred until the transfer completes.
+  Tunnel/forward data plane and protocol versions are unchanged from v1.2.3.

@@ -19,10 +19,13 @@
 - `jms tunnel` 按目标启动本地 owner 与资产侧临时的 `jms serve` helper；二者均由客户端发起、
   用完即退出，不是 JumpServer 服务或通用 daemon。目标语法：`<asset>[@<server>]`；最后一个 `@`
   分隔资产与服务器别名，省略服务器时使用配置的默认服务器。
-- 当前发布版本：Go **v1.2.3**（上一版本 v1.2.2；v1.2.0 新增 `forward`、交互式登录 trzsz 与
+- 当前发布版本：Go **v1.3.0**（上一版本 v1.2.3；v1.2.0 新增 `forward`、交互式登录 trzsz 与
   Windows amd64 客户端）。Go **1.27.5+**（以 `go.mod` 为准）；模块
   `github.com/GCS-ZHN/jms-cli`；许可证 MITNC-1.0。Python v0.2.0 只保留在历史标签
   `v0.1.0`/`v0.2.0` 中。
+- **v1.3.0 行为：** `jms update` 与安装器只信任由程序及脚本内固定 ECDSA P-384 公钥签名的
+  带版本发布描述；`jms config update`/`Store.Update` 原地修改既有 alias，并保留其后端与
+  默认服务器选择；活动 `trz`/`tsz` 传输期间按下的 `Ctrl+]` 会被记录，并在传输完成后退出。
 - **v1.2.3 行为：** 健康的 tunnel 链路是纯数据面。每次 `--via tunnel` Open
   （`exec`/`login`/`sftp`/`ssh-pipe`）与每条新 `forward` TCP 连接都复用已建立的 SSH/helper
   链路，不做 `RevalidateAsset`、不访问 JumpServer API、不创建连接 token。校验/token 只在链路
@@ -423,7 +426,8 @@ Python v0.2.0 已从主线移除，只保留在 `v0.1.0`/`v0.2.0` 标签中；Go
 移除本地 MCP server；**v1.1.1** 新增 stdin 字节 credit 背压与 `--stdin-window`；**v1.2.0**
 新增 `forward`、原生交互式登录 trzsz 与 Windows amd64 客户端；**v1.2.1** 修复 tunnel 会话续期/
 热替换；**v1.2.2** 修复 helper 在常见 PATH 目录的查找；**v1.2.3** 让健康 tunnel/forward 链路
-成为纯数据面。逐版本验证、tag 提交、产物核对与未完成项见
+成为纯数据面；**v1.3.0** 新增签名 P-384 自更新与可验证安装器、原地配置更新，以及终端传输
+期间延迟 `Ctrl+]` 退出。逐版本验证、tag 提交、产物核对与未完成项见
 [docs/releases_zh.md](docs/releases_zh.md)；精简的 P0/P1/issue-10 记录见
 [docs/history.md](docs/history.md)；真实验收证据与 NOT RUN 项保留在
 `testdata/acceptance/*CHECKLIST.md`；性能报告在

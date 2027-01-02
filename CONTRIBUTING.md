@@ -9,7 +9,7 @@
 
 ## 1. Principles and scope
 
-- The main line is Go (since **v1.0.0**); current release is **v1.2.3**. Released platforms are
+- The main line is Go (since **v1.0.0**); current release is **v1.3.0**. Released platforms are
   **Linux/macOS** (amd64/arm64 tar.gz) and the **Windows amd64 client** (zip, since v1.2.0). Windows
   assets, Windows arm64 and an asset-side Windows helper are out of scope. Real Windows acceptance still
   has open/retest items in [WINDOWS_CHECKLIST.md](testdata/acceptance/WINDOWS_CHECKLIST.md) and

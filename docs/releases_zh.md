@@ -12,7 +12,7 @@
 `amd64` 客户端 `zip`（自 v1.2.0 起）与 `checksums.txt`。项目只发布到
 GitHub Releases。
 
-带签名更新机制的稳定版还会发布 `release.manifest` 与独立的 ECDSA P-384
+自 v1.3.0 起，带签名更新机制的稳定版还会发布 `release.manifest` 与独立的 ECDSA P-384
 签名。安装器和 `jms update` 以清单作为可信来源；`checksums.txt` 继续用于旧
 安装器和人工检查。v1.2.3 及更早版本没有更新机制，因此不能自更新。
 
@@ -20,7 +20,8 @@ GitHub Releases。
 
 | 版本 | 类型 | 摘要 |
 |---|---|---|
-| **v1.2.3**（当前） | 缺陷修复 | 健康的 tunnel/forward 链路成为纯数据面：不再逐操作或逐连接做资产 revalidation、访问 JumpServer API 或创建 token；校验与 token 创建只发生在链路建立/重建时，并发重建共享一次尝试。消除了 v1.2.2 在 `forward` 上测得的逐连接开销。 |
+| **v1.3.0**（当前） | 功能 | 签名 P-384 自更新（`jms update`）与可验证的 Linux/macOS/Windows 安装器；原地 `jms config update` CLI 与库方法 `Store.Update`；活动 `trz`/`tsz` 传输期间延迟 `Ctrl+]` 退出。tunnel/forward 数据面与协议版本沿用 v1.2.3。 |
+| v1.2.3 | 缺陷修复 | 健康的 tunnel/forward 链路成为纯数据面：不再逐操作或逐连接做资产 revalidation、访问 JumpServer API 或创建 token；校验与 token 创建只发生在链路建立/重建时，并发重建共享一次尝试。消除了 v1.2.2 在 `forward` 上测得的逐连接开销。 |
 | v1.2.2 | 缺陷修复 | 裸 helper 名（默认 `jms`）使用显式常见 `PATH` 前缀（`$HOME/.local/bin`、`$HOME/bin`、`/usr/local/bin`、`/opt/homebrew/bin`、`/usr/bin`、`/bin`、`/usr/local/sbin`、`/usr/sbin`、`/sbin`）加继承的 `PATH` 查找；含 `/` 的显式路径按原样执行。 |
 | v1.2.1 | 缺陷修复 | tunnel Web 会话过期：owner 用内存续期凭据刷新被拒绝的 API 会话；自动续期失败时，下一次复用命令重新登录一次，经 `RenewSession` 热替换会话，不重建 owner、不丢 forward 映射、不重放已开始操作。`tunnel status` 不含 `auth` 字段。 |
 | v1.2.0 | 功能 | owner 持有的本地 TCP 端口转发（`jms forward up|status|down`）；`jms login` 原生交互式 `trz`/`tsz` 传输；Windows `amd64` 客户端。本地控制协议 1→2，helper RPC 2→3。 |

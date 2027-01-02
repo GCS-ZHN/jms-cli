@@ -29,7 +29,7 @@ decision is in `SKILL.md`; failures and limits are in
 - `tunnel up` requires all helper capabilities; `forward up` also requires all
   helper capabilities when it creates or attaches to an owner.
 - Version gates: `tunnel`, `serve`, `--via tunnel`, and `stat` need v1.1.0+;
-  `forward` needs v1.2.0+; current release v1.2.3. If `jms --help` lacks the
+  `forward` needs v1.2.0+; current release v1.3.0. If `jms --help` lacks the
   command, upgrade instead of inventing flags.
 
 ## `tunnel` commands

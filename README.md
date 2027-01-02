@@ -24,11 +24,13 @@ asset; neither is a JumpServer service or a general-purpose daemon.
 - `jms-cli` is the project name; `jms` is the binary, config name and Go
   package name. The installers also expose `jumpserver` (`jumpserver.exe` on
   Windows) as an alias for `jms`.
-- **Current release: Go v1.2.3** — a tunnel/forward bugfix release. A healthy
-  tunnel link is a pure data plane: `--via tunnel` operations and new
-  `forward` TCP connections reuse the established link without per-operation
-  or per-connection asset revalidation, JumpServer API calls or new connection
-  tokens. See [release history](docs/releases.md) and
+- **Current release: Go v1.3.0** — a feature release adding signed P-384
+  self-update and verified Linux/macOS/Windows installers, in-place
+  `jms config update` (with library `Store.Update`), and deferred `Ctrl+]`
+  exit during active `trz`/`tsz` transfers. Release installers and
+  `jms update` verify a release manifest signed by the ECDSA P-384 key pinned
+  in the program; the v1.2.3 pure-data-plane tunnel behavior is unchanged.
+  See [release history](docs/releases.md) and
   [GitHub Releases](https://github.com/GCS-ZHN/jms-cli/releases).
 
 ## Features
@@ -36,7 +38,8 @@ asset; neither is a JumpServer service or a general-purpose daemon.
 - **Remote commands** — `jms exec` over KoKo SSH or WebSocket (`auto` prefers
   SSH and falls back only during connection setup).
 - **Interactive terminal** — `jms login` with raw PTY, resize propagation,
-  `Ctrl+]` exit and native local `trz`/`tsz` transfers on SSH/tunnel.
+  `Ctrl+]` exit (deferred until an active `trz`/`tsz` transfer completes) and
+  native local `trz`/`tsz` transfers on SSH/tunnel.
 - **File transfer** — `jms sftp` (parallel workers, recursive trees, chunking,
   MD5 verification/retry, same-asset relay) and `jms ssh-pipe` for rsync `-e`.
 - **Tunnels** — `jms tunnel up|status|down` reuses one authenticated KoKo SSH
@@ -46,7 +49,12 @@ asset; neither is a JumpServer service or a general-purpose daemon.
 - **Audit snapshot** — `jms stat` reads only the current user's asset sessions
   and platform logins for a fixed half-open window, with sanitized JSON.
 - **Configuration** — multi-server YAML v2, OS-keyring-first credentials, AES
-  file fallback, explicit v1→v2 migration, and encrypted Web-login reuse.
+  file fallback, in-place `jms config update`, explicit v1→v2 migration, and
+  encrypted Web-login reuse.
+- **Self-update** — `jms update` verifies a signed ECDSA P-384 release
+  manifest, supports HTTPS mirrors through `JMS_RELEASE_BASE`, atomically
+  replaces release-marked local executables, and never updates asset-side
+  helpers.
 - **Go library** — import `github.com/GCS-ZHN/jms-cli` (package `jms`) for
   config, authentication, terminals and transfers without CLI side effects.
 
@@ -112,7 +120,7 @@ sudo ln -sfn jms /usr/local/bin/jumpserver
 
 ```bash
 go install github.com/GCS-ZHN/jms-cli/cmd/jms@latest
-go install github.com/GCS-ZHN/jms-cli/cmd/jms@v1.2.3   # pin a release
+go install github.com/GCS-ZHN/jms-cli/cmd/jms@v1.3.0   # pin a release
 ```
 
 `go install` binaries are not release-marked and refuse `jms update`; update

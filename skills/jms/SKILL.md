@@ -42,8 +42,9 @@ archived Python implementation are outside this skill.
   with the installed binary or docs, report the drift and ask; do not guess.
   Check `--help` before relying on a flag this skill does not list.
 
-Version gates (current release v1.2.3): `forward` requires v1.2.0 or newer;
-`tunnel`, `serve`, `--via tunnel`, and `stat` require v1.1.0 or newer. If
+Version gates (current release v1.3.0): `forward` requires v1.2.0 or newer;
+`tunnel`, `serve`, `--via tunnel`, and `stat` require v1.1.0 or newer;
+`config update` requires v1.3.0 or newer. If
 `jms --help` lacks the command, the installed binary predates it; say so and
 use a newer build instead of inventing flags.
 

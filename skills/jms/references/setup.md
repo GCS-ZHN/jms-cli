@@ -21,7 +21,8 @@ jms config migrate [alias] [--credential-backend auto|keyring|aes]
   saves nothing. Do not run it or answer its prompts; ask the user to run it in
   their own terminal.
 - `config update <alias>` edits an existing alias in place and is interactive
-  only, with no flags. It shows the current host/username as defaults; empty
+  only, with no flags; it requires v1.3.0 or newer. It shows the current
+  host/username as defaults; empty
   host, username, password, or OTP secret keeps the current value. A non-empty
   password asks for confirmation; a mismatch aborts without writing. Entering
   `-` for the OTP secret removes the stored secret (later logins fall back to

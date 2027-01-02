@@ -1,8 +1,8 @@
 # Tunnel、serve、forward 与 stat 设计
 
 > 主语言：英文；中文翻译见本文，英文原文为 [tunnel.md](tunnel.md)。
-> 本文是 `jms tunnel`、资产侧 `jms serve`、`jms forward` 与 `jms stat` 以当前工作树为准（v1.2.3 加发布后的
-> CLI 细化）的设计、协议与验收范围参考（面向维护者与高级用户）。完整命令、flag、退出码、状态字段表与
+> 本文是 `jms tunnel`、资产侧 `jms serve`、`jms forward` 与 `jms stat` 以当前工作树为准（v1.3.0；
+> tunnel/forward 数据面自 v1.2.3 起未变）的设计、协议与验收范围参考（面向维护者与高级用户）。完整命令、flag、退出码、状态字段表与
 > 用户可见限制见 [usage_zh.md](usage_zh.md)；架构与凭据模型见 [DEVELOP_zh.md](../DEVELOP_zh.md)；真实验收见
 > [TUNNEL_CHECKLIST.md](../testdata/acceptance/TUNNEL_CHECKLIST.md) 与
 > [FORWARD_CHECKLIST.md](../testdata/acceptance/FORWARD_CHECKLIST.md)；基准见

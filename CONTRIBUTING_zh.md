@@ -9,7 +9,7 @@
 
 ## 1. 基本原则与范围
 
-- 主线为 Go（自 **v1.0.0** 起）；当前发布版本是 **v1.2.3**。发布平台为 **Linux/macOS**
+- 主线为 Go（自 **v1.0.0** 起）；当前发布版本是 **v1.3.0**。发布平台为 **Linux/macOS**
   （amd64/arm64 tar.gz）与 **Windows amd64 客户端**（zip，自 v1.2.0 起）。Windows 资产机、
   Windows arm64 与资产侧 Windows helper 不在范围内。真实 Windows 验收仍有未完成/待复测项，
   记录在 [WINDOWS_CHECKLIST.md](testdata/acceptance/WINDOWS_CHECKLIST.md) 与

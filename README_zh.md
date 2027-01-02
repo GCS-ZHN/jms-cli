@@ -20,18 +20,21 @@ Tunnel 功能会在工作站按目标启动本地 owner 进程，并在资产侧
   交互登录需要真实终端（Unix TTY 或支持 VT 输出的 Windows 控制台）。
 - `jms-cli` 是项目名；`jms` 是二进制名、配置名与 Go 包名。安装脚本还会提供
   `jumpserver` 别名（Windows 为 `jumpserver.exe`）。
-- **当前发布版本：Go v1.2.3** —— tunnel/forward 缺陷修复版本。健康的 tunnel
-  链路成为纯数据面：`--via tunnel` 操作与新的 `forward` TCP 连接直接复用既有
-  链路，不再逐操作或逐连接做资产 revalidation、访问 JumpServer API 或创建新的
-  连接 token。详见[发布记录](docs/releases_zh.md)与
+- **当前发布版本：Go v1.3.0** —— 功能版本：新增签名 P-384 自更新与可验证的
+  Linux/macOS/Windows 安装器、原地 `jms config update`（以及库方法
+  `Store.Update`），并让活动 `trz`/`tsz` 传输期间的 `Ctrl+]` 退出延迟到传输
+  完成后执行。发布安装器与 `jms update` 会校验由程序内固定的 ECDSA P-384
+  公钥签名的发布描述；v1.2.3 的纯数据面 tunnel 行为保持不变。详见
+  [发布记录](docs/releases_zh.md)与
   [GitHub Releases](https://github.com/GCS-ZHN/jms-cli/releases)。
 
 ## 功能
 
 - **远程命令** —— `jms exec` 支持 KoKo SSH 与 WebSocket（`auto` 优先 SSH，
   仅在连接建立阶段回退）。
-- **交互终端** —— `jms login` 提供原始 PTY、窗口大小同步、`Ctrl+]` 退出，
-  以及 SSH/tunnel 上默认启用的本地 `trz`/`tsz` 传输。
+- **交互终端** —— `jms login` 提供原始 PTY、窗口大小同步、`Ctrl+]` 退出
+  （活动 `trz`/`tsz` 传输期间延迟到传输完成），以及 SSH/tunnel 上默认启用的
+  本地 `trz`/`tsz` 传输。
 - **文件传输** —— `jms sftp`（并行 worker、递归目录、分块、MD5 校验/重试、
   同资产中继）与供 rsync `-e` 使用的 `jms ssh-pipe`。
 - **Tunnel** —— `jms tunnel up|status|down` 让 `exec`/`login`/`sftp`/
@@ -41,7 +44,10 @@ Tunnel 功能会在工作站按目标启动本地 owner 进程，并在资产侧
 - **审计快照** —— `jms stat` 只读取当前用户在固定半开窗口内的资产会话与平台
   登录记录，输出脱敏 JSON。
 - **配置** —— 多服务器 YAML v2、优先系统钥匙串的凭据后端、AES 文件回退、
-  显式 v1→v2 迁移与加密的 Web 登录状态复用。
+  原地 `jms config update`、显式 v1→v2 迁移与加密的 Web 登录状态复用。
+- **自更新** —— `jms update` 校验 ECDSA P-384 签名发布描述，支持通过
+  `JMS_RELEASE_BASE` 使用 HTTPS 镜像，原子替换带发布标记的本机程序，绝不更新
+  资产端 helper。
 - **Go 库** —— 引入 `github.com/GCS-ZHN/jms-cli`（包名 `jms`），可分别使用
   配置、认证、终端与传输能力，不产生 CLI 副作用。
 
@@ -102,7 +108,7 @@ sudo ln -sfn jms /usr/local/bin/jumpserver
 
 ```bash
 go install github.com/GCS-ZHN/jms-cli/cmd/jms@latest
-go install github.com/GCS-ZHN/jms-cli/cmd/jms@v1.2.3   # 固定版本
+go install github.com/GCS-ZHN/jms-cli/cmd/jms@v1.3.0   # 固定版本
 ```
 
 `go install` 产物没有发布标记，会拒绝 `jms update`，应继续用 `go install`

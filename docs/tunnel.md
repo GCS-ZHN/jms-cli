@@ -2,7 +2,7 @@
 
 > Primary language: English. Chinese translation: [tunnel_zh.md](tunnel_zh.md).
 > Design/protocol/acceptance reference for `jms tunnel`, asset-side `jms serve`, `jms forward` and `jms stat` as of the
-> current tree (v1.2.3 plus post-release CLI clarifications; maintainers/advanced users). Commands, flags, exit codes,
+> current tree (v1.3.0; tunnel/forward data plane unchanged since v1.2.3; maintainers/advanced users). Commands, flags, exit codes,
 > the full status field table and user-facing limitations: [usage.md](usage.md). Architecture/credential model:
 > [DEVELOP.md](../DEVELOP.md).
 > Acceptance: [TUNNEL_CHECKLIST.md](../testdata/acceptance/TUNNEL_CHECKLIST.md),

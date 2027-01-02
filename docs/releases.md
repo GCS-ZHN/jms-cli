@@ -13,17 +13,18 @@ the GoReleaser workflow. Each release publishes Linux/macOS `amd64`/`arm64`
 `tar.gz` archives, a Windows `amd64` client `zip` (since v1.2.0), and
 `checksums.txt`. The project is released on GitHub Releases only.
 
-Stable releases produced with the signed updater publish an additional
-`release.manifest` and detached ECDSA P-384 signatures. The manifest is the
-trusted source for installers and `jms update`; `checksums.txt` remains for
-legacy installers and manual inspection. The update mechanism was not present
-in v1.2.3 and earlier, so those binaries cannot update themselves.
+Since v1.3.0, stable releases produced with the signed updater publish an
+additional `release.manifest` and detached ECDSA P-384 signatures. The manifest
+is the trusted source for installers and `jms update`; `checksums.txt` remains
+for legacy installers and manual inspection. The update mechanism was not
+present in v1.2.3 and earlier, so those binaries cannot update themselves.
 
 ## Versions at a glance
 
 | Version | Type | Summary |
 |---|---|---|
-| **v1.2.3** (current) | Bugfix | Healthy tunnel/forward links become a pure data plane: no per-operation or per-connection asset revalidation, JumpServer API calls or token creation; validation and token creation happen only on link establish/rebuild, and concurrent rebuilds share one attempt. Removes the v1.2.2 per-connection penalty measured on `forward`. |
+| **v1.3.0** (current) | Feature | Signed P-384 self-update (`jms update`) and verified Linux/macOS/Windows installers; in-place `jms config update` CLI and library `Store.Update`; deferred `Ctrl+]` exit during active `trz`/`tsz` transfers. Tunnel/forward data plane and protocol versions are unchanged from v1.2.3. |
+| v1.2.3 | Bugfix | Healthy tunnel/forward links become a pure data plane: no per-operation or per-connection asset revalidation, JumpServer API calls or token creation; validation and token creation happen only on link establish/rebuild, and concurrent rebuilds share one attempt. Removes the v1.2.2 per-connection penalty measured on `forward`. |
 | v1.2.2 | Bugfix | Bare helper names (default `jms`) are resolved with an explicit common `PATH` prefix (`$HOME/.local/bin`, `$HOME/bin`, `/usr/local/bin`, `/opt/homebrew/bin`, `/usr/bin`, `/bin`, `/usr/local/sbin`, `/usr/sbin`, `/sbin`) plus the inherited `PATH`; explicit paths containing `/` run as given. |
 | v1.2.1 | Bugfix | Tunnel Web-session expiry: the owner renews a rejected API session with in-memory refresh credentials; on renewal failure the next reusing command logs in once and hot-swaps the session through `RenewSession` without recreating the owner, losing forward mappings or replaying started operations. `tunnel status` has no `auth` field. |
 | v1.2.0 | Feature | Owner-managed local TCP port forwarding (`jms forward up|status|down`); native interactive `trz`/`tsz` transfers in `jms login`; Windows `amd64` client. Local control protocol 1→2, helper RPC 2→3. |

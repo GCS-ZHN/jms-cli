@@ -19,9 +19,13 @@
   client-initiated, exit when done, and are not JumpServer services or general-purpose daemons. Target
   syntax: `<asset>[@<server>]`; the last `@` separates asset and server alias, and an omitted server uses
   the configured default.
-- Current release: Go **v1.2.3** (previous v1.2.2; v1.2.0 added `forward`, interactive-login trzsz and
+- Current release: Go **v1.3.0** (previous v1.2.3; v1.2.0 added `forward`, interactive-login trzsz and
   the Windows amd64 client). Go **1.27.5+** per `go.mod`; module `github.com/GCS-ZHN/jms-cli`; license
   MITNC-1.0. Python v0.2.0 exists only in the historical `v0.1.0`/`v0.2.0` tags.
+- **v1.3.0 behavior:** `jms update` and the installers trust only a versioned release manifest signed by
+  the ECDSA P-384 keys pinned in the program and scripts; `jms config update`/`Store.Update` modify an
+  existing alias in place while preserving its backend and default-server selection; `Ctrl+]` pressed
+  during an active `trz`/`tsz` transfer is recorded and exits after the transfer completes.
 - **v1.2.3 behavior:** a healthy tunnel link is a pure data plane. Every `--via tunnel` Open
   (`exec`/`login`/`sftp`/`ssh-pipe`) and every new `forward` TCP connection reuses the established
   SSH/helper link with zero `RevalidateAsset`, JumpServer API calls or token creation. Validation/tokens
@@ -463,6 +467,8 @@ caching and `skills/jms`, and removed the local MCP server; **v1.1.1** added std
 backpressure and `--stdin-window`; **v1.2.0** added `forward`, native interactive-login trzsz and the
 Windows amd64 client; **v1.2.1** fixed tunnel session renewal/hot-swap; **v1.2.2** fixed helper lookup
 through common PATH directories; **v1.2.3** made the healthy tunnel/forward link a pure data plane.
+**v1.3.0** added signed P-384 self-update and verified installers, in-place config update and deferred
+`Ctrl+]` exit during terminal transfers.
 Per-release verification, tag commits, asset checks and open items are in
 [docs/releases.md](docs/releases.md); condensed P0/P1/issue-10 records are in
 [docs/history.md](docs/history.md); real acceptance and NOT RUN items remain in
