@@ -30,10 +30,12 @@
 - Released platforms: **Linux/macOS** (amd64/arm64 tar.gz) and the **Windows amd64 client** (zip, since
   v1.2.0). Windows assets, Windows arm64 and asset-side Windows helpers are unsupported; real Windows
   acceptance still has open/retest items in
-  [WINDOWS_CHECKLIST.md](testdata/acceptance/WINDOWS_CHECKLIST.md),
-  [FORWARD_CHECKLIST.md](testdata/acceptance/FORWARD_CHECKLIST.md) and
-  [TRZSZ_CHECKLIST.md](testdata/acceptance/TRZSZ_CHECKLIST.md), and released/compiling/partial pass is
-  not full acceptance. Interactive login needs a real terminal. `tunnel`/`forward`/`serve`/`stat` and the
+  [WINDOWS_CHECKLIST.md](testdata/acceptance/WINDOWS_CHECKLIST.md) and
+  [TRZSZ_CHECKLIST.md](testdata/acceptance/TRZSZ_CHECKLIST.md).
+  [FORWARD_CHECKLIST.md](testdata/acceptance/FORWARD_CHECKLIST.md) records all nine WIN-FWD rows PASS
+  (scope exclusions), and its remaining FWD-5/FWD-8 PARTIAL and FWD-9 NOT RUN are non-Windows.
+  Released/compiling/partial pass is not full acceptance. Interactive login needs a real terminal.
+  `tunnel`/`forward`/`serve`/`stat` and the
   Web auth cache are CLI-only with no public library API.
 
 ## 2. Layered architecture and dependency rules
@@ -322,7 +324,7 @@ prepend to `PATH` and set `GOTOOLCHAIN=local`.
 | Live tests (`TestLive*`, `TestLiveConfigAddInteractiveKeyring`) | `JMS_E2E=1` + `JMS_TEST_HOST/USERNAME/PASSWORD/OTP/ASSET`; interactive keyring additionally needs non-CI + OTP + unique-service precheck | not run (no credentials); interactive keyring is maintainer-only |
 | `internal/tunnel/{rpc,helper,runtime}`, `internal/stat`, CLI tunnel/forward/stat tests | none on Linux/macOS; real local PTY/subprocess/Unix socket; fake KoKo binds loopback `:2222` and skips if busy | run with `CI=1`; offline regression, not acceptance |
 | `internal/jumpserver` revalidate/handoff tests | none (httptest/fake HTTP) | run with `CI=1`; regression only |
-| Windows client | `GOOS=windows GOARCH=amd64 CGO_ENABLED=0` vet/build/test compile is required regression; CI `windows-latest` runs vet/test/build/smoke | real console, Credential Manager, ACL/named pipe, detach, forward and full matrix per `WINDOWS_CHECKLIST.md` / `FORWARD_CHECKLIST.md` |
+| Windows client | `GOOS=windows GOARCH=amd64 CGO_ENABLED=0` vet/build/test compile is required regression; CI `windows-latest` runs vet/test/build/smoke | real console, Credential Manager, ACL/named pipe, detach, forward and full matrix per `WINDOWS_CHECKLIST.md` and `TRZSZ_CHECKLIST.md` (`FORWARD_CHECKLIST.md`'s Windows rows are PASS) |
 
 SKIP is never PASS: missing credentials, no keyring or no desktop session map to BLOCKED/NOT RUN; a real
 failure is FAIL with a redacted error. `e2e/` has no tunnel/stat live tests; never invent them or cite
@@ -340,22 +342,15 @@ fake runs as acceptance.
   `testdata/acceptance/*CHECKLIST.md` and update [e2e/README.md](e2e/README.md) when commands/gates
   change. Historical Python acceptance is not Go evidence.
 - **Tunnel/forward data-plane changes require a real benchmark regression.** Any change touching the
-  established data path or its latency/throughput triggers this; unit/race tests or old reports are
-  insufficient. Use a real authorized JumpServer/KoKo, real asset and matching helper; same target/time
-  window, strict serial, rotated path order, at least 3 rounds, comparing jms forward, direct asset SSH
-  forwarding, raw forwarding and official KoKo forwarding. Report connection-to-first-byte latency
-  (sequential, 8-way, 16-way; p50/p95/max/errors) and steady-state 64 B echo RTT (p50/p95); add iperf3,
-  parallel streams, loaded probe latency (or equivalent) and sshping when throughput, backpressure,
-  concurrency or large transfers are involved. jms must stay in direct SSH's latency class with no
-  user-perceivable delay and no per-connection/per-operation validation, API or token cost; explain
-  residual milliseconds. Unmeasured items stay NOT RUN with redacted logs; never substitute old reports
-  or fakes. Commit a Markdown report (Version+Revision, commands, environment, tables, gaps, NOT RUN,
-  cleanup) and a reproducible script (prefer `scripts/run_bench.py`) under `benchmarks/tunnel-forward/`;
-  raw `results/` is local/gitignored; no secrets or real identities; do not overwrite local
-  `results/main/`. Full protocol: [CONTRIBUTING.md](CONTRIBUTING.md).
+  established data path or its latency/throughput triggers the mandatory gate defined solely in
+  [CONTRIBUTING.md](CONTRIBUTING.md) §3. Follow that section for required formal phases, the 3-round
+  minimum and the non-formal reference-only supplement, report contents, the reproducible script and raw-artifact
+  rules. Unit/race tests and old reports cannot substitute; if no real environment is available, stop
+  and report rather than merging.
 - **Windows.** Cross-compile/vet/test-compile is required regression; CI `windows-latest` runs tests.
   Real console/Credential Manager/ACL/named pipe/detach/forward/full matrix needs a real Windows host per
-  the checklists; cross-compilation, CI unit tests or old Python issue 1 are not acceptance.
+  `WINDOWS_CHECKLIST.md` and `TRZSZ_CHECKLIST.md` (`FORWARD_CHECKLIST.md`'s Windows rows are PASS);
+  cross-compilation, CI unit tests or old Python issue 1 are not acceptance.
 
 ## 10. Release, versioning, CI and GoReleaser
 

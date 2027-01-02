@@ -10,7 +10,7 @@ Baseline: the pre-optimization `jms 1.2.2` report is [REPORT.md](REPORT.md) (the
 > **2027-01-01 follow-up full retest:** The throughput/parallel/loaded/sshping items
 > marked NOT RUN in this report were completed on the same optimized production code
 > (revision `e2deedf`, production code identical to `9d6bcf2`; 4-stream parallel is a
-> single-round reference only), and core was repeated; see
+> single-round reference-only supplement under CONTRIBUTING.md §3), and core was repeated; see
 > [REPORT-retest-20270101.md](REPORT-retest-20270101.md) and the locally ignored
 > `results/retest-20270101/` (not distributed with the repository). This report
 > remains the first-round record from that time.
@@ -51,7 +51,7 @@ make windows-compile-check                    # Windows amd64 vet/build/test-com
 
 ## 3. Benchmark method
 
-- **Four paths**: raw (local direct TCP to the asset benchserver), direct (stock OpenSSH `-N -T -L` key forwarding to the asset sshd), koko (stock OpenSSH no-PTY session + official three-part direct-login format `user@asset-account@asset-address`, waiting for KoKo to register the VS Code/forwarding session before use), jms (`jms tunnel up --serve-command /tmp/jms-opt-9d6bcf2/jms` + `jms forward up`, default `--stdin-window 1MiB`).
+- **Four paths**: raw (local direct TCP to the asset benchserver), direct (stock OpenSSH `-N -T -L` key forwarding to the asset sshd), koko (stock OpenSSH no-PTY session + official three-part direct-login format `user@asset-account@asset-address`, waiting for KoKo to register the VS Code/forwarding session before use), jms (`jms tunnel up --serve-command <tmp>/jms-opt-<build>/jms` + `jms forward up`, default `--stdin-window 1MiB`).
 - **New-connection first byte**: from local application `connect()` to receiving the first byte sent by the target benchserver after accept, fully including local TCP, the forwarding layers and asset-side target connection; not just the local TCP handshake. Per path per round: 15 sequential connections, 8 concurrent × 8 connections, 16 concurrent × 16 connections; 3 rounds total, 36 connect measurement JSONs.
 - **Steady-state latency**: 64 B ping-pong 80 times per path per round (3 rounds, 240 samples, 1 in flight), plus 5 rounds × 50-burst; 24 latency measurement JSONs total.
 - **Fairness**: all paths established simultaneously, same machine and target; strictly serial, no other network tasks during measurement; rotated order each round, health check of all four paths before each round; 60 measurement records total, all successful, 0 errors.
@@ -108,8 +108,8 @@ Old baseline numbers come from the local baseline summary `results/main/summary.
 
 After optimization we attempted `--phases iperf,parallel,load` (with optional sshping planned), but setup on the asset failed before measurement began:
 
-- At 09:51 the first attempt started remote benchserver (pid 924764) and iperf3 (pid 924978); while validating the helper, the asset control-plane SSH reported `Read from remote host <asset-host>: Operation timed out?` / `Broken pipe` (rc=255). The control link timed out again during cleanup; the runner log recorded the exact PIDs still alive, which were then cleaned up via SSH `kill -TERM` and `/tmp/jms-bench.FOcKJm` was confirmed absent. No measurement was taken in that attempt.
-- After the instruction to stop network operations, setup was cancelled (attempt2, pid 928920 cleaned up by the runner, directory `/tmp/jms-bench.IU4ktY` deleted).
+- At 09:51 the first attempt started remote benchserver (pid 924764) and iperf3 (pid 924978); while validating the helper, the asset control-plane SSH reported `Read from remote host <asset-host>: Operation timed out?` / `Broken pipe` (rc=255). The control link timed out again during cleanup; the runner log recorded the exact PIDs still alive, which were then cleaned up via SSH `kill -TERM` and `/tmp/jms-bench.<run>` was confirmed absent. No measurement was taken in that attempt.
+- After the instruction to stop network operations, setup was cancelled (attempt2, pid 928920 cleaned up by the runner, directory `/tmp/jms-bench.<run>` deleted).
 - Raw failure logs and metadata are kept locally in `results/post-opt-throughput/NOT_RUN.md`, `attempt1-setup-failed/` and `attempt2-cancelled/` (all gitignored, not committed).
 - Therefore this report does not report post-optimization throughput, 4-concurrency, loaded probe or sshping numbers, nor treat old baseline throughput as post-optimization results. The core acceptance question (new-connection and steady-state latency) is covered by 60 successful measurements.
 
@@ -130,11 +130,11 @@ After optimization we attempted `--phases iperf,parallel,load` (with optional ss
   ```sh
   cd benchmarks/tunnel-forward
   python3 scripts/run_bench.py \
-    --jms-bin /tmp/jms-opt-9d6bcf2/jms-darwin-arm64 \
-    --serve-command /tmp/jms-opt-9d6bcf2/jms \
+    --jms-bin <tmp>/jms-opt-<build>/jms-darwin-arm64 \
+    --serve-command <tmp>/jms-opt-<build>/jms \
     --outdir results/post-opt-rerun --phases connect,latency --rounds 3
   ```
 
   Full phase usage and parameters are in [BENCH_RUNNER.md](BENCH_RUNNER.md).
-- Cleanup: at the end of the formal core run, local jms owner/forward, direct/KoKo SSH, askpass and local ports were verified cleaned; `jms tunnel status --json` and `jms forward status --json` were empty. Remote benchserver/iperf3 processes and temporary directories were cleaned (including the lead's exact termination of residual PIDs from the first attempt). The test helper path `/tmp/jms-opt-9d6bcf2` was a temporary benchmark build, cleaned after verification; baseline `results/main/` was not modified.
+- Cleanup: at the end of the formal core run, local jms owner/forward, direct/KoKo SSH, askpass and local ports were verified cleaned; `jms tunnel status --json` and `jms forward status --json` were empty. Remote benchserver/iperf3 processes and temporary directories were cleaned (including the lead's exact termination of residual PIDs from the first attempt). The test helper path `<tmp>/jms-opt-<build>` was a temporary benchmark build, cleaned after verification; baseline `results/main/` was not modified.
 - Credentials: result files, logs and report contain no passwords, OTP, Bearer/cookie, connection tokens or config ciphertext; user config mtime was not modified.

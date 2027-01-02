@@ -14,7 +14,7 @@ Test target: JumpServer CE 4.10.18 / KoKo on `<asset>` (`<asset-host>`); the ass
 Baseline: pre-optimization `jms 1.2.2` in [REPORT.md](REPORT.md); first-round post-optimization core benchmark in
 [REPORT-post-opt.md](REPORT-post-opt.md). This report completes the throughput, parallel,
 loaded-latency and sshping items marked **NOT RUN** in the first round, and re-verifies new-connection/steady-state
-latency (4-stream parallel is a single-round reference, see 3.4).
+latency (4-stream parallel is a single-round reference-only supplement, see 3.4).
 
 ## 1. Conclusions
 
@@ -31,11 +31,11 @@ latency (4-stream parallel is a single-round reference, see 3.4).
    raw 4.27/9.84, direct 5.27/12.84, KoKo 5.97/11.80, jms **6.58/14.28 ms**; jms is only about 1.3 ms p50 above direct,
    with 0 samples >150 ms. `sshping 0.6.0` also shows jms interactive echo in the same range as direct/KoKo
    (5.47 vs 5.15 / 5.88 ms).
-3. **Single-stream throughput is the same order as before the upgrade, with fluctuation mainly from the link; 4-stream parallel is a single-round reference only.** iperf3 single-stream upload 3-round medians:
+3. **Single-stream throughput is the same order as before the upgrade, with fluctuation mainly from the link; 4-stream parallel is a single-round reference-only supplement.** iperf3 single-stream upload 3-round medians:
    raw 23.2, direct 22.3, KoKo 22.5, jms **21.7 MiB/s**; jms r0 had one 16.0 MiB/s pulled down by network/link
    (with 3 slow/zero 1 s bins), r1/r2 were 22.5/21.7. Single-stream download: raw 21.7, direct 21.4,
    KoKo 21.0, jms **17.7 MiB/s** (all paths encountered a network dip in r1; jms r2 was 22.0). 4-stream parallel
-   only 1 round (deviates from the AGENTS.md minimum of 3 rounds; reference only): upload jms 22.9 MiB/s (direct 22.7,
+   only 1 round (recorded as a reference-only supplement under CONTRIBUTING.md §3; not a formal-phase result): upload jms 22.9 MiB/s (direct 22.7,
    KoKo 24.1, raw 20.1); download jms 17.0 MiB/s below the other paths in the same round (21.0–22.2);
    a single round cannot determine whether there is a regression, see 3.4.
 4. **Loaded latency is dominated by shared SSH/network; jms has no systematic degradation.** Clean load run (`load-attempt5`):
@@ -44,11 +44,12 @@ latency (4-stream parallel is a single-round reference, see 3.4).
    direct 82.7/125.1, KoKo 82.9/110.3, jms **45.7/66.8 ms** (the 1 MiB window actively throttles, less queueing),
    but jms upload had 3 zero-throughput 250 ms bins in 3 rounds, max gap **704 ms**, and two probes >500 ms;
    this is the existing data-plane window/RTT jitter residual, untouched by the optimization and not a new stutter-level regression.
-5. **All previously NOT RUN items are now completed (4-stream parallel is a single-round reference), with raw data.** All formal phases this run:
-   core (two complete runs), iperf, parallel, load (attempt 5), sshping (attempt 2)
-   all exited 0 and cleaned up cleanly; failed attempts were due to transient asset control-plane/Wi-Fi timeouts or one wrong parameter path
-   and are retained in the results directories without being cited as valid data. Formal results have no **NOT RUN** items; the only deviation from the 3-round rule
-   is 4-stream parallel (1 round only); conclusion boundary in 3.4 and Section 4.
+5. **All previously NOT RUN items were run (4-stream parallel is a reference-only supplement, not a completed formal phase), with raw data.** This run covered
+   core (two complete runs), iperf, parallel (reference-only supplement), load (attempt 5), sshping (attempt 2);
+   all exited 0 and cleaned up cleanly. Failed attempts were due to transient asset control-plane/Wi-Fi timeouts or one wrong parameter path
+   and are retained in the results directories without being cited as valid data. All formal phases meet the 3-round rule;
+   4-stream parallel is retained only as a reference-only supplement (1 round) and leaves parallel throughput
+   unresolved; conclusion boundary in 3.4 and Section 4.
 
 ## 2. Build, environment and benchmark method
 
@@ -69,7 +70,7 @@ latency (4-stream parallel is a single-round reference, see 3.4).
   custom benchserver/benchclient add per-request RTT, first-byte connection latency and loaded probe. All measurements strictly
   serial, rotated path order, health check before each round. Core did **two complete 3-round runs** (`core`,
   `core-attempt3`), presented merged below with outliers listed separately; iperf3 and load 3 rounds each, sshping 3/target;
-  4-stream parallel only 1 round (`--parallel-rounds 1`, deviating from the AGENTS.md minimum of 3 rounds, reference only).
+  4-stream parallel only 1 round (`--parallel-rounds 1`, recorded as a reference-only supplement under CONTRIBUTING.md §3; not a formal-phase result).
 - **Benchmark-script hardening this round** (benchmark scripts only; does not affect product code or the measured data plane):
   fixed remote multi-PID cleanup where comma concatenation made `kill` ineffective; cleanup failures/residuals enter failures and propagate as a
   non-zero exit code; cleanup command transient failures retry, and verification success avoids false alarms; health checks add up to 3 short retries;
@@ -176,7 +177,7 @@ jms parallel upload is on par with standard SSH (22.9); download 17.0 is below s
 jms throughput disadvantage in this run; the direction is download and is unrelated to the optimization changes
 (download has no RPC credit window; production data-plane code unchanged), more likely a random dip during that
 KoKo/Wi-Fi window; the result is reference only and 4-stream download was not repeated. This section has only 1 round, not
-satisfying the AGENTS.md minimum of 3 rounds, so no claim of no parallel throughput regression can be made from it; if
+satisfying the CONTRIBUTING.md §3 formal-phase minimum of 3 rounds, so no claim of no parallel throughput regression can be made from it; if
 window/RPC optimization continues or formal parallel throughput acceptance is needed, at least 3 rounds should be added.
 
 ### 3.5 10 s full load + probe (authoritative run `load-attempt5`, 3 rounds)
@@ -233,7 +234,7 @@ test). All 12 sshping runs succeeded.
   and download/loaded-latency fluctuations are within the existing network/KoKo fluctuation range in the old baseline; jms full-load upload occasional
   0.3–0.7 s stalls are the existing residual of the default window and link jitter. 4-stream parallel only 1 round: jms upload same order as direct, download
   17.0 MiB/s low; neither proves nor provides evidence to judge parallel throughput regression; if further optimization is needed, evaluate
-  `--stdin-window` and RPC/window design separately, and follow AGENTS benchmark rules to run at least 3 rounds.
+  `--stdin-window` and RPC/window design separately, and follow CONTRIBUTING.md §3 benchmark rules to run at least 3 rounds.
 - **DSH Web**: after the new-connection optimization, page loading/reconnects no longer carry the old 100–280 ms extra API
   latency; long-connection steady-state extra latency is about 1–2 ms. If the real DSH Web still stutters noticeably, focus on:
   1) Wi-Fi/KoKo occasional 20–30 s control-plane/link timeouts and full-load upload stalls (not jms new-connection logic);
@@ -258,7 +259,7 @@ All **formal** phases this run succeeded; the following are retained failed/anom
 | `sshping-attempt2` | 11:05–11:06 sshping | **Formally valid**, 4 targets × 3 runs all succeeded | Adopted |
 | `recheck-load` | 11:07 load (single round) | Retest for the attempt2 anomaly; jms/KoKo upload and download returned to normal | Retained as environmental anomaly evidence |
 | `core`, `core-attempt3` | 10:50 / 11:17 core | **Both formally valid** (3 full rounds each); each had one batch network outlier, see 3.1 | Merged statistics with outliers listed separately |
-| `parallel` | 10:55 parallel | Only 1 round (`--parallel-rounds 1`), does not meet the AGENTS.md minimum of 3 rounds; jms download 17.0 MiB/s below other paths in the same round | Reference only, not repeated; no claim of no parallel throughput regression, needs further runs |
+| `parallel` | 10:55 parallel | Only 1 round (`--parallel-rounds 1`), a reference-only supplement; does not meet the CONTRIBUTING.md §3 formal-phase minimum of 3 rounds; jms download 17.0 MiB/s below other paths in the same round | Reference only, not repeated; no claim of no parallel throughput regression, needs further runs |
 
 **Environmental facts**: during the test, asset control-plane SSH (port 22) and KoKo occasionally had 20–30 s timeouts/connection resets,
 and raw ports/HTTP also occasionally timed out; ICMP RTT jumped between 3.5–154 ms many times. The runner's
@@ -278,7 +279,7 @@ No fake/old data was used to replace current-build results; formal phases have n
   commits/releases.
 - The iperf3 protocol-session `cookie` field was removed from this round's result JSON (not an authentication credential; no effect on measurements);
   no passwords/OTP/tokens/credentials were found in the remaining files; the committed sanitized report contains no real credentials or environment identities.
-- Round deviation: 4-stream parallel only 1 round (see 3.4/Section 5); other formal phases meet the minimum 3 rounds.
+- Reference-only supplement: 4-stream parallel only 1 round (see 3.4/Section 5); other formal phases meet the CONTRIBUTING.md §3 minimum of 3 rounds.
 - Benchmark script fixes in `scripts/run_bench.py`; run instructions updated in `BENCH_RUNNER.md`.
 - Cleanup: all formal/failed-attempt local direct/KoKo SSH processes, jms owner/forward, remote
   benchserver/iperf3 were precisely cleaned by the runner and verified; the pre-uploaded temporary asset helper was deleted,

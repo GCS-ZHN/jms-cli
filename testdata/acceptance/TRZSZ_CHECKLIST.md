@@ -6,7 +6,7 @@ created temporary directories and removed after the run.
 
 | ID | Check | Result |
 |---|---|---|
-| TRZ-1 | Default `jms login home_server@home` over SSH opens a shell and `Ctrl+]` exits 0 with the trzsz stream filter installed | PASS |
+| TRZ-1 | Default `jms login <asset>@<server>` over SSH opens a shell and `Ctrl+]` exits 0 with the trzsz stream filter installed | PASS |
 | TRZ-2 | Remote `tsz` download through `--download-path` transfers a 2 MiB random binary file with embedded control bytes; local SHA-256 matches | PASS |
 | TRZ-3 | Download without `--download-path` calls the local chooser callback and completes when the callback returns a directory | PASS, with a test-only chooser substitute |
 | TRZ-4 | Remote `trz` upload invokes the local chooser callback, uploads a 1 MiB random binary file, remote SHA-256 matches, and `Ctrl+]` exits 0 | PASS, with a test-only chooser substitute |

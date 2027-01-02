@@ -67,14 +67,14 @@ JMS_E2E=1 \
 JMS_TEST_HOST='https://jump.example.com' \
 JMS_TEST_USERNAME='alice' \
 JMS_TEST_PASSWORD='...' \
-JMS_TEST_ASSET='home_server' \
+JMS_TEST_ASSET='<asset>' \
 JMS_TEST_OTP='...' \
 go test ./e2e -run '^TestLive(LS|MFAWithOTP|ConfigAddInteractiveAES|ExecSSH)$' -v -count=1
 
 # 2b. CLI real-keychain live test alone (desktop, real HOME, temp --config,
 #     unique alias, cleanup via config remove -y). Run once; do not run routinely.
 JMS_E2E=1 JMS_TEST_HOST='https://jump.example.com' JMS_TEST_USERNAME='alice' \
-JMS_TEST_PASSWORD='...' JMS_TEST_ASSET='home_server' JMS_TEST_OTP='...' \
+JMS_TEST_PASSWORD='...' JMS_TEST_ASSET='<asset>' JMS_TEST_OTP='...' \
 go test ./e2e -run '^TestLiveConfigAddInteractiveKeyring$' -v -count=1
 
 # Prebuilt binary instead of building ./cmd/jms:
@@ -249,7 +249,7 @@ environment.
 
 | ID | Requirement | Method (exact) | Pass criteria | Status / evidence |
 | --- | --- | --- | --- | --- |
-| C1 | Real dual login + asset listing (`ls`, optional keyword search for `JMS_TEST_ASSET`) | `JMS_E2E=1 JMS_TEST_HOST=... JMS_TEST_USERNAME=... JMS_TEST_PASSWORD=... [JMS_TEST_OTP=...] [JMS_TEST_ASSET=...] go test ./e2e -run '^TestLiveLS$' -v -count=1` | Exit 0; non-empty asset output; configured asset found by `-q`; no secret/ciphertext/Bearer/cookie patterns; temp config unchanged, 0600 | **PASS (2026-12-27, lead's live run with transient creds)** — `TestLiveLS` passed on authorized server (asset `home_server`); verifier did not run live tests. |
+| C1 | Real dual login + asset listing (`ls`, optional keyword search for `JMS_TEST_ASSET`) | `JMS_E2E=1 JMS_TEST_HOST=... JMS_TEST_USERNAME=... JMS_TEST_PASSWORD=... [JMS_TEST_OTP=...] [JMS_TEST_ASSET=...] go test ./e2e -run '^TestLiveLS$' -v -count=1` | Exit 0; non-empty asset output; configured asset found by `-q`; no secret/ciphertext/Bearer/cookie patterns; temp config unchanged, 0600 | **PASS (2026-12-27, lead's live run with transient creds)** — `TestLiveLS` passed on authorized server (asset `<asset>`); verifier did not run live tests. |
 | C2 | Real MFA/TOTP login with configured OTP secret | Same creds with `JMS_TEST_OTP`; `go test ./e2e -run '^TestLiveMFAWithOTP$' -v -count=1` | Exit 0; no OTP secret in output. Note: this is only evidence of MFA if the server actually challenges; the fake tests cover both MFA discriminator fields regardless | **PASS (2026-12-27, lead's live run)** — `TestLiveMFAWithOTP` passed. Server-side MFA enforcement was separately validated by the lead's real probe; the CLI harness itself cannot observe whether the server challenged. |
 | C3 | Real `exec -b ssh`: stdout, stderr separation, remote exit-code propagation (42, 7/127 covered in fake), POSIX asset; fast-exit and delayed-exit output behavior | Same creds + `JMS_TEST_ASSET` (POSIX): `go test ./e2e -run '^TestLiveExecSSH$' -v -count=1` | Exit-0 stdout exact; remote stdout never in stderr; **immediate** `exit 42`: exit code 42, empty stdout, no generic `Error:`, captured output **best-effort/optional** (if delivered, stderr only); **delayed** (`sleep 0.3; exit 42`): exit 42, empty stdout, captured stdout on stderr exactly once, remote stderr best-effort (stderr-only if delivered), no generic `Error:`; timeout exits 1 promptly; unknown asset exits 1 cleanly; `-b ws` exits 1 not implemented; no secrets | **PASS (2026-12-27, lead's final live rerun after Task-6)** — `TestLiveExecSSH` exit 0; immediate exit 42 delivered no output on this run (allowed upstream behavior), delayed exit delivered stdout on stderr exactly once, exit codes/timeout/unknown asset/`-b ws` all passed. Evidence: Python stdout loss 3/10; `sleep 0.3` restored stdout 8/8; see P0-L1. |
 | C4 | Real interactive `config add --credential-backend aes`: validates login, stores v2 AES 0600, usable, no leak | Same creds + `JMS_TEST_OTP` (needed for OTP prompt/MFA): `go test ./e2e -run '^TestLiveConfigAddInteractiveAES$' -v -count=1` | PTY exit 0; v2, backend aes, opaque id, encrypted password (+OTP) independently decrypted; 0600; `config list` and `ls` succeed; no plaintext/ciphertext/secret in output | **PASS (2026-12-27, lead's live run)** — `TestLiveConfigAddInteractiveAES` passed. |
@@ -493,11 +493,11 @@ Cleanup risks / residual notes:
 
 The verifier had no `JMS_TEST_*` and did not run live tests. The lead ran the
 live suite with transient credentials from the authorized installed client
-against the authorized server (asset `home_server`):
+against the authorized server (asset `<asset>`):
 
 ```bash
 JMS_E2E=1 JMS_TEST_HOST=... JMS_TEST_USERNAME=... JMS_TEST_PASSWORD=... \
-JMS_TEST_ASSET=home_server JMS_TEST_OTP=... \
+JMS_TEST_ASSET=<asset> JMS_TEST_OTP=... \
 go test ./e2e -run '^TestLive' -v -count=1
 ```
 

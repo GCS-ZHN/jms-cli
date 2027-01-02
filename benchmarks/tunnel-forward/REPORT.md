@@ -247,7 +247,7 @@ Conclusion: 4 MiB is enough for jms upload to reach the raw limit of that round 
 - Scripts and source: `cmd/benchserver`, `cmd/benchclient`, `internal/benchproto`, `scripts/run_suite.py`, `scripts/analyze.py`, `scripts/run_sshping.py`; usage in `README.md`.
 - Reproduction tools (iperf3 3.18, sshping 0.6.0, Go builds) were placed in temporary `.work/` and deleted after verification; prepare them again per `README.md`.
 - Credentials: results and reports contain no JumpServer/SSH passwords, OTP, Bearer/cookie/token; the `cookie` field in raw iperf3 JSON is only the iperf3 test protocol session identifier, not an authentication credential. Official KoKo tests passed password and TOTP via in-memory/Unix-socket askpass.
-- Cleanup: stopped and verified no residual jms owner/forward, direct and KoKo OpenSSH forwarding; remote benchserver/iperf3 stopped, remote temporary directory `<asset-home>/.cache/jms-perf.HsqDsE` deleted; local `.work` and fetch/build temporary files cleaned. The previously failed 3080 mapping was not restored.
+- Cleanup: stopped and verified no residual jms owner/forward, direct and KoKo OpenSSH forwarding; remote benchserver/iperf3 stopped, remote temporary directory `<asset-home>/.cache/jms-perf.<run>` deleted; local `.work` and fetch/build temporary files cleaned. The previously failed 3080 mapping was not restored.
 
 Reproduction outline:
 

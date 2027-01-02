@@ -191,8 +191,9 @@ are English.
   a Windows asset-side helper are unsupported. Real Windows acceptance still
   has open/partial items in
   [WINDOWS_CHECKLIST.md](testdata/acceptance/WINDOWS_CHECKLIST.md). Do not use
-  Windows rsync (including cwRsync/Cygwin) as `ssh-pipe -e`; use `jms sftp` or
-  `--via tunnel`. Redirected interactive stdin/stdout is rejected.
+  Windows rsync (including cwRsync/Cygwin) as `ssh-pipe -e`, even with
+  `--via tunnel`; use `jms sftp` (direct or `sftp --via tunnel`). Redirected
+  interactive stdin/stdout is rejected.
 - **rsync downloads:** `jms ssh-pipe` downloads may hang for files larger than
   about 4 KB because of KoKo channel half-close behavior. Only uploads are
   supported; use `jms sftp` for downloads.

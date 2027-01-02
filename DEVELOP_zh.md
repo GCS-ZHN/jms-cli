@@ -31,10 +31,11 @@
 - 发布平台：**Linux/macOS**（amd64/arm64 tar.gz）与 **Windows amd64 客户端**（zip，自
   v1.2.0 起）。Windows 资产机、Windows arm64 与资产侧 Windows helper 明确不支持；真实 Windows
   验收仍有未完成/待复测项，记录在
-  [WINDOWS_CHECKLIST.md](testdata/acceptance/WINDOWS_CHECKLIST.md)、
-  [FORWARD_CHECKLIST.md](testdata/acceptance/FORWARD_CHECKLIST.md) 与
-  [TRZSZ_CHECKLIST.md](testdata/acceptance/TRZSZ_CHECKLIST.md)；已发布、能编译或部分通过不等于
-  完整验收。交互式登录需要真实终端。`tunnel`/`forward`/`serve`/`stat` 与 Web 认证缓存是
+  [WINDOWS_CHECKLIST.md](testdata/acceptance/WINDOWS_CHECKLIST.md) 与
+  [TRZSZ_CHECKLIST.md](testdata/acceptance/TRZSZ_CHECKLIST.md)。
+  [FORWARD_CHECKLIST.md](testdata/acceptance/FORWARD_CHECKLIST.md) 记录九个 WIN-FWD 行全部 PASS
+  （scope exclusions），其余 FWD-5/FWD-8 PARTIAL 与 FWD-9 NOT RUN 是非 Windows 项；已发布、能
+  编译或部分通过不等于完整验收。交互式登录需要真实终端。`tunnel`/`forward`/`serve`/`stat` 与 Web 认证缓存是
   CLI-only，不提供公开库 API。
 
 ## 2. 分层架构与依赖规则
@@ -300,7 +301,7 @@ make check                 # fmt-check vet test-race build
 | 实时测试（`TestLive*`、`TestLiveConfigAddInteractiveKeyring`） | `JMS_E2E=1` + `JMS_TEST_HOST/USERNAME/PASSWORD/OTP/ASSET`；交互钥匙串另需非 CI + OTP + 唯一服务预检 | 不运行（无凭据）；交互钥匙串仅维护者手动 |
 | `internal/tunnel/{rpc,helper,runtime}`、`internal/stat`、CLI tunnel/forward/stat 测试 | Linux/macOS 无门控；真实本地 PTY/子进程/Unix socket；fake KoKo 绑定 loopback `:2222`，占用则 skip | 以 `CI=1` 运行；离线回归，不是验收 |
 | `internal/jumpserver` revalidate/handoff 测试 | 无（httptest/fake HTTP） | 以 `CI=1` 运行；仅回归 |
-| Windows 客户端 | `GOOS=windows GOARCH=amd64 CGO_ENABLED=0` vet/build/test 包编译是必需回归；CI `windows-latest` 跑 vet/test/build/smoke | 真实控制台、Credential Manager、ACL/命名管道、detach、forward 与完整矩阵需按 `WINDOWS_CHECKLIST.md`/`FORWARD_CHECKLIST.md` 在真机执行 |
+| Windows 客户端 | `GOOS=windows GOARCH=amd64 CGO_ENABLED=0` vet/build/test 包编译是必需回归；CI `windows-latest` 跑 vet/test/build/smoke | 真实控制台、Credential Manager、ACL/命名管道、detach、forward 与完整矩阵需按 `WINDOWS_CHECKLIST.md` 与 `TRZSZ_CHECKLIST.md` 在真机执行（`FORWARD_CHECKLIST.md` 的 Windows 行均为 PASS） |
 
 SKIP 永远不等于 PASS：缺凭据、无钥匙串或无桌面会话记为 BLOCKED/NOT RUN；真实失败记为 FAIL 并保留
 脱敏错误。`e2e/` 没有 tunnel/stat live 测试；不要虚构，也不要用 fake 运行作为验收。
@@ -314,20 +315,13 @@ SKIP 永远不等于 PASS：缺凭据、无钥匙串或无桌面会话记为 BLO
   PATH 安装是测试产物，不是产品路径。结果记录到对应的 `testdata/acceptance/*CHECKLIST.md`，命令/
   门控变更时同步更新 [e2e/README.md](e2e/README.md)。历史 Python 验收不是 Go 证据。
 - **Tunnel/forward 数据面变更必须做真实基准回归。** 任何触及已建立数据路径或其延迟/吞吐的改动
-  都触发此要求；单测/race 或旧报告不足。使用真实授权 JumpServer/KoKo、真实资产与匹配构建
-  helper；相同目标/时间窗、严格串行、轮换路径顺序、至少 3 轮，对比 jms forward、直连资产 SSH
-  转发、raw 转发与官方 KoKo 转发。报告新建连接到对端首字节延迟（顺序、8 路、16 路；p50/p95/
-  最大/错误数）与稳态 64 B echo RTT（p50/p95）；涉及吞吐、背压、并发流或大文件时还要加 iperf3、
-  并行流、满载 probe 延迟（或等价严格指标）与 sshping。jms 必须与直连 SSH 处于同一延迟量级，
-  不得有用户可感知的额外延迟，不得重新引入每连接/每操作的校验、API 或 token 开销；残余毫秒级
-  差距须解释。未测项保持 NOT RUN 并保留脱敏日志；不得用旧报告或 fake 替代。把 Markdown 报告
-  （Version+Revision、命令、环境、结果表、残余差距、NOT RUN、清理记录）与可复现脚本（优先
-  `scripts/run_bench.py`）提交到 `benchmarks/tunnel-forward/`；原始 `results/` 仅本地并被
-  gitignore；报告/脚本不得含 secrets 或真实环境身份；不得覆盖本地 `results/main/`。完整协议见
-  [CONTRIBUTING_zh.md](CONTRIBUTING_zh.md)。
+  都触发 [CONTRIBUTING_zh.md](CONTRIBUTING_zh.md) 第 3 节定义的强制门禁。必需正式阶段、至少
+  3 轮与 reference-only 补充（不计入正式阶段）、报告内容、可复现脚本与原始产物规则均以该节为准。单测/race 或旧
+  报告不足以替代；没有真实环境时停止并报告，不要合并。
 - **Windows。** 交叉编译/vet/测试包编译是必需回归；CI `windows-latest` 运行测试。真实控制台/
-  Credential Manager/ACL/命名管道/detach/forward/完整矩阵需按清单在真实 Windows 主机执行；交叉
-  编译、CI 单测或旧 Python issue 1 都不是验收。
+  Credential Manager/ACL/命名管道/detach/forward/完整矩阵需按 `WINDOWS_CHECKLIST.md` 与
+  `TRZSZ_CHECKLIST.md` 在真实 Windows 主机执行（`FORWARD_CHECKLIST.md` 的 Windows 行均为
+  PASS）；交叉编译、CI 单测或旧 Python issue 1 都不是验收。
 
 ## 10. 发布、版本、CI 与 GoReleaser
 
