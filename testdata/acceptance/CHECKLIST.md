@@ -16,8 +16,11 @@ with `e2e/README.md` (commands, env vars, pass/fail definitions).
 - Do not run with `set -x`, and do not paste `JMS_TEST_*` values into a shell
   history/transcript. The harness redacts known secrets in its own output.
 - Use a temp config copy for any real-config experiment; never run mutating
-  commands (`config add/migrate/remove/set-default`) against the user's real
+  commands (`config add/update/migrate/remove/set-default`) against the user's real
   config path. `ls`/`list` should still be pointed at a copy or temp path.
+- `config update` currently has unit/CLI regression coverage only (fake
+  keyring and fake login); it has no black-box e2e or real-keyring acceptance
+  row in this checklist.
 - On macOS Keychain, only use isolated aliases/server IDs (the opt-in test does
   this) and verify cleanup. Do not modify production entries.
 

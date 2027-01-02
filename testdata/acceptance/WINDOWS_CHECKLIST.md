@@ -55,7 +55,7 @@ or copied configuration files may appear in this record.
 |---|---|---|---|
 | WIN-4 | `config add` with keyring backend | Credential Manager stores the entries under the `jms-cli` service; YAML contains no plaintext secret | NOT RUN |
 | WIN-5 | `config add` with AES backend, then resolve | AES encrypted secret round-trips; file is under `%APPDATA%\jms\config.yaml` by default | NOT RUN |
-| WIN-6 | `config list`, `remove`, `migrate`, `set-default` | Preserve documented behavior and exit codes; no broad credential deletion | NOT RUN |
+| WIN-6 | `config update`, `list`, `remove`, `migrate`, `set-default` | Preserve documented behavior and exit codes; no broad credential deletion | NOT RUN |
 | WIN-7 | `jms ls` / `jms stat` with default config path and explicit `--config` | Works from `%APPDATA%`; explicit path wins | NOT RUN |
 | WIN-8 | Auth cache warm hit/cold miss, `cache status`, `cache clear` | Cache is under the per-user local cache directory; clear removes only cache state | NOT RUN |
 | WIN-9 | Inspect auth cache directory ACL and files | Only the current user (plus SYSTEM/Administrators as allowed) can read/write; reparse points are rejected | NOT RUN |

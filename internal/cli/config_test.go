@@ -99,6 +99,7 @@ func TestConfigMissingAndMalformed(t *testing.T) {
 	t.Run("missing_config_commands_fail_cleanly", func(t *testing.T) {
 		commands := [][]string{
 			{"config", "list"},
+			{"config", "update", "x"},
 			{"config", "remove", "x", "-y"},
 			{"config", "set-default", "x"},
 			{"config", "migrate", "--credential-backend", "aes"},
@@ -122,7 +123,7 @@ func TestConfigMissingAndMalformed(t *testing.T) {
 
 	t.Run("malformed_config_is_not_overwritten", func(t *testing.T) {
 		bad := "version: 1.0\nservers: [this is: not valid yaml\n"
-		for _, args := range [][]string{{"config", "list"}, {"config", "migrate", "--credential-backend", "aes"}} {
+		for _, args := range [][]string{{"config", "list"}, {"config", "update", "x"}, {"config", "migrate", "--credential-backend", "aes"}} {
 			h := newHarness(t)
 			h.writeConfig(bad)
 			full := append(append([]string{}, args...), "--config", h.configPath)
@@ -963,7 +964,7 @@ func TestHelpAndUsage(t *testing.T) {
 		for _, args := range [][]string{{"config", "--help"}, {"config"}} {
 			code := h.run(args...)
 			h.requireExit(code, 0)
-			for _, want := range []string{"add", "list", "remove", "set-default", "migrate"} {
+			for _, want := range []string{"add", "update", "list", "remove", "set-default", "migrate"} {
 				requireContains(t, "config help", h.out(), want)
 			}
 			requireNotContains(t, "config help", h.out(), "--config")

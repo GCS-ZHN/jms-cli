@@ -183,8 +183,8 @@ registration (edges omitted).
   its per-user profile/ACL boundary, not POSIX mode.
 - **Schema v2.** `version: 2.0` plus random persistent `id`, `host`, `username`, `credential_backend:
   keyring|aes`. Keyring mode writes no secrets; AES writes `enc:v1:` ciphertext. v1 stays readable;
-  `config migrate` is explicit. **Python v0.2.0 cannot read v2 keyring config**; migration is not
-  reversible.
+  `config add`/`config update` upgrade the file on write and `config migrate` is explicit. **Python
+  v0.2.0 cannot read v2 keyring config**; migration is not reversible.
 - **Backends.** `auto` is a write-time preference: keyring first, AES fallback with a non-secret warning;
   `keyring` fails instead of falling back; `aes` forces file encryption. Reads follow the recorded
   backend with no automatic downgrade. `Load`/`config list` read metadata only and never touch the
@@ -193,6 +193,17 @@ registration (edges omitted).
   to alias/host. Stage new-id entries, atomically commit YAML, then delete the old id; cleanup failure
   only warns. Delete **only exact current-id accounts**; never `DeleteAll`, enumerate, match alias/host
   or batch-delete. `config remove` takes one alias with confirmation (`-y/--yes` skips).
+- **Update path.** `config update` keeps alias, default and recorded backend (keyring stays keyring, aes
+  stays aes; a legacy v1 entry upgrades to v2 using AES); use `config migrate`/`config set-default` to
+  change the backend/default. It applies any subset of host/username/password/OTP (empty keeps, `-` for
+  OTP removes), resolves only kept credentials, re-encrypts kept AES secrets under a changed
+  `host`/`username`, stages a fresh id, and deletes superseded keyring entries only after commit
+  (cleanup warnings). Validation before write is CLI-level: the CLI merges via the internal read-only
+  `ResolveUpdate` (which returns an opaque state snapshot), authenticates with full dual auth incl. MFA,
+  then calls internal `UpdateIfUnchanged`, which refuses to commit if the target entry or a kept
+  credential changed during validation; library `Store.Update` does not contact JumpServer, but it still
+  enforces the alias, required-field, OTP set/clear and backend constraints. An explicit keyring write
+  failure never downgrades to AES.
 - **Real-keyring red lines.** Never call a real system keyring with a temporary `HOME` (macOS keychain
   dialogs). Real tests keep the real HOME, use temp `--config` and unique service/alias, and delete only
   exact recorded accounts; they skip before touching the keyring under CI/CD, headless Linux, unsupported
@@ -267,11 +278,13 @@ registration (edges omitted).
   `errors.go`. Exported symbols need doc comments; signatures expose no `internal/` types; error
   sentinels/types work with `errors.Is/As`.
 - **Configuration:** `OpenStore`, `OpenStoreWithKeyring`, `LoadConfig`, `Store` methods
-  `Path`/`Load`/`Resolve`/`Add`/`Remove`/`SetDefault`/`Migrate`, types
-  `AppConfig`/`ServerConfig`/`SaveReport`/`CredentialBackend`/`Keyring`, constant `KeyringService`. Store
-  methods are synchronous and context-less. `Load` never touches the keyring; only `Resolve` retrieves
-  secrets, strictly from the recorded backend. Custom `Keyring` returns `ErrSecretNotFound` for missing
-  accounts.
+  `Path`/`Load`/`Resolve`/`Add`/`Update`/`Remove`/`SetDefault`/`Migrate`, types
+  `AppConfig`/`ServerConfig`/`ServerUpdate`/`SaveReport`/`CredentialBackend`/`Keyring`, constant
+  `KeyringService`. Store methods are synchronous and context-less. `Load` never touches the keyring;
+  only `Resolve` and kept-credential resolution during `Update` retrieve secrets, strictly from the
+  recorded backend. `Update` keeps alias/default/recorded backend, stages a fresh id and validates only
+  the non-empty required fields (full login validation is CLI-level). Custom `Keyring` returns
+  `ErrSecretNotFound` for missing accounts.
 - **Auth/assets:** `Login`, `Session`, `LoginOptions`, `MFAProvider`, `Asset`, `Token`. `Login` is
   context-first (nil ctx = background), never reads stdin or prints, and supports `DisableAuthCache`,
   `AuthCacheDir`, `HTTPClient`, `RequestTimeout`. `Session` is concurrency-safe: `BaseURL`, `SessionID`,

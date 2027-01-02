@@ -20,10 +20,11 @@ for architecture, module boundaries and testing rules, see [../DEVELOP.md](../DE
   them, and the root package's exported surface is unchanged.
 - Importing the package registers the built-in `ssh` and `ws` terminal backends in the process-wide backend registry
   used by `OpenTerminal`.
-- Security: `ServerConfig` and `Token` carry passwords, OTP secrets, session cookies and one-use connection-token
-  values as plain strings. Callers must not print or persist those structs. `Login` may persist Bearer and
-  session-cookie values in the owner-only encrypted authentication cache; set `LoginOptions.DisableAuthCache` or use
-  `AuthCacheDir` to control it. Error messages from the implementation are secret-free.
+- Security: `ServerConfig`, `ServerUpdate` and `Token` carry passwords, OTP secrets, session cookies and one-use
+  connection-token values as plain strings. Callers must not print or persist those structs. `Login` may persist
+  Bearer and session-cookie values in the owner-only encrypted authentication cache; set
+  `LoginOptions.DisableAuthCache` or use `AuthCacheDir` to control it. Error messages from the implementation are
+  secret-free.
 
 ## Example: login, resolve, terminal, exec
 
@@ -118,9 +119,9 @@ deadlines close connections, join workers and return an error matching the conte
 ## API surface
 
 - **Config/credentials:** `OpenStore`, `OpenStoreWithKeyring`, `LoadConfig`, `Store` (`Path`, `Load`, `Resolve`,
-  `Add`, `Remove`, `SetDefault`, `Migrate`), `ServerConfig` (including `BaseURL`), `AppConfig`, `SaveReport`,
-  `CredentialBackend` (`BackendAuto`, `BackendKeyring`, `BackendAES`), `KeyringService`, and the injectable
-  `Keyring` interface.
+  `Add`, `Update`, `Remove`, `SetDefault`, `Migrate`), `ServerConfig` (including `BaseURL`), `ServerUpdate`,
+  `AppConfig`, `SaveReport`, `CredentialBackend` (`BackendAuto`, `BackendKeyring`, `BackendAES`),
+  `KeyringService`, and the injectable `Keyring` interface.
 - **Auth/assets:** `Login`, `LoginOptions` (`MFA`, `HTTPClient`, `RequestTimeout`, `DisableAuthCache`,
   `AuthCacheDir`), `MFAProvider`, `Session` (`BaseURL`, `SessionID`, `ListAssets`, `ResolveAsset`,
   `CreateConnectionToken`), `Asset`, `Token`.
@@ -147,10 +148,19 @@ deadlines close connections, join workers and return an error matching the conte
   opaque to callers (production uses `<id>:password` and `<id>:otp`). A custom keyring keeps tests away from the
   production keychain.
 - **Store semantics:** `Load` is metadata-only and never touches the keyring; `Resolve` reads secrets only from the
-  backend recorded for that server and never falls back to another backend. `Add` creates or replaces a server and
-  preserves untouched credentials; `Add`/`Migrate` upgrade legacy v1 files to v2. A `Store` performs no in-process
-  or cross-process locking, so serialize concurrent mutations of the same file in the caller. `SaveReport` never
-  contains secrets.
+  backend recorded for that server and never falls back to another backend. `Add` creates or replaces one server.
+  `Update` modifies an existing alias in place: a missing config returns
+  `ErrConfigNotFound`, a missing alias `ErrServerNotFound`; the alias, default-server selection and recorded backend
+  stay unchanged, and any subset of host, username, password and OTP secret can be changed. Empty fields keep the
+  current value (`ClearOTPSecret` removes the stored OTP secret and cannot be combined with a non-empty `OTPSecret`).
+  Kept AES secrets are re-encrypted under the new host/username when those change; only credentials being kept are
+  resolved; the merged host, username and password must be non-empty. `Update` does not contact JumpServer or
+  validate credentials (only those required-field checks run); full authentication validation is the caller's
+  responsibility, and the CLI validates before calling `Update`. `Update` stages new credentials under a fresh
+  server id and deletes superseded keyring entries only after the file commit (cleanup failures are warnings); a
+  failed keyring staging leaves the old config and credentials untouched. `Add`/`Update`/`Migrate` upgrade legacy v1
+  files to v2. A `Store` performs no in-process or cross-process locking, so serialize concurrent mutations of the
+  same file in the caller. `SaveReport` never contains secrets.
 - **Terminal backends:** `RegisterBackend(name, open, capabilities...)` adds an application-specific backend
   alongside the built-in `ssh` and `ws` backends. Names must be non-empty and unique and `open` must be non-nil;
   `auto` only ever tries `ssh` and `ws`. Registered names are passed through to `OpenTerminal` verbatim; unknown

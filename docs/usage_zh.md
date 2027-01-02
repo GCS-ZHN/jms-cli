@@ -93,9 +93,9 @@ servers:
 每个服务器有随机、持久、不透明的 `id`、`host`、`username` 与 `credential_backend`。
 keyring 模式下 YAML 只保存元数据；AES 模式下 `password` 与可选 `otp_secret` 为
 `enc:v1:` 密文。旧 `version: 1.0` 文件（明文或 `enc:v1:` 值、无 id）仍可读取。
-`jms config migrate` 显式升级到 v2；`jms config add` 在写入时也会升级文件。**v2 keyring
-配置无法被旧 Python v0.2.0 CLI 读取**，因此迁移不是可自由回退的降级——若可能需要旧文件，
-请保留私有备份。
+`jms config migrate` 显式升级到 v2；`jms config add` 与 `jms config update` 在写入时也会
+升级文件。**v2 keyring 配置无法被旧 Python v0.2.0 CLI 读取**，因此迁移不是可自由回退的
+降级——若可能需要旧文件，请保留私有备份。
 
 ### 凭据后端
 
@@ -113,12 +113,16 @@ keyring 模式下 YAML 只保存元数据；AES 模式下 `password` 与可选 `
   非敏感 warning 报告回退。`auto` 从不持久化；读取始终使用该服务器记录的 backend。记录为
   keyring 但条目无法读取的服务器会显式失败，绝不静默回退 AES。
 
+`jms config update` 没有 backend flag：它保留该 alias 记录的 backend（`keyring` 仍为
+keyring，`aes` 仍为 aes）；旧 v1 条目升级到 v2 时使用 AES。需要更改 backend 时请使用
+`jms config migrate`。
+
 ### 安全属性
 
 - `jms config list` 与库的 `Load` 只读取元数据：绝不解析或解密密钥，也不触发钥匙串提示。
-- 修改操作先用新服务器 id 暂存新凭据，原子替换 YAML 后才删除被取代的条目。
-  `config remove` 只删除该服务器精确的 `<id>:password` 与 `<id>:otp` 账户。没有
-  `DeleteAll`、没有服务级枚举、没有批量删除命令。
+- `config add`、`config update` 与 `config migrate` 先用新服务器 id 暂存新凭据，原子替换
+  YAML 后才删除被取代的条目。`config remove` 只删除该服务器精确的 `<id>:password` 与
+  `<id>:otp` 账户。没有 `DeleteAll`、没有服务级枚举、没有批量删除命令。
 - `config remove` 一次只接受一个 alias，除非给出 `-y/--yes` 否则要求确认。删除默认服务器
   后，默认值提升为剩余 alias 中字典序最前者；若没有剩余服务器则无默认值。
 - **不要在临时 `HOME` 下运行真实钥匙串命令或测试。** 替换 `HOME` 但仍访问真实 macOS
@@ -212,6 +216,7 @@ jms cache clear
 
 ```bash
 jms config add <alias> [--set-default] [--credential-backend auto|keyring|aes]
+jms config update <alias>
 jms config list
 jms config remove <alias> [-y|--yes]
 jms config set-default <alias>
@@ -222,16 +227,35 @@ jms config migrate [alias] [--credential-backend auto|keyring|aes]
 |---|---|---|---|
 | `add` | `--set-default` | off | 把正在添加的服务器设为默认服务器 |
 | `add` | `--credential-backend auto\|keyring\|aes` | `auto` | 新建或替换条目的凭据后端 |
+| `update` | — | — | 无命令专属 flag |
 | `list` | — | — | 无命令专属 flag |
 | `remove` | `-y, --yes` | off | 不询问确认 |
 | `set-default` | — | — | 无命令专属 flag |
 | `migrate` | `--credential-backend auto\|keyring\|aes` | `auto` | 目标凭据后端 |
 
-- 不带子命令的 `config` 打印帮助。`add` 创建一个 alias 或更新它。它会提示输入 host、
+- 不带子命令的 `config` 打印帮助。`add` 创建一个 alias 或替换它。它会提示输入 host、
   username、隐藏输入的密码（输入两次）以及可选的隐藏 OTP secret，然后在保存**之前**对
   服务器执行完整双重认证（含 MFA）校验凭据；校验失败时不写入任何内容。首次添加的服务器
-  成为默认服务器；传入 `--set-default` 可让正在添加的服务器成为默认服务器。更新条目时
-  保留元数据与未改动的凭据，写入时旧 v1 文件会升级到 v2。
+  成为默认服务器；传入 `--set-default` 可让正在添加的服务器成为默认服务器。重新添加同一
+  alias 会替换其元数据与凭据；写入时旧 v1 文件会升级到 v2。需要原地修改已存在的 alias
+  请使用 `config update`。
+- `update` 原地修改已存在的 alias；仅支持交互式，没有命令专属 flag。它在 stderr 上提示
+  并以当前元数据作为默认值：host 与 username（留空保留当前值）、隐藏输入的密码（留空保留
+  当前值；输入非空值时会要求再次确认，不匹配则不写入任何内容），以及可选的隐藏 OTP
+  secret（留空保留当前值，`-` 删除已保存的 secret，此后登录改为手动输入 MFA 码，除非设置
+  了新 secret）。写入**之前**会对合并后的服务器执行完整双重认证（含 MFA）校验；校验失败时
+  不写入任何内容。若校验期间配置条目或被保留的凭据发生变化，更新会失败且不写入；
+  并发修改需由调用方串行化。alias、默认服务器选择以及记录的凭据后端保持不变（`keyring` 仍为
+  keyring，`aes` 仍为 aes；旧 v1 条目升级到 v2 时使用 AES）。需要更改后端请使用
+  `config migrate`，更改默认服务器请使用 `config set-default`。只有被保留的凭据才从记录的
+  backend 解析，因此即使旧钥匙串条目缺失，也可以同时替换密码与 OTP secret。新凭据先以新
+  id 暂存，再原子替换文件；旧钥匙串条目只在提交后才删除，清理失败会报告为 warning。显式
+  keyring 写入失败会保留旧配置与旧凭据不动（绝不静默降级到 AES）。成功时打印
+  `[OK] Server '<alias>' updated (<path>)`，后端已知时再打印
+  `[OK] Credential backend: <backend>`，warning 输出到 stderr；绝不打印密钥。配置缺失或
+  无效、或 alias 不存在时在提示前就失败（退出码 1），alias 不存在时错误会列出可用 alias；
+  缺少、为空或多余的 alias 是用法错误（退出码 2）。对所有字段都接受默认值（一路回车）并非
+  空操作：仍会校验并在新服务器 id 下重写条目（适用时会重新暂存钥匙串条目）。
 - `list` 只从元数据打印 `Alias / Host / Username / Default`（默认项标记 `*`）；不解析或
   解密密钥、不触碰钥匙串，也不重写文件。`remove` 删除一个 alias 及其精确的钥匙串账户；
   `set-default` 在不解析凭据的情况下修改默认服务器。
@@ -242,6 +266,7 @@ jms config migrate [alias] [--credential-backend auto|keyring|aes]
 ```bash
 jms config add prod
 jms config add backup --set-default --credential-backend aes
+jms config update prod
 jms config migrate prod --credential-backend keyring
 ```
 
@@ -744,8 +769,8 @@ jms stat --timezone Asia/Shanghai --since '2026-12-27 10:00:00'
 - **认证缓存保护：** 缓存的 Bearer 与 cookie 值使用随机每用户本地密钥加密，而非操作系统
   钥匙串。文件权限与加密只保护静态状态，不能抵御以同一用户运行的恶意进程。吊销服务器会话
   或清理本地缓存不会终止已经打开的连接。
-- **钥匙串覆盖：** Linux Secret Service 与 CLI 级真实 AES 到 keyring 的 `config migrate`
-  未单独验证；CI/无头运行会跳过钥匙串测试。跳过不是通过。
+- **钥匙串覆盖：** Linux Secret Service、CLI 级真实 AES 到 keyring 的 `config migrate` 与
+  真实钥匙串的 `config update` 未单独验证；CI/无头运行会跳过钥匙串测试。跳过不是通过。
 - **未实现：** JumpServer 管理/管理 API（资产/用户/权限 CRUD）、服务端服务或管理 daemon，
   以及包管理器分发（Homebrew、Scoop、WinGet、PyPI、npm）。发布仅通过 GitHub Releases。
 

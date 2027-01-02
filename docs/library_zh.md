@@ -20,10 +20,10 @@
 - tunnel 管理、`--via tunnel`、`forward` 与 `stat` 仅属于 CLI：没有对应的公开 Go 库 API，
   根包的导出表面不变。
 - 引入该包会向 `OpenTerminal` 使用的进程级后端注册表注册内置 `ssh` 与 `ws` 终端后端。
-- 安全：`ServerConfig` 与 `Token` 以明文字符串承载密码、OTP secret、会话 cookie 与一次性
-  连接 token 值。调用方不得打印或持久化这些结构体。`Login` 可能把 Bearer 与会话 cookie
-  值写入仅当前用户可访问的加密认证缓存；可用 `LoginOptions.DisableAuthCache` 或
-  `AuthCacheDir` 控制。实现返回的错误消息已脱敏。
+- 安全：`ServerConfig`、`ServerUpdate` 与 `Token` 以明文字符串承载密码、OTP secret、会话
+  cookie 与一次性连接 token 值。调用方不得打印或持久化这些结构体。`Login` 可能把 Bearer 与
+  会话 cookie 值写入仅当前用户可访问的加密认证缓存；可用 `LoginOptions.DisableAuthCache`
+  或 `AuthCacheDir` 控制。实现返回的错误消息已脱敏。
 
 ## 示例：登录、解析资产、终端与 exec
 
@@ -118,9 +118,10 @@ SSH/SFTP 连接器。`RunDirect` 为远端端点恰好创建一个连接 token �
 ## API 一览
 
 - **配置/凭据：** `OpenStore`、`OpenStoreWithKeyring`、`LoadConfig`、`Store`（`Path`、
-  `Load`、`Resolve`、`Add`、`Remove`、`SetDefault`、`Migrate`）、`ServerConfig`（含
-  `BaseURL`）、`AppConfig`、`SaveReport`、`CredentialBackend`（`BackendAuto`、
-  `BackendKeyring`、`BackendAES`）、`KeyringService`，以及可注入的 `Keyring` 接口。
+  `Load`、`Resolve`、`Add`、`Update`、`Remove`、`SetDefault`、`Migrate`）、`ServerConfig`
+  （含 `BaseURL`）、`ServerUpdate`、`AppConfig`、`SaveReport`、`CredentialBackend`
+  （`BackendAuto`、`BackendKeyring`、`BackendAES`）、`KeyringService`，以及可注入的
+  `Keyring` 接口。
 - **认证/资产：** `Login`、`LoginOptions`（`MFA`、`HTTPClient`、`RequestTimeout`、
   `DisableAuthCache`、`AuthCacheDir`）、`MFAProvider`、`Session`（`BaseURL`、`SessionID`、
   `ListAssets`、`ResolveAsset`、`CreateConnectionToken`）、`Asset`、`Token`。
@@ -153,9 +154,18 @@ SSH/SFTP 连接器。`RunDirect` 为远端端点恰好创建一个连接 token �
   账户名对调用方不透明（生产实现使用 `<id>:password` 与 `<id>:otp`）。自定义钥匙串可让
   测试避开生产钥匙串。
 - **Store 语义：** `Load` 只读元数据，绝不触碰钥匙串；`Resolve` 只从该服务器记录的 backend
-  读取密钥，绝不回退到其他 backend。`Add` 创建或替换服务器并保留未改动的凭据；
-  `Add`/`Migrate` 会把旧 v1 文件升级到 v2。`Store` 不做进程内或跨进程锁，同一文件的并发
-  修改需由调用方串行化。`SaveReport` 从不包含密钥。
+  读取密钥，绝不回退到其他 backend。`Add` 创建或替换单个服务器。
+  `Update` 原地修改已存在的 alias：配置缺失返回 `ErrConfigNotFound`，alias 不存在返回
+  `ErrServerNotFound`；alias、默认服务器选择与记录的 backend 保持不变，可修改 host、
+  username、密码与 OTP secret 的任意子集。留空字段保留当前值（`ClearOTPSecret` 删除已保存
+  的 OTP secret，不能与非空 `OTPSecret` 同时使用）。host/username 变化时，被保留的 AES
+  密钥会用新的 host/username 重新加密；只有被保留的凭据才会被解析；合并后的 host、
+  username 与密码必须非空。`Update` 不联系 JumpServer，也不校验凭据（只做上述必填字段
+  检查）；完整认证校验由调用方负责，CLI 会在调用 `Update` 之前完成校验。`Update` 以新
+  服务器 id 暂存新凭据，只在文件提交后才删除被取代的钥匙串条目（清理失败为 warning）；
+  钥匙串暂存失败会保留旧配置与旧凭据不动。
+  `Add`/`Update`/`Migrate` 会把旧 v1 文件升级到 v2。`Store` 不做进程内或跨进程锁，同一
+  文件的并发修改需由调用方串行化。`SaveReport` 从不包含密钥。
 - **终端后端：** `RegisterBackend(name, open, capabilities...)` 在内置 `ssh`、`ws` 之外
   增加应用专属后端。名称必须非空且唯一，`open` 必须非 nil；`auto` 只会尝试 `ssh` 与 `ws`。
   注册的名称会原样传给 `OpenTerminal`；未知的显式名称会以 `ErrUnknownBackend` 失败。

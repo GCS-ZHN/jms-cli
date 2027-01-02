@@ -32,6 +32,7 @@ Without a subcommand, 'jms config' prints this help.`,
 	}
 	cmd.AddCommand(
 		newConfigAddCommand(deps, rootOpts),
+		newConfigUpdateCommand(deps, rootOpts),
 		newConfigListCommand(deps, rootOpts),
 		newConfigRemoveCommand(deps, rootOpts),
 		newConfigSetDefaultCommand(deps, rootOpts),
@@ -65,8 +66,8 @@ func newConfigAddCommand(deps Deps, rootOpts *rootOptions) *cobra.Command {
 	opts := &configAddOptions{}
 	cmd := &cobra.Command{
 		Use:   "add <alias>",
-		Short: "Add or update a server configuration (interactive)",
-		Long: `Add or update a JumpServer server configuration.
+		Short: "Add or replace a server configuration (interactive)",
+		Long: `Add or replace a JumpServer server configuration.
 
 Prompts for host, username, password (hidden, entered twice) and an optional
 hidden OTP secret, then validates the credentials against the server with full
@@ -92,6 +93,133 @@ The first server added becomes the default; --set-default overrides that.`,
 	cmd.Flags().StringVar(&opts.credentialBackend, "credential-backend",
 		string(config.BackendAuto), "credential backend: auto, keyring, or aes")
 	return cmd
+}
+
+// newConfigUpdateCommand builds `jms config update <alias>`.
+func newConfigUpdateCommand(deps Deps, rootOpts *rootOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:   "update <alias>",
+		Short: "Update an existing server configuration (interactive)",
+		Long: `Update an existing JumpServer server configuration in place.
+
+Prompts for host, username, password (hidden; a new value is entered twice)
+and OTP secret, showing the current host and username as defaults. Pressing
+Enter keeps the current value for a field; enter '-' for the OTP secret to
+remove automatic TOTP. The merged credentials are validated against the server
+with full dual authentication (including MFA) BEFORE saving anything. Nothing
+is written if validation fails or if the configuration entry changes while
+validation is in progress.
+
+The alias, default server and credential backend are preserved; a legacy v1
+file is upgraded to v2. Use 'jms config add <alias>' to create or replace a
+server and 'jms config migrate' to change its credential backend.`,
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) != 1 {
+				return usagef("config update requires exactly one server alias, got %d", len(args))
+			}
+			if strings.TrimSpace(args[0]) == "" {
+				return usagef("server alias must not be empty")
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runConfigUpdate(cmd.Context(), deps, rootOpts.configPath, args[0])
+		},
+	}
+}
+
+// runConfigUpdate prompts for fields to change, validates the merged
+// credentials and updates the server in place. Empty answers keep the current
+// value and '-' clears the OTP secret. Secrets are read hidden, validated
+// before the store is mutated, and never logged or printed.
+func runConfigUpdate(ctx context.Context, deps Deps, configPath, alias string) error {
+	store, err := openStore(deps, configPath)
+	if err != nil {
+		return err
+	}
+	cfg, err := store.Load()
+	if err != nil {
+		return err
+	}
+	current, ok := cfg.Servers[alias]
+	if !ok {
+		return unknownServerError(store, alias)
+	}
+
+	p := newPrompter(deps)
+
+	hostInput, err := p.readVisible(fmt.Sprintf("Host [%s]: ", current.Host))
+	if err != nil {
+		return promptFailed("host", err)
+	}
+	hostInput = strings.TrimSpace(hostInput)
+
+	usernameInput, err := p.readVisible(fmt.Sprintf("Username [%s]: ", current.Username))
+	if err != nil {
+		return promptFailed("username", err)
+	}
+	usernameInput = strings.TrimSpace(usernameInput)
+
+	password, err := p.readSecret("Password (hidden, Enter keeps current): ")
+	if err != nil {
+		return promptFailed("password", err)
+	}
+	if password != "" {
+		confirm, err := p.readSecret("Confirm password: ")
+		if err != nil {
+			return promptFailed("password confirmation", err)
+		}
+		if confirm != password {
+			return errors.New("passwords do not match; configuration was not updated")
+		}
+	}
+
+	otpSecret, err := p.readSecret("OTP secret (base32, hidden; Enter keeps current, '-' removes): ")
+	if err != nil {
+		return promptFailed("OTP secret", err)
+	}
+	otpSecret = strings.TrimSpace(otpSecret)
+
+	update := config.ServerUpdate{
+		Host:     hostInput,
+		Username: usernameInput,
+		Password: password,
+	}
+	switch otpSecret {
+	case "":
+		// Keep the current OTP secret.
+	case "-":
+		update.ClearOTPSecret = true
+	default:
+		update.OTPSecret = otpSecret
+	}
+
+	// Resolve only credentials that are kept, so replacing both secrets works
+	// even when the previous keyring entry is unavailable or missing.
+	merged, snapshot, err := store.ResolveUpdate(alias, update)
+	if err != nil {
+		return fmt.Errorf("%w; configuration was not updated", err)
+	}
+
+	// Validate with full dual auth (and MFA) before touching the config file.
+	slog.Info("Validating credentials before saving", "server", alias)
+	if _, err := authenticate(ctx, deps, merged, p); err != nil {
+		return fmt.Errorf("%w; configuration was not updated", err)
+	}
+
+	report, err := store.UpdateIfUnchanged(alias, update, snapshot)
+	if err != nil {
+		return fmt.Errorf("%w; configuration was not updated", err)
+	}
+
+	// The report never contains secrets: only the path, resulting backends and
+	// warnings (for example a cleanup failure after a committed update).
+	fmt.Fprintf(deps.Stdout, "[OK] Server '%s' updated (%s)\n", alias, report.Path)
+	if actual := report.Backends[alias]; actual != "" {
+		fmt.Fprintf(deps.Stdout, "[OK] Credential backend: %s\n", actual)
+	}
+	printWarnings(deps.Stderr, report.Warnings)
+	return nil
 }
 
 // runConfigAdd prompts for credentials, validates them and saves the server.

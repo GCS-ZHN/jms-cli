@@ -89,8 +89,9 @@ servers:
 Each server has a random, persistent, opaque `id`, `host`, `username`, and `credential_backend`. In keyring mode the
 YAML holds metadata only; in AES mode the `password` and optional `otp_secret` are `enc:v1:` ciphertext. Legacy
 `version: 1.0` files (plaintext or `enc:v1:` values, no ids) remain readable. `jms config migrate` upgrades them to v2;
-`jms config add` also upgrades the file once it writes. A v2 keyring config **cannot be read by the legacy Python v0.2.0
-CLI**, so migration is not a freely reversible downgrade — keep a private backup if you may need the old file.
+`jms config add` and `jms config update` also upgrade the file once they write. A v2 keyring config **cannot be
+read by the legacy Python v0.2.0 CLI**, so migration is not a freely reversible downgrade — keep a private backup if
+you may need the old file.
 
 ### Credential backends
 
@@ -108,13 +109,16 @@ CLI**, so migration is not a freely reversible downgrade — keep a private back
   recorded for that server. A keyring-backed server whose entry cannot be read fails explicitly and never silently falls
   back to AES.
 
+`jms config update` has no backend flag: it keeps the backend recorded for the alias (`keyring` stays keyring, `aes`
+stays aes) and, for a legacy v1 entry, upgrades to v2 using AES. Use `jms config migrate` to change the backend.
+
 ### Safety properties
 
 - `jms config list` and the library's `Load` read metadata only: they never resolve/decrypt secrets or trigger keyring
   prompts.
-- Mutations stage new credentials under a fresh server id, atomically replace the YAML, and only then delete superseded
-  entries. `config remove` deletes only that server's exact `<id>:password` and `<id>:otp` accounts; there is no
-  `DeleteAll`, service-wide enumeration or batch-delete command.
+- `config add`, `config update` and `config migrate` stage new credentials under a fresh server id, atomically replace
+  the YAML, and only then delete superseded entries. `config remove` deletes only that server's exact
+  `<id>:password` and `<id>:otp` accounts; there is no `DeleteAll`, service-wide enumeration or batch-delete command.
 - `config remove` takes one alias and asks for confirmation unless `-y/--yes` is given. Removing the default server
   promotes the alphabetically first remaining alias, or leaves no default when none remain.
 - **Do not run real-keyring commands or tests with a temporary `HOME`** (it can trigger macOS keychain dialogs). Real
@@ -204,6 +208,7 @@ jms cache clear
 
 ```bash
 jms config add <alias> [--set-default] [--credential-backend auto|keyring|aes]
+jms config update <alias>
 jms config list
 jms config remove <alias> [-y|--yes]
 jms config set-default <alias>
@@ -214,15 +219,36 @@ jms config migrate [alias] [--credential-backend auto|keyring|aes]
 |---|---|---|---|
 | `add` | `--set-default` | off | Set the server being added as the default server |
 | `add` | `--credential-backend auto\|keyring\|aes` | `auto` | Credential backend for the new or replaced entry |
+| `update` | — | — | No command-specific flags |
 | `list` | — | — | No command-specific flags |
 | `remove` | `-y, --yes` | off | Do not ask for confirmation |
 | `set-default` | — | — | No command-specific flags |
 | `migrate` | `--credential-backend auto\|keyring\|aes` | `auto` | Target credential backend |
 
-- `config` without a subcommand prints help. `add` creates or updates one alias: it prompts for host, username, hidden
+- `config` without a subcommand prints help. `add` creates or replaces one alias: it prompts for host, username, hidden
   password (twice) and an optional hidden OTP secret, then validates full dual authentication (including MFA) **before**
   saving; nothing is written on failure. The first server added becomes the default; `--set-default` overrides that.
-  Updated entries keep metadata and untouched credentials; a legacy v1 file is upgraded to v2 when written.
+  Re-adding an alias replaces its metadata and credentials; a legacy v1 file is upgraded to v2 when written. Use
+  `config update` to change an existing alias in place.
+- `update` changes an existing alias in place; it is interactive only and has no command-specific flags. It prompts on
+  stderr, showing current metadata as defaults: host and username (empty keeps the current value), a hidden password
+  (empty keeps the current value; a non-empty value asks for confirmation and a mismatch aborts without writing), and
+  an optional hidden OTP secret (empty keeps the current value, `-` removes the stored secret so later logins use
+  manual MFA codes unless a new secret is set). Before writing, the merged server is validated with full dual
+  authentication including MFA; nothing is written on failure. If the configuration entry or a kept credential
+  changes while validation is in progress, the update fails without writing; serialize concurrent mutations. The alias,
+  default-server selection and recorded credential backend stay unchanged (`keyring` stays keyring, `aes` stays aes; a
+  legacy v1 entry is upgraded to v2 using AES). Use `config migrate` to change the backend and `config set-default`
+  to change the default. Only
+  credentials being kept are resolved from the recorded backend, so password and OTP secret can both be replaced even
+  when the old keyring entry is missing. New credentials are staged under a fresh server id and the file is atomically
+  replaced; old keyring entries are deleted only after commit, with cleanup failures reported as warnings. An explicit
+  keyring write failure leaves the old config and credentials untouched (never a silent downgrade to AES). On success
+  it prints `[OK] Server '<alias>' updated (<path>)` plus `[OK] Credential backend: <backend>` when the backend is
+  known, with warnings on stderr; secrets are never printed. A missing or malformed config, or an unknown alias, fails
+  before prompting (exit 1); the unknown-alias error lists available aliases. A missing, empty or extra alias is a
+  usage error (exit 2). Accepting every default (pressing Enter for all fields) is not a no-op: it still validates and
+  rewrites the entry under a fresh server id (re-staging keyring entries when applicable).
 - `list` shows `Alias / Host / Username / Default` (default marked `*`) from metadata only; it never resolves or
   decrypts secrets or touches the keyring, and never rewrites the file. `remove` removes one alias and its exact keyring
   accounts; `set-default` changes the default without resolving credentials.
@@ -234,6 +260,7 @@ jms config migrate [alias] [--credential-backend auto|keyring|aes]
 ```bash
 jms config add prod
 jms config add backup --set-default --credential-backend aes
+jms config update prod
 jms config migrate prod --credential-backend keyring
 ```
 
@@ -737,8 +764,8 @@ jms stat --timezone Asia/Shanghai --since '2026-12-27 10:00:00'
 - **Authentication cache protection:** cached Bearer/cookie values use a random per-user local key, not the OS keyring.
   Permissions and encryption protect state at rest, not against same-user malicious processes; clearing the cache or
   revoking a server session does not close an open connection.
-- **Keyring coverage:** Linux Secret Service and the CLI-level real AES→keyring `config migrate` have not been
-  separately verified; CI/headless runs skip keyring tests. A skip is not a pass.
+- **Keyring coverage:** Linux Secret Service, the CLI-level real AES→keyring `config migrate`, and a real-keyring
+  `config update` have not been separately verified; CI/headless runs skip keyring tests. A skip is not a pass.
 - **Not implemented:** JumpServer management/admin APIs, a server-side service or management daemon, and package-manager
   distribution (Homebrew, Scoop, WinGet, PyPI, npm). Releases are GitHub Releases only.
 

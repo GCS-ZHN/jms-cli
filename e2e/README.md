@@ -14,6 +14,8 @@ architecture and repository-wide test rules are in [DEVELOP.md](../DEVELOP.md).
 - The harness covers the **P0/P1 command surface only** (P0/P1 are the
   historical migration phases): `config add|list|remove|set-default|migrate`,
   `ls`, `exec`, interactive `login`, `sftp`, and `ssh-pipe` (through rsync).
+  `config update` has unit/CLI regression coverage only and is not exercised by
+  this black-box harness yet.
 - Acceptance evidence must come from **real resources with isolation**: a real
   authorized JumpServer/KoKo, a real local PTY, real local files/rsync and,
   where relevant, the real OS keyring. Local fake backends are protocol and
@@ -313,7 +315,8 @@ means a known credential appeared verbatim in CLI output.
   `<asset>[@server]`; the last `@` splits, `@server`/`server` for `ls`,
   leading/trailing `@` treated as asset text. Not every current flag is
   exercised (`--via`, `--protocol`, `--trzsz`/`--no-trzsz`, `--download-path`);
-  [docs/usage.md](../docs/usage.md) is the complete reference.
+  [docs/usage.md](../docs/usage.md) is the complete reference. `config update`
+  is not exercised by this harness (unit/CLI regression tests only).
 - **Exit codes:** success `0`; runtime/auth/config/connection errors `1`;
   usage/unknown flag/subcommand `2`; remote non-zero exit `N` propagated as `N`
   (tested with 42, 7 and shell-missing 127). Timeout -> `1` and prompt return.

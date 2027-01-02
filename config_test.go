@@ -794,6 +794,112 @@ func TestStoreLegacyV1RemoveKeepsVersion(t *testing.T) {
 	}
 }
 
+func TestStoreUpdateLifecycle(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	keyring := newMemKeyring()
+	store, err := jms.OpenStoreWithKeyring(path, keyring)
+	if err != nil {
+		t.Fatalf("OpenStoreWithKeyring: %v", err)
+	}
+	prod := jms.ServerConfig{
+		Name:      "prod",
+		Host:      "old.example.com",
+		Username:  "alice",
+		Password:  "old-password",
+		OTPSecret: "OLDOTP",
+	}
+	if _, err := store.Add(prod, true, jms.BackendKeyring); err != nil {
+		t.Fatalf("Add(prod): %v", err)
+	}
+	backup := jms.ServerConfig{
+		Name:     "backup",
+		Host:     "backup.example.com",
+		Username: "bob",
+		Password: "backup-password",
+	}
+	if _, err := store.Add(backup, false, jms.BackendAES); err != nil {
+		t.Fatalf("Add(backup): %v", err)
+	}
+	cfg, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	oldID := cfg.Servers["prod"].ID
+
+	report, err := store.Update("prod", jms.ServerUpdate{
+		Host:      "new.example.com",
+		Username:  "carol",
+		Password:  "new-password",
+		OTPSecret: "NEWOTP",
+	})
+	if err != nil {
+		t.Fatalf("Update(prod): %v", err)
+	}
+	if report.Path != path || report.Backends["prod"] != jms.BackendKeyring || len(report.Warnings) != 0 {
+		t.Fatalf("Update report = %+v", report)
+	}
+	cfg, err = store.Load()
+	if err != nil {
+		t.Fatalf("Load after Update: %v", err)
+	}
+	if cfg.Version != "2.0" || cfg.Default != "prod" {
+		t.Fatalf("version/default after Update = %q/%q", cfg.Version, cfg.Default)
+	}
+	if cfg.Servers["prod"].ID == "" || cfg.Servers["prod"].ID == oldID {
+		t.Fatalf("server id after Update = %q, want a fresh id (old %q)", cfg.Servers["prod"].ID, oldID)
+	}
+	resolved, err := store.Resolve("prod")
+	if err != nil {
+		t.Fatalf("Resolve(prod) after Update: %v", err)
+	}
+	if resolved.Host != "new.example.com" || resolved.Username != "carol" ||
+		resolved.Password != "new-password" || resolved.OTPSecret != "NEWOTP" ||
+		!resolved.HasOTPSecret || resolved.Backend != jms.BackendKeyring {
+		t.Fatalf("Resolve(prod) after Update = %+v", resolved)
+	}
+	entries := keyring.snapshot()
+	for account := range entries {
+		if strings.HasPrefix(account, oldID+":") {
+			t.Errorf("superseded keyring account %q survived Update", account)
+		}
+	}
+	if entries[resolved.ID+":password"] != "new-password" || entries[resolved.ID+":otp"] != "NEWOTP" {
+		t.Errorf("new keyring entries = %v", entries)
+	}
+	resolvedBackup, err := store.Resolve("backup")
+	if err != nil {
+		t.Fatalf("Resolve(backup) after Update: %v", err)
+	}
+	if resolvedBackup.Password != "backup-password" || resolvedBackup.Backend != jms.BackendAES {
+		t.Fatalf("Resolve(backup) changed after Update: %+v", resolvedBackup)
+	}
+
+	// Empty fields keep current values; ClearOTPSecret removes the OTP secret.
+	if _, err := store.Update("prod", jms.ServerUpdate{ClearOTPSecret: true}); err != nil {
+		t.Fatalf("Update(prod, clear OTP): %v", err)
+	}
+	resolved, err = store.Resolve("prod")
+	if err != nil {
+		t.Fatalf("Resolve(prod) after clearing OTP: %v", err)
+	}
+	if resolved.Host != "new.example.com" || resolved.Username != "carol" ||
+		resolved.Password != "new-password" || resolved.OTPSecret != "" || resolved.HasOTPSecret {
+		t.Fatalf("Resolve(prod) after clearing OTP = %+v", resolved)
+	}
+
+	// A missing alias is ErrServerNotFound; contradictory OTP updates fail.
+	if _, err := store.Update("nosuch", jms.ServerUpdate{Password: "pw"}); !errors.Is(err, jms.ErrServerNotFound) {
+		t.Errorf("Update(nosuch) error = %v, want ErrServerNotFound", err)
+	}
+	before := readFileForTest(t, path)
+	if _, err := store.Update("prod", jms.ServerUpdate{OTPSecret: "X", ClearOTPSecret: true}); err == nil {
+		t.Fatal("Update accepted both OTPSecret and ClearOTPSecret")
+	}
+	if after := readFileForTest(t, path); after != before {
+		t.Error("rejected Update modified the config file")
+	}
+}
+
 func TestOpenStoreDefaultPath(t *testing.T) {
 	// OpenStore only resolves the path; it does not read or write the user's
 	// configuration or access the keyring, so this is safe in tests.

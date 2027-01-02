@@ -28,8 +28,8 @@
 //     fails and the file is left unchanged.
 //
 // Legacy version 1.0 files (plaintext or enc:v1 values, no server ids) are
-// readable. Add and Migrate upgrade a legacy file to 2.0; SetDefault and Remove
-// leave its schema version unchanged (a 1.0 file stays 1.0). Store.Migrate("",
+// readable. Add, Update and Migrate upgrade a legacy file to 2.0; SetDefault
+// and Remove leave its schema version unchanged (a 1.0 file stays 1.0). Store.Migrate("",
 // BackendAES) explicitly migrates a whole legacy file without touching the
 // keyring. Note that a 2.0 keyring file cannot be read by the legacy Python
 // implementation, so this is not a freely reversible upgrade.
@@ -296,17 +296,68 @@ func (s *Store) Resolve(alias string) (ServerConfig, error) {
 // Add creates or replaces a server. server.Name is the alias and must not be
 // empty; server.Host, server.Username and server.Password are required.
 //
-// Metadata and untouched credentials are preserved. The target's credentials
+// Other servers are left unchanged; the target entry's metadata and
+// credentials are replaced with the supplied values. The target's credentials
 // are written to preferred (BackendAuto, BackendKeyring or BackendAES; empty
 // means BackendAuto) before the config file is atomically replaced. BackendAuto
 // prefers the keyring and falls back to AES with a warning; BackendKeyring
 // fails without changing the file when the keyring cannot store a secret.
+// Use Update to change an existing alias in place.
 //
 // The first server added becomes the default. With setDefault true the new
 // server becomes the default; otherwise the existing default is kept unless it
 // no longer exists. Add upgrades a legacy 1.0 configuration file to 2.0.
 func (s *Store) Add(server ServerConfig, setDefault bool, preferred CredentialBackend) (SaveReport, error) {
 	report, err := s.inner.Add(server.toInternal(), setDefault, preferred.toInternal())
+	return saveReportFromInternal(report), err
+}
+
+// ServerUpdate describes the fields of an existing server to change. Empty
+// string fields keep the current value. ClearOTPSecret removes the stored OTP
+// secret and cannot be combined with a non-empty OTPSecret.
+type ServerUpdate struct {
+	// Host is the replacement JumpServer host; empty keeps the current host.
+	Host string
+	// Username is the replacement login name; empty keeps the current one.
+	Username string
+	// Password is a new plaintext password; empty keeps the current password.
+	Password string
+	// OTPSecret is a new plaintext TOTP secret; empty keeps the current one.
+	OTPSecret string
+	// ClearOTPSecret removes a configured OTP secret so later logins ask for
+	// a manual MFA code. It cannot be combined with a non-empty OTPSecret.
+	ClearOTPSecret bool
+}
+
+func (u ServerUpdate) toInternal() config.ServerUpdate {
+	return config.ServerUpdate{
+		Host:           u.Host,
+		Username:       u.Username,
+		Password:       u.Password,
+		OTPSecret:      u.OTPSecret,
+		ClearOTPSecret: u.ClearOTPSecret,
+	}
+}
+
+// Update changes fields of an existing server in place. Empty fields in update
+// keep their current value; ClearOTPSecret removes the stored OTP secret. The
+// alias, default selection and recorded credential backend are preserved, and
+// a legacy 1.0 configuration file is upgraded to 2.0 (an AES entry stays AES;
+// use Migrate to move backends and SetDefault to change the default).
+//
+// Only credentials that the update keeps are resolved from the recorded
+// backend, so a keyring server whose old password entry is missing can be
+// recovered by supplying a new password. Kept AES secrets are decrypted with
+// the old metadata and re-encrypted when host or username changes. The
+// resulting credentials are staged under a fresh server id before the file is
+// atomically replaced; superseded keyring entries are deleted only after
+// commit, with cleanup failures reported as warnings. Any failure leaves the
+// old configuration and its credentials intact.
+//
+// A missing alias returns ErrServerNotFound and a missing config file returns
+// ErrConfigNotFound. Supplying both OTPSecret and ClearOTPSecret is an error.
+func (s *Store) Update(alias string, update ServerUpdate) (SaveReport, error) {
+	report, err := s.inner.Update(alias, update.toInternal())
 	return saveReportFromInternal(report), err
 }
 
