@@ -86,17 +86,10 @@ never edits `PATH`: if the install directory is missing from it, the script
 prints the command to add it. The Windows build is a client only: a matching
 `jms serve` helper must run on a Linux or macOS asset.
 
-### Windows (amd64) manual install
-
-Download `jms-cli_<version>_windows_amd64.zip` from
-[GitHub Releases](https://github.com/GCS-ZHN/jms-cli/releases), verify it
-against `checksums.txt`, extract `jms.exe`, and put it on `PATH`. Copy
-`jms.exe` to `jumpserver.exe` in the same directory to add the alias.
-
 ### GitHub Releases
 
-Download `jms-cli_<version>_<os>_<arch>.tar.gz` (or the Windows zip) and
-`checksums.txt` from [GitHub Releases](https://github.com/GCS-ZHN/jms-cli/releases):
+Download `jms-cli_<version>_<os>_<arch>.tar.gz` and `checksums.txt` from
+[GitHub Releases](https://github.com/GCS-ZHN/jms-cli/releases):
 
 ```bash
 shasum -a 256 -c checksums.txt --ignore-missing

@@ -78,17 +78,10 @@ irm https://raw.githubusercontent.com/GCS-ZHN/jms-cli/main/scripts/install.ps1 |
 `PATH` 中，脚本会打印需要执行的添加命令。Windows 构建只是客户端：匹配的
 `jms serve` helper 必须运行在 Linux 或 macOS 资产上。
 
-### Windows（amd64）手动安装
-
-从 [GitHub Releases](https://github.com/GCS-ZHN/jms-cli/releases) 下载
-`jms-cli_<version>_windows_amd64.zip`，用 `checksums.txt` 校验，解压
-`jms.exe` 并加入 `PATH`；如需别名，将同目录下的 `jms.exe` 复制为
-`jumpserver.exe`。
-
 ### GitHub Releases
 
 从 [GitHub Releases](https://github.com/GCS-ZHN/jms-cli/releases) 下载
-`jms-cli_<version>_<os>_<arch>.tar.gz`（Windows 为 zip）与 `checksums.txt`：
+`jms-cli_<version>_<os>_<arch>.tar.gz` 与 `checksums.txt`：
 
 ```bash
 shasum -a 256 -c checksums.txt --ignore-missing
